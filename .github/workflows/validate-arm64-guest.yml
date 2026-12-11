@@ -1,0 +1,42 @@
+name: 验证 ARM64 Sailfish 串口启动
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  serial-boot:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: 检出构建脚本
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: 安装 ARM64 虚拟机
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+
+      - name: 用 openSUSE ARM64 组装 Sailfish RPM
+        run: |
+          mkdir "$RUNNER_TEMP/sailfish-stage2"
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/sailfish-stage2:/out" \
+            opensuse/leap@sha256:9ec9189c00c957747cfabf274e7eca780ca3fd9799f352b984ff66e6fa884b73 \
+            bash -euc 'zypper --non-interactive install --no-recommends curl python3 e2fsprogs; bash /src/guest/build-stage2-rootfs.sh /out/guest'
+
+      - name: 生成引导文件并启动虚拟机
+        run: |
+          output="$RUNNER_TEMP/sailfish-stage2/guest"
+          sudo chown -h "$(id -u):$(id -g)" "$output"
+          python3 guest/virt_fixture.py "$output"
+          python3 guest/test-stage2-boot.py "$output"
+
+      - name: 显示串口日志
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/sailfish-stage2/guest/serial.log"
+          if [ -f "$log" ]; then tail -n 200 "$log"; fi

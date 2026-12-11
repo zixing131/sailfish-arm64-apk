@@ -54,4 +54,4 @@ PASS: ARM64 boot, display, drag and shutdown
 
 2026-12-11 在一加 13（PKX110，Android 15，4 KiB 页）连续两次通过。SELinux 是 `Enforcing`，ADB 是普通 shell，应用以 UID 10447 运行；从点启动到收到第一帧约 3.9–4.0 秒。该设备本身已 root，仍需用至少一台真正未 root 的 ARM64 手机复测；静态对齐检查不代替 16 KiB 真机验证。
 
-阶段 2 接下来在 ARM64 Linux 构建环境用 Jolla RPM 组成通用根文件系统，先确认 QEMU `virt` 下由 Sailfish systemd 启动，再用相同类型的虚拟显卡验证 Lipstick 和设置应用。阶段 4 的镜像导入、实时显示和磁盘持久化尚未接入。
+[阶段 2](../guest/README.md) 已加入 ARM64 制镜和串口启动检查，尚待运行完整 Sailfish 引导；随后验证 Lipstick 和设置应用。阶段 4 的镜像导入、实时显示和磁盘持久化尚未接入。

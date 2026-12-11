@@ -4,3 +4,4 @@ dist/*.vmdk
 __pycache__/
 *.py[cod]
 /android/.probe-build/
+/guest-work/

@@ -1,0 +1,94 @@
+"""为 QEMU virt 构建 ARM64 内核与最小初始文件系统。"""
+import argparse
+import gzip
+import hashlib
+import io
+from pathlib import Path
+import stat
+import struct
+import tarfile
+from urllib.parse import quote
+from urllib.request import urlopen
+
+ALPINE = 'https://dl-cdn.alpinelinux.org/alpine/'
+LINUX = ('v3.23/main/aarch64/linux-virt-6.18.67-r0.apk',
+         '0cb991ccc49ce548ac103f579679dd2ca3456fcfed511152fd6f7f2274a48bbd')
+MODULE_DIR = 'lib/modules/6.18.67-0-virt/'
+BUSYBOX = ('v3.23/main/aarch64/busybox-static-1.37.0-r31.apk',
+           'b947f70c16c0d8da399b353920749289aa4ecaa565aa40c87109d053d9320188')
+
+
+def fetch(cache, base, path, digest):
+    cached = cache / digest
+    if cached.exists():
+        data = cached.read_bytes()
+    else:
+        with urlopen(base.rstrip('/') + '/' + quote(path), timeout=120) as response:
+            data = response.read()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f'SHA-256 mismatch: {path} ({cached})')
+    if not cached.exists():
+        cached.write_bytes(data)
+    return data
+
+
+def initramfs(busybox, modules, init_script, mount_dir):
+    def entry(ino, name, mode, data, rdev=(0, 0)):
+        name = name.encode('ascii') + b'\0'
+        fields = (ino, mode, 0, 0, 1, 0, len(data), 0, 0, *rdev, len(name), 0)
+        header = b'070701' + ''.join(f'{value:08x}' for value in fields).encode() + name
+        return header + bytes(-len(header) % 4) + data + bytes(-len(data) % 4)
+
+    dirs = [entry(i, name, stat.S_IFDIR | 0o755, b'')
+            for i, name in enumerate(('bin', 'dev', 'modules', mount_dir), 1)]
+    files = [entry(5, 'dev/console', stat.S_IFCHR | 0o600, b'', (5, 1)),
+             entry(6, 'bin/busybox', stat.S_IFREG | 0o755, busybox),
+             entry(7, 'init', stat.S_IFREG | 0o755, init_script)]
+    files += [entry(i + 8, f'modules/{i:02d}-{Path(name).name}', stat.S_IFREG | 0o644, data)
+              for i, (name, data) in enumerate(modules.items())]
+    return gzip.compress(b''.join(dirs + files + [entry(0, 'TRAILER!!!', 0, b'')]), mtime=0)
+
+
+def guest_files(cache, mirror, init, drivers, mount_dir):
+    with tarfile.open(fileobj=io.BytesIO(fetch(cache, mirror, *LINUX)), mode='r:gz', ignore_zeros=True) as archive:
+        zboot = archive.extractfile('boot/vmlinuz-virt').read()
+        dependencies = {name: deps.split() for line in archive.extractfile(MODULE_DIR + 'modules.dep')
+                        if line.strip() for name, deps in [line.decode().split(':', 1)]}
+        modules = {}
+
+        def add_module(name):
+            if name not in modules:
+                for dep in dependencies[name]:
+                    add_module(dep)
+                modules[name] = archive.extractfile(MODULE_DIR + name).read()
+
+        for filename in drivers:
+            add_module(next(name for name in dependencies if name.endswith('/' + filename)))
+    if zboot[4:8] != b'zimg':
+        raise ValueError('expected an Alpine EFI zboot kernel')
+    start, size = struct.unpack_from('<II', zboot, 8)
+    kernel = gzip.decompress(zboot[start:start + size])
+    if kernel[56:60] != b'ARM\x64':
+        raise ValueError('not an ARM64 Linux Image')
+    with tarfile.open(fileobj=io.BytesIO(fetch(cache, mirror, *BUSYBOX)), mode='r:gz', ignore_zeros=True) as archive:
+        busybox = archive.extractfile('bin/busybox.static').read()
+    return kernel, initramfs(busybox, modules, init.read_text(encoding='utf-8').encode(), mount_dir)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--cache', type=Path)
+    parser.add_argument('--alpine-mirror', default=ALPINE)
+    args = parser.parse_args()
+    cache = args.cache or args.output / 'cache'
+    cache.mkdir(parents=True, exist_ok=True)
+    kernel, initrd = guest_files(cache, args.alpine_mirror, Path(__file__).with_name('stage2-init.sh'),
+                                 ('virtio_blk.ko.gz', 'ext4.ko.gz'), 'newroot')
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / 'Image').write_bytes(kernel)
+    (args.output / 'initramfs.cpio.gz').write_bytes(initrd)
+
+
+if __name__ == '__main__':
+    main()
