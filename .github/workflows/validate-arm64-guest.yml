@@ -1,14 +1,21 @@
-name: 验证 ARM64 Sailfish 串口启动
+name: 验证 ARM64 Sailfish 虚拟机
 
 on:
   workflow_dispatch:
+    inputs:
+      desktop:
+        description: 验证 Lipstick 桌面（关闭则验证串口启动）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  serial-boot:
+  boot:
     runs-on: ubuntu-24.04-arm
+    env:
+      BUILD_DESKTOP: ${{ inputs.desktop }}
     timeout-minutes: 45
     steps:
       - name: 检出构建脚本
@@ -26,14 +33,19 @@ jobs:
           mkdir "$RUNNER_TEMP/sailfish-stage2"
           docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/sailfish-stage2:/out" \
             opensuse/leap@sha256:9ec9189c00c957747cfabf274e7eca780ca3fd9799f352b984ff66e6fa884b73 \
-            bash -euc 'zypper --non-interactive install --no-recommends curl python3 e2fsprogs; bash /src/guest/build-stage2-rootfs.sh /out/guest'
+            bash -euc 'zypper --non-interactive install --no-recommends curl python3 e2fsprogs; if [[ $1 == true ]]; then set -- --desktop; else set --; fi; bash /src/guest/build-stage2-rootfs.sh "$@" /out/guest' _ "$BUILD_DESKTOP"
 
       - name: 生成引导文件并启动虚拟机
         run: |
           output="$RUNNER_TEMP/sailfish-stage2/guest"
           sudo chown -h "$(id -u):$(id -g)" "$output"
-          python3 guest/virt_fixture.py "$output"
-          python3 guest/test-stage2-boot.py "$output"
+          if [[ "$BUILD_DESKTOP" == true ]]; then
+            python3 guest/virt_fixture.py --desktop "$output"
+            python3 guest/test-desktop-boot.py "$output"
+          else
+            python3 guest/virt_fixture.py "$output"
+            python3 guest/test-stage2-boot.py "$output"
+          fi
 
       - name: 显示串口日志
         if: always()

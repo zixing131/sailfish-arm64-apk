@@ -79,12 +79,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
     parser.add_argument('--cache', type=Path)
+    parser.add_argument('--desktop', action='store_true', help='加入 virtio 显卡和触控驱动')
     parser.add_argument('--alpine-mirror', default=ALPINE)
     args = parser.parse_args()
     cache = args.cache or args.output / 'cache'
     cache.mkdir(parents=True, exist_ok=True)
+    drivers = ('virtio_blk.ko.gz', 'ext4.ko.gz')
+    if args.desktop:
+        drivers += ('evdev.ko.gz', 'virtio_input.ko.gz', 'virtio-gpu.ko.gz')
     kernel, initrd = guest_files(cache, args.alpine_mirror, Path(__file__).with_name('stage2-init.sh'),
-                                 ('virtio_blk.ko.gz', 'ext4.ko.gz'), 'newroot')
+                                 drivers, 'newroot')
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'Image').write_bytes(kernel)
     (args.output / 'initramfs.cpio.gz').write_bytes(initrd)

@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+desktop=0
+if [[ ${1:-} == --desktop ]]; then
+    desktop=1
+    shift
+fi
 if [[ $# -ne 1 ]]; then
-    echo "用法：$0 新输出目录" >&2
+    echo "用法：$0 [--desktop] 新输出目录" >&2
     exit 2
 fi
 if [[ $(uname -s) != Linux || $(uname -m) != aarch64 || $EUID -ne 0 ]]; then
@@ -39,9 +44,13 @@ zypp=(zypper --root "$root" --non-interactive)
 printf '%s  %s\n' d0d733df4cf9670818ec75b061ed22c20085dd0b3335008cbae5bd3cf941f090 \
     "$root/var/cache/zypp/raw/sailfish/repodata/repomd.xml" | sha256sum --check --strict
 
-# 先只安装串口启动所需的系统，不引入手机硬件适配或桌面包。
-"${zypp[@]}" --no-refresh install --no-recommends --from sailfish \
-    patterns-sailfish-core gnu-bash systemd dbus zypper
+packages=(patterns-sailfish-core gnu-bash systemd dbus zypper)
+if (( desktop )); then
+    packages+=(patterns-sailfish-ui jolla-sessions-qt5 qt5-plugin-platform-eglfs
+        qt5-qtwayland-wayland_egl mesa-llvmpipe-libEGL mesa-llvmpipe-libGLESv2
+        mesa-llvmpipe-libgbm mesa-llvmpipe-dri-swrast-driver sailfish-content-ambiences-default)
+fi
+"${zypp[@]}" --no-refresh install --no-recommends --from sailfish "${packages[@]}"
 chroot "$root" /usr/bin/rpmdb --verifydb
 chroot "$root" /usr/bin/rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n' \
     | sort > "$out/packages.tsv"
@@ -61,6 +70,10 @@ Type=oneshot
 ExecStart=/usr/local/bin/sailfish-stage2-ready $release
 StandardOutput=journal+console
 EOF
+
+if (( desktop )); then
+    bash "$sources/configure-desktop.sh" "$root"
+fi
 
 # 直接从目录生成磁盘，避免挂载宿主磁盘或写入物理设备。
 mkfs.ext4 -q -d "$root" -L sailfish-root "$out/rootfs.ext4.partial" 4G
