@@ -1,0 +1,60 @@
+# 每行记录 SHA-256、Termux 软件包路径和需打包的文件（相对于包内的 usr/）。
+34d850de4cf6a832b638a125ac2b029a46697e7a44c66f88fb388486c93314a5 pool/main/a/alsa-lib/alsa-lib_1.2.16.1_aarch64.deb lib/libasound.so
+4096bfb8cba379efc3699e94e1cee400e72c274d734b5c1ed5f274ec42003405 pool/main/a/argp/argp_1.5.0-1_aarch64.deb lib/libargp.so
+fff79b58f1a4d5819140ccd5b5d72bc157351285ababf0361229293a4fd69b82 pool/main/d/dbus/dbus_1.16.4_aarch64.deb lib/libdbus-1.so
+a428adaccdb5af0c53698178f915ef65d23010cf9bd98d2a4447b79dba22e20d pool/main/d/dtc/dtc_1.8.1_aarch64.deb lib/libfdt.so
+22237d7b0df4e65a81c0bb68767ebec4fbf5769dbb2849217ecfd8bf25ed11f4 pool/main/g/glib/glib_2.90.2_aarch64.deb lib/libgio-2.0.so.0 lib/libglib-2.0.so.0 lib/libgmodule-2.0.so.0 lib/libgobject-2.0.so.0
+65598eb8ddb0edb2e8acd4254d0f4552c33caf34d12efad6ab7b4dd74343693c pool/main/g/gst-plugins-base/gst-plugins-base_1.28.9_aarch64.deb lib/libgstallocators-1.0.so lib/libgstapp-1.0.so lib/libgstvideo-1.0.so
+56ff63ba8b217c3859e5feac9831661cd7e7c7b999ee1b00c6cc898f02434f0a pool/main/g/gstreamer/gstreamer_1.28.9_aarch64.deb lib/libgstbase-1.0.so lib/libgstreamer-1.0.so
+7dbdb39e94cfe52567fb86524de3303b03eb1707c82a81a1155482ccc8e9d2e8 pool/main/j/jack2/jack2_1.9.22-2_aarch64.deb lib/libjack.so.0
+725dd2c6da7fc96e860fcc928e18aa9fb0e85e0bdcaf4f8ce0f0654ca6860fc2 pool/main/liba/libandroid-execinfo/libandroid-execinfo_0.1-3_aarch64.deb lib/libandroid-execinfo.so
+0da3a24d558b93c92bcf8d611e0826a99ff96e396b148e6cdf33b47c47c57ff6 pool/main/liba/libandroid-shmem/libandroid-shmem_0.7_aarch64.deb lib/libandroid-shmem.so
+f2f145d6135ad4843ac9670153be3e3944dc1e6f1736d46d2306c28f2b86f517 pool/main/liba/libandroid-support/libandroid-support_29-1_aarch64.deb lib/libandroid-support.so
+c3369a92814690d56278d0455ae6df7bf2ad7678ae9543e86d1e3aa433937c69 pool/main/liba/libandroid-sysv-semaphore/libandroid-sysv-semaphore_0.1-1_aarch64.deb lib/libandroid-sysv-semaphore.so
+4335d7f060650b0aabef545d1334c2f9f280223d5962e13c24a00ec934b794ba pool/main/libb/libbz2/libbz2_1.0.8-8_aarch64.deb lib/libbz2.so.1.0
+53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca pool/main/libc/libc++/libc++_30_aarch64.deb lib/libc++_shared.so
+2011bb9709261bb3d5ecaa6672faa333be14cf48ad4af37031e3e365309557ac pool/main/libc/libcurl/libcurl_8.23.0_aarch64.deb lib/libcurl.so
+60bfb4e8bed834d334806f39aae27ffc11ab819f2da2f9abb7a3b2d37970a532 pool/main/libd/libdb/libdb_18.1.40-6_aarch64.deb lib/libdb-18.1.so
+6c25c05cbba67671238434306ca5e55444d29c9b425600a710618a189d4f9ebb pool/main/libd/libdw/libdw_0.197_aarch64.deb lib/libdw.so.1
+c47ee2eee8450274f22218307b31471b76113b2825d3c69a5fdc47180cd68c13 pool/main/libe/libelf/libelf_0.197_aarch64.deb lib/libelf.so.1
+b02d4d1ce52c70c621f2c550d4b79b465b5ab4b89a0f29719657ccef946de73b pool/main/libf/libffi/libffi_3.8.3_aarch64.deb lib/libffi.so
+d1d6fcac6fd6d15c36f34464cb01d5e2140e321d8448dfc396cd7eb1536b1f6c pool/main/libf/libflac/libflac_1.5.0-1_aarch64.deb lib/libFLAC.so
+5a3c1325638946ca212ddcb89bffb2c4459b4c90757d6e69f820e176534037fa pool/main/libg/libgmp/libgmp_6.3.0-2_aarch64.deb lib/libgmp.so
+bbbf782408c4e006fab1267e75ad1f1380ecffba1075c830362566b2a6dd77f5 pool/main/libg/libgnutls/libgnutls_3.8.14_aarch64.deb lib/libgnutls.so
+a1c6323eff4f660e16ae6f5832356444b3269c19a4f61146355a49e7c4be5ed1 pool/main/libi/libiconv/libiconv_1.19.1_aarch64.deb lib/libiconv.so
+a450a1ba25759ebf78738484a3efee316c51a1fe7bafb0b01a68e2c058a91020 pool/main/libi/libidn2/libidn2_2.3.8-1_aarch64.deb lib/libidn2.so
+3e46721f2fbb10d5f53a45b99e2549d18a34ca3751aa4b704b3404fcdea5f8e7 pool/main/libj/libjpeg-turbo/libjpeg-turbo_3.2.1_aarch64.deb lib/libjpeg.so.8
+314d1a014f74f667122afd5e6b5d7541fbb60fab9e28086382568f8140b523ed pool/main/libl/liblz4/liblz4_1.11.1_aarch64.deb lib/liblz4.so
+941f2d822b81dd649ff921d14c024f7823ae55d9ddb085292634a9eb430b0de7 pool/main/libl/liblzma/liblzma_5.8.5_aarch64.deb lib/liblzma.so.5
+b8a6d232d592dcd6529589c817927cca3254f3ab40a85fce873d997ace7d1ca2 pool/main/libl/liblzo/liblzo_2.10-5_aarch64.deb lib/liblzo2.so
+59f70ad8885578063bcbea3b11e74fb69e2416ca036b47aa255c1fa4f074565e pool/main/libm/libmp3lame/libmp3lame_4.0-1_aarch64.deb lib/libmp3lame.so
+883b104faae53820b2e758363300ccf99e28f627a263d766af61ae07b73b07b3 pool/main/libm/libmpg123/libmpg123_1.33.7_aarch64.deb lib/libmpg123.so
+f2d2a84083e66beab642e88496eb16976ccdb12d1278466e687f01431db8a5fb pool/main/libn/libnettle/libnettle_4.0+really3.10.2_aarch64.deb lib/libhogweed.so.6 lib/libnettle.so.8
+ae33e7b21e0636be8686b9b13a20e31267f047f69cb26b4befd70c9a9bae221e pool/main/libn/libnghttp2/libnghttp2_1.71.0_aarch64.deb lib/libnghttp2.so
+8bb6fa31f9281cd48047ec9a571cadf153538f5b38f0203ad7a4e221344b14a6 pool/main/libn/libnghttp3/libnghttp3_1.19.0_aarch64.deb lib/libnghttp3.so
+8225ecde58104ef5aa234fa54a1bea5051a8a9ef2937e5ba996b3e8dda68c8eb pool/main/libn/libngtcp2/libngtcp2_1.26.0_aarch64.deb lib/libngtcp2.so lib/libngtcp2_crypto_ossl.so
+4f1700a532f251ad3600f44f88cd764f1f6b0542d3343391117944b47a92802d pool/main/libo/libogg/libogg_1.3.6-1_aarch64.deb lib/libogg.so
+005a9335ce0ec0f510bbe6e0229c901d6f920cc375fcda56461e96cef70f8ff0 pool/main/libo/libopus/libopus_1.6.1_aarch64.deb lib/libopus.so
+dee3318c3ad68cc437d6808c3f88ae89b381f4dc3b81f818f5066274924e02d3 pool/main/libo/liborc/liborc_0.4.44_aarch64.deb lib/liborc-0.4.so
+364b8c82ff68f8513930e5d413459fb7c52eccc7ba75a97a8c5a38760eee8d33 pool/main/libp/libpixman/libpixman_0.46.4-1_aarch64.deb lib/libpixman-1.so
+32d61f0b1a60cf7283aa3a80e288737493df2c6b84c8c749606b77c94a10f2b2 pool/main/libp/libpng/libpng_1.6.59_aarch64.deb lib/libpng16.so
+521d46cc49557c00b2d5c107da1f86f0cdda8a3a3b84bd9958bd7fc52bec2dae pool/main/libs/libsamplerate/libsamplerate_0.2.2-4_aarch64.deb lib/libsamplerate.so
+66fcdac6fdd708534dc3df00f917fe24a1a99bde868b5085d93861e44ea6dd6e pool/main/libs/libsasl/libsasl_2.1.28-3_aarch64.deb lib/libsasl2.so
+2dd2c214bcec7f1125fcd4040606e72768c38010ba87ed9c0365193616ba7ada pool/main/libs/libslirp/libslirp_4.9.7_aarch64.deb lib/libslirp.so
+1e1fb77b14ec26f3ff6ded069e9ec816ab7535ae5d074122c6727b0f59d8aff3 pool/main/libs/libsndfile/libsndfile_1.2.2-3_aarch64.deb lib/libsndfile.so
+98efa86c8d382ee742eda5eb1d73b12d831a6a518a16a62f9d5d33a44508cdda pool/main/libs/libspice-server/libspice-server_0.16.0-1_aarch64.deb lib/libspice-server.so
+05cfb1d6f70e9b316f1eac7a5ec9139f884e644d6d91e668e9ca49716aad8ff0 pool/main/libs/libssh/libssh_0.12.2_aarch64.deb lib/libssh.so
+1add4e0a926b848814e7e2f1817ea28b123c54cabd5bbc4e5cfd65291cbad84e pool/main/libs/libssh2/libssh2_1.11.1-2_aarch64.deb lib/libssh2.so
+1d02de3a7e5ef4ff7d893597091176b8ddf135f1ddfacff951f76c18711a7342 pool/main/libt/libtasn1/libtasn1_4.21.0_aarch64.deb lib/libtasn1.so
+8853ca1421d6472046a0683d53084b26db1caa50a3aa2bf6422a1276c7dba69b pool/main/libu/libunistring/libunistring_1.5_aarch64.deb lib/libunistring.so
+b8db930e478bf30e91a709da9ad2560b600a30ab2c0afd05d611b5d962a21b31 pool/main/libu/libusb/libusb_1.0.30_aarch64.deb lib/libusb-1.0.so
+30577db7759dbc165b82ed089426da192e4eb278ea204e1216fe34e386b705c3 pool/main/libu/libusbredir/libusbredir_0.15.0_aarch64.deb lib/libusbredirparser.so
+6bfd70c4b570b85594bd06116b75a6f8109ec58cbc123e938b630a6eefdedf4e pool/main/libv/libvorbis/libvorbis_1.3.7-4_aarch64.deb lib/libvorbis.so lib/libvorbisenc.so
+f44bbfdc3d42ec0217bffa978309390e59cea5a48a9a83226d4a496c42ad0b99 pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830_aarch64.deb lib/libncursesw.so.6
+a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b pool/main/o/openssl/openssl_1:3.6.5_aarch64.deb lib/libcrypto.so.3 lib/libssl.so.3
+e6a305edbfcf6a907bd1f09bedbcbbb06ca7784116300bd297a769c971595424 pool/main/p/p11-kit/p11-kit_0.26.6_aarch64.deb lib/libp11-kit.so
+c27995e5f52b8ecc9b8b3e662eb08e49f82a18bfd3f34343936acc7b23964724 pool/main/p/pcre2/pcre2_10.49_aarch64.deb lib/libpcre2-8.so
+4e110e32007fee5aaf67cfa2f35ae67c11ed53f45da857d0def426e2ca66f8c8 pool/main/p/pulseaudio/pulseaudio_17.0-5_aarch64.deb lib/libpulse.so lib/libpulsecommon-17.0.so
+0bc8b546142793b989cebf49c2d25bd3e8939579769b34a0f938fe39194ee0a9 pool/main/q/qemu-system-aarch64-headless/qemu-system-aarch64-headless_1:11.1.4_aarch64.deb bin/qemu-system-aarch64
+e3027565ae50bcd8ba5113c988b589754ae192c9cc3e6afbe3e4ed7c06b2598e pool/main/z/zlib/zlib_1.4_aarch64.deb lib/libz.so.1
+c487af7d68664585cc5187330acc7a7a054614cb742fcbb1d8a62e214bb3368a pool/main/z/zstd/zstd_1.6.0_aarch64.deb lib/libzstd.so.1

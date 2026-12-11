@@ -3,3 +3,4 @@ dist/*.iso
 dist/*.vmdk
 __pycache__/
 *.py[cod]
+/android/.probe-build/
