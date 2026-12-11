@@ -43,7 +43,7 @@ def main():
                    '-append', 'console=ttyAMA0 rdinit=/init systemd.unified_cgroup_hierarchy=1']
         with subprocess.Popen(command, cwd=output, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT) as vm:
             try:
-                deadline = time.monotonic() + 150
+                deadline = time.monotonic() + 300
                 while vm.poll() is None and time.monotonic() < deadline:
                     if 'SAILFISH_DESKTOP_READY' in (output / 'serial.log').read_text(errors='replace'):
                         break
@@ -51,12 +51,14 @@ def main():
                 else:
                     raise ValueError('Lipstick 未报告 Wayland 就绪，查看 serial.log')
                 screenshot = output / 'desktop.ppm'
-                for _ in range(10):
+                for _ in range(25):
                     snapshot(monitor, screenshot)
                     image = screenshot.read_bytes()
-                    # 单色输出可能只是显卡初始化，不能当作桌面。
-                    if image.startswith(b'P6\n') and len(set(image.split(b'\n', 3)[3])) >= 16:
-                        break
+                    # 少量非黑像素可能只是虚拟终端光标，不能当作桌面。
+                    if image.startswith(b'P6\n'):
+                        pixels = image.split(b'\n', 3)[3]
+                        if len(set(pixels)) >= 16 and pixels.count(0) < len(pixels) * 0.95:
+                            break
                     time.sleep(2)
                 else:
                     raise ValueError('虚拟显卡没有绘制足够的画面内容')
