@@ -42,7 +42,7 @@ Description=Check Sailfish VM desktop
 
 [Service]
 Type=simple
-ExecStart=/bin/sh -c 'for n in $$(seq 1 45); do if test -S /run/display/wayland-0 && pidof lipstick >/dev/null; then sleep 3; echo SAILFISH_DESKTOP_READY; exit 0; fi; sleep 2; done; systemctl --no-pager status start-user-session.service mce.service; loginctl list-sessions; journalctl -b --no-pager -n 200; exit 1'
+ExecStart=/bin/sh -c 'for n in $$(seq 1 55); do if test -S /run/display/wayland-0 && pidof lipstick >/dev/null; then chvt 7; mcetool --unblank-screen; sleep 5; loginctl list-sessions; journalctl -b --no-pager _COMM=lipstick -n 70; echo SAILFISH_DESKTOP_READY; exit 0; fi; sleep 2; done; systemctl --no-pager status start-user-session.service mce.service; loginctl list-sessions; journalctl -b --no-pager -n 200; exit 1'
 StandardOutput=journal+console
 StandardError=inherit
 EOF

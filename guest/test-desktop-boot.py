@@ -51,11 +51,14 @@ def main():
                 else:
                     raise ValueError('Lipstick 未报告 Wayland 就绪，查看 serial.log')
                 screenshot = output / 'desktop.ppm'
-                snapshot(monitor, screenshot)
-                # PPM 为 RGB 三字节；全黑画面不能证明桌面已绘制。
-                image = screenshot.read_bytes()
-                pixels = image.split(b'\n', 3)[3]
-                if image[:3] != b'P6\n' or len(set(pixels)) < 16:
+                for _ in range(10):
+                    snapshot(monitor, screenshot)
+                    image = screenshot.read_bytes()
+                    # 单色输出可能只是显卡初始化，不能当作桌面。
+                    if image.startswith(b'P6\n') and len(set(image.split(b'\n', 3)[3])) >= 16:
+                        break
+                    time.sleep(2)
+                else:
                     raise ValueError('虚拟显卡没有绘制足够的画面内容')
                 vm.stdin.write(b'SAILFISH_VM_POWEROFF\n')
                 vm.stdin.flush()

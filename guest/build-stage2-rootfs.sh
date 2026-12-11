@@ -48,7 +48,8 @@ packages=(patterns-sailfish-core gnu-bash systemd dbus zypper)
 if (( desktop )); then
     packages+=(patterns-sailfish-ui jolla-sessions-qt5 qt5-plugin-platform-eglfs
         qt5-qtwayland-wayland_egl mesa-llvmpipe-libEGL mesa-llvmpipe-libGLESv2
-        mesa-llvmpipe-libgbm mesa-llvmpipe-dri-swrast-driver sailfish-content-ambiences-default)
+        mesa-llvmpipe-libgbm mesa-llvmpipe-dri-swrast-driver sailfish-content-ambiences-default
+        mce-tools kbd qt5-plugin-generic-evdev)
 fi
 "${zypp[@]}" --no-refresh install --no-recommends --from sailfish "${packages[@]}"
 chroot "$root" /usr/bin/rpmdb --verifydb
