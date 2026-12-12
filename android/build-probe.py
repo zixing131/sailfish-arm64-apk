@@ -76,11 +76,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk', type=Path, default=os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT'))
     parser.add_argument('--virgl', type=Path, help='解压后的 VirGL 组件目录，包含 host 和 guest 子目录')
+    parser.add_argument('--image', type=Path, help='内置的 ARM64 桌面镜像 ZIP，首次启动自动展开')
     parser.add_argument('--termux-mirror', default=TERMUX)
     parser.add_argument('--alpine-mirror', default=ALPINE)
     args = parser.parse_args()
     if not args.sdk:
         parser.error('set ANDROID_HOME or pass --sdk')
+    if args.image:
+        with zipfile.ZipFile(args.image) as image:
+            entries = image.infolist()
+            if (len(entries) != 4 or entries[0].filename != 'SHA256SUMS'
+                    or {e.filename for e in entries[1:]} != {'Image', 'initramfs.cpio.gz', 'rootfs.ext4'}
+                    or entries[0].file_size > 1024 or any(e.file_size == 0 for e in entries)
+                    or image.getinfo('rootfs.ext4').file_size > 8 << 30):
+                parser.error('expected a Sailfish ARM64 desktop image bundle')
     sdk = args.sdk.resolve()
     platform = sdk / 'platforms/android-36/android.jar'
     tools = sdk / 'build-tools/36.0.0'
@@ -113,14 +122,25 @@ def main():
         apk.writestr('assets/probe.cpio.gz', initrd, zipfile.ZIP_DEFLATED)
         apk.writestr('assets/phone-overlay.cpio.gz', phone_overlay(WORK / 'cache', args.alpine_mirror), zipfile.ZIP_DEFLATED)
 
+        if args.image:
+            apk.write(args.image, 'assets/sailfish.zip', zipfile.ZIP_STORED)
         if args.virgl:
             host = args.virgl / 'host'
+            gpu = host / 'libsfos_gpu.so'
+            if gpu.is_file():
+                data = gpu.read_bytes()
+                verify_elf(data, gpu.name)
+                if b'sfos_present' not in data or b'GpuFrames_receive' not in data:
+                    raise ValueError('invalid GPU transport library')
+                apk.writestr('lib/arm64-v8a/' + gpu.name, data, zipfile.ZIP_DEFLATED)
             for name in ['libqemu_virgl.so', 'libepoxy.so', 'libvirglrenderer.so']:
                 binary = (host / name).read_bytes()
                 verify_elf(binary, name)
                 if name == 'libqemu_virgl.so':
                     if not all(marker in binary for marker in (b'SFOS_VIRGL_SCANOUT', b'virtio-gpu-gl-pci', b'SFOS_HOST_GL')):
                         raise ValueError('QEMU does not include the Android VirGL backend')
+                    if gpu.is_file() and b'libsfos_gpu.so' not in binary:
+                        raise ValueError('rebuild VirGL QEMU with the hardware buffer transport')
                     apk.writestr('lib/arm64-v8a/' + name, binary, zipfile.ZIP_DEFLATED)
                 else:
                     apk.writestr('qemu-libs/' + name, binary, zipfile.ZIP_STORED)
@@ -139,7 +159,8 @@ def main():
         '--out', 'probe-signed.apk', 'probe-aligned.apk')
     run(*signing, 'verify', 'probe-signed.apk')
     run(tool('zipalign'), '-c', '16384', 'probe-signed.apk')
-    print((WORK / 'probe-signed.apk').replace(WORK / 'sailfish-arm64-probe.apk'))
+    output = 'sailfish-arm64.apk' if args.image else 'sailfish-arm64-probe.apk'
+    print((WORK / 'probe-signed.apk').replace(WORK / output))
 
 
 if __name__ == '__main__':

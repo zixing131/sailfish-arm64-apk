@@ -20,10 +20,20 @@ final class SailfishImage {
 
     private SailfishImage() {}
 
+    private static int readBlock(InputStream stream, byte[] block) throws IOException {
+        int used = 0;
+        while (used < block.length) {
+            int n = stream.read(block, used, block.length - used);
+            if (n == -1) break;
+            used += n;
+        }
+        return used;
+    }
+
     static void importZip(InputStream input, File destination) throws IOException {
         if (destination.exists()) throw new IOException("已有系统镜像，导入不会覆盖现有数据");
         File staging = Files.createTempDirectory(destination.getParentFile().toPath(), "sailfish-import-").toFile();
-        try (var zip = new ZipInputStream(input)) {
+        try (var zip = new ZipInputStream(new java.io.BufferedInputStream(input, 256 * 1024))) {
             var first = zip.getNextEntry();
             if (first == null || !"SHA256SUMS".equals(first.getName())) throw new IOException("镜像包缺少校验清单");
             var manifest = new java.io.ByteArrayOutputStream();
@@ -40,6 +50,7 @@ final class SailfishImage {
             }
             if (!expected.keySet().equals(LIMITS.keySet())) throw new IOException("镜像清单不完整");
             byte[] buffer = new byte[1024 * 1024];
+            byte[] zeros = new byte[buffer.length];
             for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                 String name = entry.getName();
                 String hash = expected.remove(name);
@@ -47,12 +58,19 @@ final class SailfishImage {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 long size = 0;
                 try (var file = new FileOutputStream(new File(staging, name))) {
-                    for (int count; (count = zip.read(buffer)) != -1;) {
+                    for (int count; (count = readBlock(zip, buffer)) != 0;) {
                         size += count;
                         if (size > LIMITS.get(name)) throw new IOException("镜像成员超过大小限制：" + name);
                         if (staging.getUsableSpace() < 64L << 20) throw new IOException("内部存储空间不足");
                         digest.update(buffer, 0, count);
-                        file.write(buffer, 0, count);
+                        // ext4 空白块保留为空洞，校验仍覆盖完整镜像，包括尾部的零。
+                        if (count == buffer.length && name.equals("rootfs.ext4") && java.util.Arrays.equals(buffer, zeros))
+                            file.getChannel().position(size);
+                        else file.write(buffer, 0, count);
+                    }
+                    if (file.getChannel().size() < size) {
+                        file.getChannel().position(size - 1);
+                        file.write(0);
                     }
                     file.getFD().sync();
                 }

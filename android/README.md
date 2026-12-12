@@ -1,6 +1,6 @@
 # ARM64 Sailfish on Android: 开发验证
 
-APK 内置 ARM64 QEMU，可以导入本地构建的 Sailfish 镜像；APK 本身不包含 Sailfish 软件包，也不支持导入 ISO 或手机刷机包。仍可运行固定的 ARM64 Alpine + BusyBox 探针来单独检查安卓运行环境。原 x86 LiveCD 构建保持不变。
+APK 内置 ARM64 QEMU。使用 `--image` 可生成内置桌面镜像、打开即启动的本地 APK。不指定时仍可单独测试探针或导入项目镜像 ZIP；不支持 ISO 或手机刷机包。
 
 ## 阶段 1：确认 Sailfish 包源
 
@@ -12,7 +12,7 @@ python guest/check-sailfish-source.py
 
 脚本校验固定版本的 Jolla AArch64 软件包索引，以及 systemd、Lipstick 桌面、Jolla 主屏幕、Qt Core、Qt Wayland EGL 和设置应用这六个 RPM 的 SHA-256，输出可保留的包清单。需要只查索引时可加 `--index-only`。
 
-5.2.0.22 的上述六个 RPM 已验证。公开的 [Xperia 10 V 移植配方](https://github.com/sharks-dev/sailfish-on-zambezi/tree/0.0.2) 同样面向 AArch64，但其内核、Android 硬件适配和磁盘布局是手机专用的。RPM 存在不等于已经有依赖齐全的通用 QEMU 镜像；下一步需要做 `virt` 虚拟主板的通用根文件系统并验证桌面。APK 不含 Jolla RPM 或 Sailfish 镜像，后续分发前需要单独核对组件许可。
+5.2.0.22 的上述六个 RPM 已验证。公开的 [Xperia 10 V 移植配方](https://github.com/sharks-dev/sailfish-on-zambezi/tree/0.0.2) 同样面向 AArch64，但其内核、Android 硬件适配和磁盘布局是手机专用的。请使用本项目 virt 桌面镜像，不要把本地含 Jolla 软件包的 APK、磁盘或签名密钥提交到公共仓库；分发前需要核对组件许可。
 
 ## 阶段 3：构建并测试免 root 启动探针
 
@@ -56,27 +56,27 @@ PASS: ARM64 boot, display, drag and shutdown
 
 竖屏触摸探针已在一加 13（PKX110，Android 15，4 KiB 页）验证。SELinux 为 `Enforcing`，ADB 是普通 shell，应用不申请 root。该设备本身已 root，仍需用至少一台真正未 root 的 ARM64 手机复测；静态对齐检查不代替 16 KiB 真机验证。
 
-## 构建 VirGL 版本
+## 构建带镜像的 VirGL 版本
 
-在 GitHub Actions 的 **ARM64 VirGL** 构建中下载两个产物，按压缩包 SHA-256 核对来源后，将 `virgl-host` 解压到 `android/.probe-build/virgl/host/`，将 `virgl-guest` 解压到 `android/.probe-build/virgl/guest/`。使用同一签名密钥覆盖安装前，先让虚拟机正常关机。
+在 GitHub Actions 下载 **ARM64 VirGL** 的 `virgl-host` 和 `virgl-guest`，按 GitHub 显示的 SHA-256 核对下载文件，分别解压到 `android/.probe-build/virgl/host/` 和 `android/.probe-build/virgl/guest/`。将 **Android shared GPU buffers** 的 `android-gpu` 中的 `libsfos_gpu.so` 放进同一个 host 目录。构建只在本地读取镜像，Actions 不上传镜像或 APK。
 
 ```sh
-python android/build-probe.py --virgl android/.probe-build/virgl
-adb install -r android/.probe-build/sailfish-arm64-probe.apk
+python android/build-probe.py --virgl android/.probe-build/virgl --image android/.probe-build/sailfish-5.2.0.22-touch-arm64.zip
+adb install -r android/.probe-build/sailfish-arm64.apk
+adb shell am start -n org.sailfishos.vmprobe/.SailfishActivity
 adb logcat -s SailfishVm
 ```
 
-VirGL 选项启用时独立的 QEMU 11.1.4 运行 `virtio-gpu-gl-pci` 和 Android 原生 EGL/GLES，virglrenderer 在同一个 QEMU 进程内翻译客体渲染命令。最终的 GL 纹理通过 GLES 回读和 Display1 共享帧缓冲显示，不是零拷贝。已有 5.2.0.22 磁盘通过启动时临时挂载使用 Mesa 24.1.3，无需覆盖原系统库。
+覆盖安装前先正常关机。首次启动流式校验并解压内置 ZIP，在私有存储生成可写系统盘。连续空白块保留为文件空洞，逻辑大小仍为 4 GiB；请预留足够空间。应用升级或重新打开时复用已有磁盘，不用内置镜像替换数据。清除应用数据或卸载仍会删除私有磁盘。省略 `--image` 时产物仍为 `sailfish-arm64-probe.apk`，无磁盘时可导入项目 ZIP。
 
-验收需同时检查 `SFOS_HOST_GL` 为手机 GPU、`SAILFISH_GL_RENDERER` 为 virgl、`SAILFISH_VIRGL_TRIANGLE=passed`、`SAILFISH_VIRGL_LIPSTICK=loaded` 和 `SFOS_VIRGL_SCANOUT`，并实际看到可交互桌面。单独的安卓 GLES 或 ScanoutMap 日志不能证明客体加速。若自检失败出现 `SAILFISH_VIRGL_FALLBACK`，保留原系统库；若启动或显示失败，正常关机后取消勾选 VirGL 再启动原软件后端。
+VirGL 启用时 QEMU 11.1.4 使用 `virtio-gpu-gl-pci` 和 Android 原生 EGL/GLES，virglrenderer 在 QEMU 进程中翻译客体命令。已有 5.2.0.22 桌面磁盘通过临时挂载使用 Mesa 24.1.3。验收时检查 `SFOS_HOST_GL` 为手机 GPU、`SAILFISH_GL_RENDERER` 为 virgl、`SAILFISH_VIRGL_TRIANGLE=passed`、`SAILFISH_VIRGL_LIPSTICK=loaded` 并确认桌面可交互。若自检失败会保留原系统库；关机后也可在控制面板关闭 VirGL。
 
-## 阶段 4：导入 Sailfish 镜像
+## 使用说明
 
-先按 [制镜说明](../guest/README.md) 生成桌面镜像包。安装 APK 后打开 **Sailfish VM**，点击 **导入镜像** 并选择 ZIP。导入校验只验证包内文件的完整性和格式，不认证镜像作者；只导入可核实来源的镜像。需要约 4 GiB 额外的内部空间存放解压后的私有磁盘。导入不会覆盖已有磁盘；卸载应用或清除应用数据会删除该磁盘。
+APK 0.5 需要 ARM64、Android 11+ 和 OpenGL ES 3.0。默认全屏，按 Android 返回键或做返回手势打开控制面板，再按一次收起。启动期间也可点提示条。需要退出虚拟机时请点「关机」等待正常关机。客体显示以 540 像素宽度按手机比例选择高度，保持画面与触控等比。
 
-点击 **启动** 后横滑解锁，从旗鱼画面底边上拖打开应用列表。Android 屏幕物理边缘保留给系统手势。APK 0.4 需要 ARM64、Android 11+ 和 OpenGL ES 3.0。原来的桌面磁盘可以继续使用，不需要重新导入。
-
-- 显示：QEMU Display1 点对点 D-Bus 的 ScanoutMap/UpdateMap 共享帧缓冲由 Android OpenGL ES 上传、换色和缩放。无共享句柄时接收 D-Bus 像素更新，不使用 VNC。默认构建内部是 Mesa 软件绘制，另可构建下述 VirGL 版本。两者都由 QEMU TCG 模拟 CPU，不使用 KVM 或 GPU 直通。启动和重负载页面仍可能很慢。
+- CPU：4 个 TCG 虚拟 CPU 并行运行，停用虚拟 SVE/SME 扩展以避免客体选择开销较大的宽向量模拟路径。这不是 KVM。
+- 显示：硬件通道将 VirGL 纹理在 GPU 内拷贝一次到 AHardwareBuffer，Android 通过 EGLImage 直接采样同一缓冲。私有 socket 只传句柄和槽位，复用前等待渲染与采样完成。检查 `SFOS_AHB_PUBLISHED` 和 `SFOS_AHB_DISPLAYED`，确认无后续 `SFOS_AHB_FALLBACK`。硬件通道未就绪或不可用时保留 Display1 共享内存回读路径，不使用 VNC。
 - 触摸：最多跟踪 10 个触点，将同一动作的各触点打包成一条 QMP 输入命令，支持分别抬起与取消。切到后台时释放所有触点。
 - 网络：VirtIO 网卡经 QEMU user NAT 出站，不设置入站端口转发。启动时读取 Android 当前网络的 IPv4 DNS；启用私人 DNS 时不复制其底层 DNS 地址。仅 IPv6、私人 DNS、运行时切换网络的解析不保证可用。
 - 声音：VirtIO 声卡输出经 D-Bus 传递给 Android AudioTrack（48 kHz、双声道、PCM16）。不接入麦克风。网卡和声卡模块随 APK 启动时加载，适配本项目固定的 Alpine 6.18.67-0-virt 内核。

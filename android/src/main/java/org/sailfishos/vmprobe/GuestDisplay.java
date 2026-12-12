@@ -1,5 +1,7 @@
 package org.sailfishos.vmprobe;
 
+import android.hardware.HardwareBuffer;
+import android.net.LocalSocket;
 import android.os.ParcelFileDescriptor;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -16,6 +18,9 @@ final class GuestDisplay implements DisplayBus.Listener {
     private ByteBuffer pixels;
     private int width, height, stride, format;
     private GuestScreen screen;
+    private HardwareBuffer hardware;
+    private LocalSocket transport;
+    private int slot;
     private boolean shared;
 
     synchronized void attach(GuestScreen target) {
@@ -83,7 +88,21 @@ final class GuestDisplay implements DisplayBus.Listener {
         if (screen != null) screen.frameAvailable();
     }
 
+    synchronized void hardware(LocalSocket socket, int index, HardwareBuffer frame) {
+        transport = socket;
+        slot = index;
+        hardware = frame;
+        if (screen != null) screen.frameAvailable();
+    }
+
     synchronized void draw(GuestScreen target) {
-        if (screen == target && pixels != null) target.blit(pixels, width, height, stride, (format >>> 16 & 255) == 2);
+        if (screen != target) return;
+        if (hardware != null) {
+            if (!target.sample(slot, hardware)) {
+                Log.w("SailfishVm", "GPU 纹理导入失败，回退到 Display1");
+                try { transport.shutdownInput(); transport.shutdownOutput(); } catch (IOException ignored) {}
+                hardware = null;
+            }
+        } else if (pixels != null) target.blit(pixels, width, height, stride, (format >>> 16 & 255) == 2);
     }
 }

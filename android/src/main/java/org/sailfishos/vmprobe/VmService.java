@@ -40,7 +40,8 @@ public final class VmService extends Service {
     GuestDisplay display = new GuestDisplay();
     boolean running;
     boolean virgl;
-    volatile boolean stopping;
+    volatile boolean stopping, preparing, ready;
+    private int guestHeight;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -58,9 +59,12 @@ public final class VmService extends Service {
             .setContentTitle("Sailfish VM 正在运行").setContentText("点此返回虚拟机，退出前请正常关机")
             .setContentIntent(open).setOngoing(true).build());
         virgl = intent != null && intent.getBooleanExtra("virgl", false);
+        guestHeight = intent == null ? 960 : intent.getIntExtra("height", 960);
+        preparing = !image.exists();
+        ready = false;
         running = true;
         synchronized (history) { history.setLength(0); }
-        print(virgl ? "正在检测 VirGL，等待客体 GPU 自检…" : "正在启动 ARM64 Sailfish（软件渲染）…");
+        print(preparing ? "正在展开内置 Sailfish 镜像，首次运行需要一些时间…" : "复用已有系统磁盘");
         refresh();
         new Thread(this::boot, TAG).start();
         return START_NOT_STICKY;
@@ -80,7 +84,7 @@ public final class VmService extends Service {
         }
         if (!main.hasCallbacks(notifyUi)) main.postDelayed(notifyUi, 200);
     }
-    private void refresh() {
+    void refresh() {
         if (activity == null) return;
         String log;
         synchronized (history) { log = history.toString(); }
@@ -100,6 +104,14 @@ public final class VmService extends Service {
         Process process = null;
         File work = null;
         try {
+            if (preparing) {
+                try (var stream = getAssets().open("sailfish.zip", android.content.res.AssetManager.ACCESS_STREAMING)) {
+                    SailfishImage.importZip(stream, image);
+                }
+                preparing = false;
+                print("内置镜像安装完成，后续启动使用私有磁盘。");
+            }
+            print(virgl ? "正在检测 VirGL，等待客体 GPU 自检…" : "正在启动 ARM64 Sailfish（软件渲染）…");
             work = Files.createTempDirectory(getCacheDir().toPath(), "vm-").toFile();
             File initrd = new File(work, "phone.cpio.gz");
             try (var output = Files.newOutputStream(initrd.toPath());
@@ -118,10 +130,11 @@ public final class VmService extends Service {
             var app = getApplicationInfo();
             String core = virgl ? "libqemu_virgl.so" : "libqemu_probe.so";
             var command = new ProcessBuilder(new File(app.nativeLibraryDir, core).getPath(),
-                "-machine", "virt,gic-version=2", "-cpu", "max", "-accel", "tcg,thread=multi,tb-size=256",
+                // Avoid emulating wide SVE/SME instructions selected by guest libc on a TCG CPU.
+                "-machine", "virt,gic-version=2", "-cpu", "max,sve=off,sme=off", "-accel", "tcg,thread=multi,tb-size=256",
                 "-smp", "4", "-m", "2560", "-nodefaults", "-display", "dbus,p2p=on,audiodev=sound" + (virgl ? ",gl=es" : ""), "-monitor", "none",
                 "-qmp", "unix:qmp.sock,server=on,wait=off",
-                "-device", (virgl ? "virtio-gpu-gl-pci" : "virtio-gpu-pci") + ",xres=540,yres=960", "-device", "virtio-multitouch-pci",
+                "-device", (virgl ? "virtio-gpu-gl-pci" : "virtio-gpu-pci") + ",xres=540,yres=" + guestHeight, "-device", "virtio-multitouch-pci",
                 "-netdev", "user,id=net0,ipv6=off", "-device", "virtio-net-pci,netdev=net0,romfile=",
                 "-audiodev", "dbus,id=sound,out.frequency=48000,out.channels=2,out.format=s16",
                 "-device", "virtio-sound-pci,audiodev=sound",
@@ -129,9 +142,9 @@ public final class VmService extends Service {
                 "-initrd", initrd.getPath(),
                 "-drive", "file=" + new File(image, "rootfs.ext4").getPath() + ",format=raw,if=none,id=rootdisk",
                 "-device", "virtio-blk-pci,drive=rootdisk", "-append",
-                "console=ttyAMA0 rdinit=/sfos-phone-init systemd.unified_cgroup_hierarchy=1 net.ifnames=0" + dnsOptions());
+                "console=ttyAMA0 rdinit=/sfos-phone-init systemd.unified_cgroup_hierarchy=1 net.ifnames=0 systemd.show_status=auto" + dnsOptions());
             command.directory(work).redirectErrorStream(true);
-            command.environment().put("LD_LIBRARY_PATH", app.sourceDir + "!/qemu-libs");
+            command.environment().put("LD_LIBRARY_PATH", app.nativeLibraryDir + ":" + app.sourceDir + "!/qemu-libs");
             command.environment().put("HOME", work.getPath());
             command.environment().put("TMPDIR", work.getPath());
             process = command.start();
@@ -139,11 +152,16 @@ public final class VmService extends Service {
             vm = running;
             main.post(() -> { if (vm == running && stopping) poweroff(running); });
             File directory = work;
+            if (virgl && new File(app.nativeLibraryDir, "libsfos_gpu.so").isFile()) {
+                var target = display;
+                new Thread(() -> GpuFrames.listen(new File(directory, "gpu.sock"), running, target), "VmGpu").start();
+            }
             new Thread(() -> display(directory, running), TAG + "Display").start();
 
             boolean poweredOff = false;
             try (var reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 for (String line; (line = reader.readLine()) != null;) {
+                    if (line.contains("SAILFISH_DESKTOP_READY")) ready = true;
                     poweredOff |= line.contains("reboot: Power down");
                     print(line);
                 }
@@ -157,12 +175,14 @@ public final class VmService extends Service {
             touchConnection = null;
             vm = null;
             if (work != null) {
+                new File(work, "gpu.sock").delete();
                 new File(work, "qmp.sock").delete();
                 new File(work, "phone.cpio.gz").delete();
                 work.delete();
             }
             main.post(() -> {
                 running = false;
+                preparing = false;
                 stopping = false;
                 shutdownSent = false;
                 display.attach(null);
@@ -219,7 +239,7 @@ public final class VmService extends Service {
         }, moving ? move : null, 0);
     }
     void requestPoweroff() {
-        if (!running || stopping) return;
+        if (!running || stopping || preparing) return;
         stopping = true;
         refresh();
         print("已请求关机，正在等待客体同步磁盘…");

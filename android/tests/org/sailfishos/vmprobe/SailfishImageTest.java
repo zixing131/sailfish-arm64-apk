@@ -23,6 +23,10 @@ public final class SailfishImageTest {
             byte[] valid = archive(false, false);
             SailfishImage.importZip(new ByteArrayInputStream(valid), image);
             File disk = new File(image, "rootfs.ext4");
+            assert disk.length() == 4 * 1024 * 1024 : "空洞不能截断磁盘末尾";
+            byte[] restored = Files.readAllBytes(disk.toPath());
+            assert restored[2 * 1024 * 1024] == 42 && restored[restored.length - 1] == 0;
+            assert restored[1024 * 1024 + 1080] == 0;
             Files.write(disk.toPath(), new byte[]{42});
             refuse(image, valid);
             assert Files.readAllBytes(disk.toPath())[0] == 42 : "重复导入不得覆盖使用者磁盘";
@@ -47,7 +51,8 @@ public final class SailfishImageTest {
         var data = new LinkedHashMap<String, byte[]>();
         byte[] kernel = new byte[64];
         System.arraycopy("ARMd".getBytes(StandardCharsets.US_ASCII), 0, kernel, 56, 4);
-        byte[] disk = new byte[2048];
+        byte[] disk = new byte[4 * 1024 * 1024];
+        disk[2 * 1024 * 1024] = 42;
         disk[1080] = 0x53;
         disk[1081] = (byte) 0xef;
         data.put("Image", kernel);
