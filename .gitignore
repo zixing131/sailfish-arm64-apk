@@ -5,3 +5,4 @@ __pycache__/
 *.py[cod]
 /android/.probe-build/
 /guest-work/
+/sailfish-*-arm64.zip

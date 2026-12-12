@@ -10,9 +10,7 @@ chroot "$root" /usr/lib/startup/hw-groups 100000
 chroot "$root" dconf update
 install -d "$root/etc/qt5" "$root/var/lib/environment/compositor" "$root/etc/systemd/system/multi-user.target.wants" \
     "$root/var/lib/mce" "$root/etc/systemd/user/lipstick.service.d" "$root/var/lib/environment/nemo"
-cat > "$root/etc/qt5/eglfs-kms.json" <<'EOF'
-{"device":"/dev/dri/card0","hwcursor":false,"outputs":[{"name":"UNKNOWN1","mode":"800x600"}]}
-EOF
+install -m 0644 "$(dirname -- "$0")/mobile-kms.json" "$root/etc/qt5/eglfs-kms.json"
 # 客体直接使用 virtio DRM，不依赖宿主 Wayland 或手机的 GPU 驱动。
 cat > "$root/var/lib/environment/compositor/99-virt.conf" <<'EOF'
 QT_QPA_PLATFORM=eglfs
@@ -21,6 +19,7 @@ QT_QPA_EGLFS_KMS_CONFIG=/etc/qt5/eglfs-kms.json
 EGL_PLATFORM=drm
 GBM_ALWAYS_SOFTWARE=1
 LP_NUM_THREADS=2
+QT_QPA_EGLFS_HIDECURSOR=1
 LIPSTICK_OPTIONS="--wayland-socket-name /run/display/wayland-0"
 EOF
 # 首次 QML 编译在软件虚拟机里会超过实机的显示看门狗时限，由 systemd 统一限时。

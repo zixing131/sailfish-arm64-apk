@@ -15,12 +15,24 @@ python3 guest/virt_fixture.py guest-work
 python3 guest/test-stage2-boot.py guest-work
 ```
 
-Windows 上可通过 GitHub Actions 手动运行 [验证 ARM64 Sailfish 串口启动](../.github/workflows/validate-arm64-guest.yml)，由 ARM64 Linux runner 构建和执行。工作流只显示日志，不上传包含 Jolla RPM 的镜像。
+Windows 上可通过 GitHub Actions 手动运行 [验证 ARM64 Sailfish 虚拟机](../.github/workflows/validate-arm64-guest.yml)，由 ARM64 Linux runner 构建和执行。工作流只显示日志，不上传包含 Jolla RPM 的镜像。
 
 1. `build-stage2-rootfs.sh` 核对仓库签名公钥和索引的 SHA-256，用 `zypper` 把最小系统安装到新目录。在制镜时初始化 Sailfish 兼容的 NDB 格式 RPM 数据库，并用客体 RPM 验证数据库，生成 `packages.tsv` 和 `rootfs.ext4`。
 2. `virt_fixture.py` 和安卓探针共用固定校验值的 ARM64 内核。串口变体只打包 virtio 磁盘和 ext4 驱动；启动后挂载 `/dev/vda`，交给磁盘上的 Sailfish systemd。
 3. `test-stage2-boot.py` 用临时差分启动，不修改原磁盘。只有串口按顺序出现根分区挂载、Sailfish 就绪和内核关机记录，且 QEMU 正常退出，才算通过。`SAILFISH_STAGE2_READY` 同时要求系统版本、ARM64 架构、ext4 根分区、cgroup v2 和 RPM 数据库检查通过。详细日志在 `guest-work/serial.log`。
 
+## 构建桌面镜像
+
+```sh
+sudo bash guest/build-stage2-rootfs.sh --desktop guest-work
+sudo chown "$(id -u):$(id -g)" guest-work
+python3 guest/virt_fixture.py --desktop guest-work
+python3 guest/test-desktop-boot.py guest-work
+python3 guest/pack-image.py guest-work sailfish-5.2.0.22-arm64.zip
+```
+
+`--desktop` 加入 Lipstick、软件 Mesa、Qt EGLFS 和虚拟触摸屏驱动。桌面使用 QEMU 的 540×960 首选显示模式，不连接鼠标。串口关机通道只响应固定指令，不提供登录 shell。启动检查使用临时磁盘差分，确认 Lipstick 进程和 Wayland 套接字存在、显卡输出有像素内容，随后从客体正常关机。
+
 ## 当前验证范围
 
-已检查签名元数据、ARM64 内核格式、initramfs 驱动装载顺序，以及判断串口通过与失败的条件；Windows 本机没有执行 ARM64 RPM 安装和完整 QEMU 引导。当前镜像脚本未接入 Lipstick 图形会话。串口跑通后再加 Qt、Mesa 和桌面服务，验证锁屏、输入和设置应用；旧会话依赖的 cgroup v1 接口需要另外检查，串口的 cgroup v2 通过不能代替桌面验证。
+[ARM64 CI 串口](https://github.com/zixing131/sailfish-arm64-apk/actions/runs/48799729073)和 [此前的横屏 Lipstick 显示及关机](https://github.com/zixing131/sailfish-arm64-apk/actions/runs/48813278317)均已通过；新竖屏桌面和触摸事件已在一加 13 的 APK 中实测。Lipstick 仍报告旧 cgroup v1 路径和可选组件的警告；输出有画面不等于设置应用、触控和磁盘持久化已经验收。

@@ -37,8 +37,8 @@ def main():
         monitor = Path(temp) / 'monitor'
         command = ['qemu-system-aarch64', '-machine', 'virt,gic-version=2', '-cpu', 'max', '-accel', 'tcg',
                    '-smp', '4', '-m', '3072', '-nodefaults', '-display', 'none', '-qmp', f'unix:{monitor},server=on,wait=off',
-                   '-serial', 'stdio', '-nic', 'none', '-no-reboot', '-device', 'virtio-gpu-pci',
-                   '-device', 'virtio-tablet-pci', '-kernel', 'Image', '-initrd', 'initramfs.cpio.gz', '-snapshot',
+                   '-serial', 'stdio', '-nic', 'none', '-no-reboot', '-device', 'virtio-gpu-pci,xres=540,yres=960',
+                   '-device', 'virtio-multitouch-pci', '-kernel', 'Image', '-initrd', 'initramfs.cpio.gz', '-snapshot',
                    '-drive', 'file=rootfs.ext4,format=raw,if=none,id=rootdisk', '-device', 'virtio-blk-pci,drive=rootdisk',
                    '-append', 'console=ttyAMA0 rdinit=/init systemd.unified_cgroup_hierarchy=1']
         with subprocess.Popen(command, cwd=output, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT) as vm:
@@ -55,7 +55,7 @@ def main():
                     snapshot(monitor, screenshot)
                     image = screenshot.read_bytes()
                     # 少量非黑像素可能只是虚拟终端光标，不能当作桌面。
-                    if image.startswith(b'P6\n'):
+                    if image.startswith(b'P6\n540 960\n'):
                         pixels = image.split(b'\n', 3)[3]
                         if len(set(pixels)) >= 16 and pixels.count(0) < len(pixels) * 0.95:
                             break
