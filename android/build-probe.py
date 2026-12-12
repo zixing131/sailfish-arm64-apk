@@ -115,7 +115,7 @@ def main():
 
         if args.virgl:
             host = args.virgl / 'host'
-            for name in ['libqemu_virgl.so', 'libepoxy.so.0', 'libvirglrenderer.so.1']:
+            for name in ['libqemu_virgl.so', 'libepoxy.so', 'libvirglrenderer.so']:
                 binary = (host / name).read_bytes()
                 verify_elf(binary, name)
                 if name == 'libqemu_virgl.so':
