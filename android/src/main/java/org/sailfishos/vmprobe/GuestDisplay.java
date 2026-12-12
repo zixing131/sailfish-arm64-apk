@@ -1,0 +1,89 @@
+package org.sailfishos.vmprobe;
+
+import android.os.ParcelFileDescriptor;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.util.Log;
+
+import java.io.FileDescriptor;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.util.LinkedHashMap;
+
+final class GuestDisplay implements DisplayBus.Listener {
+    private final LinkedHashMap<String, ByteBuffer> buffers = new LinkedHashMap<>(8, .75f, true);
+    private ByteBuffer pixels;
+    private int width, height, stride, format;
+    private GuestScreen screen;
+    private boolean shared;
+
+    synchronized void attach(GuestScreen target) {
+        screen = target;
+        if (target != null) target.requestRender();
+    }
+
+    private static void check(int w, int h, int pitch, int fmt) throws IOException {
+        if (w <= 0 || w > 4096 || h <= 0 || h > 4096 || pitch < w * 4 || (pitch & 3) != 0
+                || (long)pitch * h > 32L << 20 || (fmt >>> 24) != 32 || ((fmt >>> 16 & 255) != 2 && (fmt >>> 16 & 255) != 3))
+            throw new IOException("不支持的帧缓冲：" + w + "x" + h + " stride=" + pitch + " format=" + Integer.toHexString(fmt));
+    }
+
+    private ByteBuffer map(FileDescriptor fd, int offset, int size) throws IOException {
+        if (fd == null || offset < 0) throw new IOException("帧缓冲缺失");
+        try {
+            var stat = Os.fstat(fd);
+            if ((long)offset + size > stat.st_size) throw new IOException("共享帧缓冲过短");
+            String key = stat.st_dev + ":" + stat.st_ino + ":" + offset + ":" + size;
+            var mapped = buffers.get(key);
+            if (mapped == null) {
+                try (var stream = new ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(fd))) {
+                    mapped = stream.getChannel().map(FileChannel.MapMode.READ_ONLY, offset, size);
+                }
+                buffers.put(key, mapped);
+                if (buffers.size() > 4) buffers.remove(buffers.keySet().iterator().next());
+            }
+            return mapped;
+        } catch (ErrnoException e) { throw new IOException(e); }
+    }
+
+    @Override public synchronized void call(String method, ByteBuffer b, FileDescriptor fd) throws IOException {
+        switch (method) {
+            case "ScanoutMap", "Scanout" -> {
+                boolean mapped = method.equals("ScanoutMap");
+                if (b.remaining() < (mapped ? 24 : 20)) throw new IOException("帧头不完整");
+                if (mapped && b.getInt() != 0) throw new IOException("共享句柄无效");
+                int offset = mapped ? b.getInt() : 0;
+                int w = b.getInt(), h = b.getInt(), pitch = b.getInt(), fmt = b.getInt();
+                check(w, h, pitch, fmt);
+                int size = pitch * h;
+                if (mapped) pixels = map(fd, offset, size);
+                else {
+                    if (b.getInt() != size || b.remaining() < size) throw new IOException("帧数据不完整");
+                    if (shared || pixels == null || pixels.capacity() != size) pixels = ByteBuffer.allocateDirect(size);
+                    pixels.clear().put(b.array(), b.position(), size).flip();
+                }
+                if (width != w || height != h || shared != mapped)
+                    Log.i("SailfishVm", method + " " + w + "x" + h + " format=" + Integer.toHexString(fmt));
+                width = w; height = h; stride = pitch; format = fmt; shared = mapped;
+            }
+            case "Update" -> {
+                if (b.remaining() < 28 || shared || pixels == null) throw new IOException("无效的局部更新");
+                int x = b.getInt(), y = b.getInt(), w = b.getInt(), h = b.getInt(), pitch = b.getInt(), fmt = b.getInt();
+                check(w, h, pitch, fmt);
+                if (fmt != format || x < 0 || y < 0 || x > width - w || y > height - h || b.getInt() < h * pitch || b.remaining() < h * pitch)
+                    throw new IOException("局部更新越界");
+                for (int i = 0; i < h; i++) pixels.position((y + i) * stride + x * 4).put(b.array(), b.position() + i * pitch, w * 4);
+                pixels.rewind();
+            }
+            case "UpdateMap" -> { if (!shared) return; }
+            case "Disable" -> pixels = null;
+            default -> { return; }
+        }
+        if (screen != null) screen.frameAvailable();
+    }
+
+    synchronized void draw(GuestScreen target) {
+        if (screen == target && pixels != null) target.blit(pixels, width, height, stride, (format >>> 16 & 255) == 2);
+    }
+}

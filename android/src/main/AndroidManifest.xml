@@ -1,9 +1,21 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.sailfishos.vmprobe"
-    android:versionCode="1" android:versionName="0.1">
-    <application android:label="Sailfish VM Probe" android:extractNativeLibs="true"
+    android:versionCode="4" android:versionName="0.4">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
+    <application android:label="Sailfish VM" android:extractNativeLibs="true"
         android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".ProbeActivity" android:exported="true">
+        <service android:name=".VmService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started local Sailfish virtual machine with a writable disk, until guest shutdown"/>
+        </service>
+        <activity android:name=".ProbeActivity" android:exported="true"/>
+        <activity android:name=".SailfishActivity" android:exported="true" android:launchMode="singleTask"
+            android:screenOrientation="portrait" android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

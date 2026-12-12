@@ -4,8 +4,6 @@ import android.app.Activity;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.graphics.Typeface;
-import android.net.LocalSocket;
-import android.net.LocalSocketAddress;
 import android.os.Bundle;
 import android.system.Os;
 import android.system.OsConstants;
@@ -18,17 +16,13 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
-import java.io.BufferedWriter;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 public final class ProbeActivity extends Activity {
@@ -60,7 +54,7 @@ public final class ProbeActivity extends Activity {
         start.setText("Start ARM64 boot test");
         layout.addView(start);
         screen = new ImageView(this);
-        screen.setContentDescription("ARM64 guest display; drag to test virtual tablet input");
+        screen.setContentDescription("ARM64 guest display; drag to test virtual touchscreen input");
         screen.setScaleType(ImageView.ScaleType.FIT_CENTER);
         screen.setVisibility(ImageView.GONE);
         screen.setOnTouchListener((view, event) -> touch(event));
@@ -97,7 +91,7 @@ public final class ProbeActivity extends Activity {
             var command = new ProcessBuilder(new File(app.nativeLibraryDir, "libqemu_probe.so").getPath(),
                 "-machine", "virt,gic-version=2", "-cpu", "max", "-accel", "tcg,thread=single,tb-size=64",
                 "-smp", "1", "-m", "512", "-nodefaults", "-display", "none", "-monitor", "none",
-                "-device", "virtio-gpu-pci", "-device", "virtio-tablet-pci",
+                "-device", "virtio-gpu-pci,xres=540,yres=960", "-device", "virtio-multitouch-pci",
                 "-qmp", "unix:qmp.sock,server=on,wait=off",
                 "-serial", "stdio", "-nic", "none", "-no-reboot", "-kernel", "Image",
                 "-initrd", "probe.cpio.gz", "-append", "console=ttyAMA0 rdinit=/init quiet");
@@ -189,8 +183,8 @@ public final class ProbeActivity extends Activity {
         screen.performClick();
         new Thread(() -> {
             try {
-                // shortcut: 松手后才重放一次拖动；接入实时桌面时改为连续转发触摸事件。
-                qmp(work, pointer(from), button(true), pointer(point), button(false));
+                // 在探针内加入第二触点，验证先松开第一指后另一指仍能移动。
+                drag(work, from, point);
             } catch (IOException | JSONException e) {
                 print("Drag failed: " + e.getMessage());
             }
@@ -198,50 +192,28 @@ public final class ProbeActivity extends Activity {
         return true;
     }
 
-    private static JSONObject pointer(float[] point) throws JSONException {
-        var events = new JSONArray();
-        for (int i = 0; i < 2; i++) {
-            int pos = Math.round(Math.max(0, Math.min(1, point[i])) * 32767);
-            events.put(new JSONObject().put("type", "abs").put("data",
-                new JSONObject().put("axis", i == 0 ? "x" : "y").put("value", pos)));
-        }
-        return input(events);
-    }
-
-    private static JSONObject button(boolean down) throws JSONException {
-        return input(new JSONArray().put(new JSONObject().put("type", "btn").put("data",
-            new JSONObject().put("button", "left").put("down", down))));
-    }
-
-    private static JSONObject input(JSONArray events) throws JSONException {
-        return new JSONObject().put("execute", "input-send-event")
-            .put("arguments", new JSONObject().put("events", events));
-    }
-
-    private static synchronized void qmp(File work, JSONObject... commands) throws IOException, JSONException {
-        try (var socket = new LocalSocket()) {
-            socket.connect(new LocalSocketAddress(new File(work, "qmp.sock").getPath(),
-                LocalSocketAddress.Namespace.FILESYSTEM));
-            socket.setSoTimeout(4000);
-            var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-            var writer = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
-            if (!new JSONObject(reader.readLine()).has("QMP")) throw new IOException("Missing QEMU monitor greeting");
-            request(reader, writer, new JSONObject().put("execute", "qmp_capabilities"));
-            for (JSONObject command : commands) request(reader, writer, command);
+    private static synchronized void drag(File work, float[] from, float[] to) throws IOException, JSONException {
+        try (var qmp = new QmpClient(new File(work, "qmp.sock"))) {
+            var points = new TouchSlots();
+            points.set(7, from[0], from[1], true);
+            qmp.touch(new TouchSlots(points));
+            points.set(23, .25f, .6f, true);
+            qmp.touch(new TouchSlots(points));
+            points.set(7, to[0], to[1], false);
+            points.set(23, .75f, .6f, false);
+            qmp.touch(new TouchSlots(points));
+            points.release(7);
+            qmp.touch(new TouchSlots(points));
+            points.set(23, .5f, .6f, false);
+            qmp.touch(points);
+            qmp.touch(new TouchSlots());
         }
     }
 
-    private static void request(BufferedReader reader, BufferedWriter writer, JSONObject command)
-            throws IOException, JSONException {
-        writer.write(command.toString());
-        writer.newLine();
-        writer.flush();
-        for (String line; (line = reader.readLine()) != null;) {
-            var response = new JSONObject(line);
-            if (response.has("error")) throw new IOException(response.getJSONObject("error").getString("desc"));
-            if (response.has("return")) return;
+    private static synchronized void qmp(File work, JSONObject command) throws IOException, JSONException {
+        try (var qmp = new QmpClient(new File(work, "qmp.sock"))) {
+            qmp.execute(command);
         }
-        throw new IOException("QEMU monitor disconnected");
     }
 
     private void print(String line) {

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import io
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -17,8 +18,9 @@ ARM64_LIB = 'lib/arm64-v8a/libqemu_probe.so'
 TERMUX = 'https://packages.termux.dev/apt/termux-main/'
 MIN_API = '30'
 
+
 sys.path.insert(0, str(ROOT.parent / 'guest'))
-from virt_fixture import ALPINE, fetch, guest_files
+from virt_fixture import ALPINE, fetch, guest_files, phone_overlay, virgl_overlay
 
 
 def deb_payload(data):
@@ -73,6 +75,7 @@ def runtime_libraries(mirror):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk', type=Path, default=os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT'))
+    parser.add_argument('--virgl', type=Path, help='解压后的 VirGL 组件目录，包含 host 和 guest 子目录')
     parser.add_argument('--termux-mirror', default=TERMUX)
     parser.add_argument('--alpine-mirror', default=ALPINE)
     args = parser.parse_args()
@@ -91,12 +94,15 @@ def main():
         subprocess.run(command, cwd=WORK, check=True)
 
     (WORK / 'cache').mkdir(parents=True, exist_ok=True)
-    (WORK / 'classes').mkdir(exist_ok=True)
+    classes = WORK / 'classes'
+    if classes.exists():
+        shutil.rmtree(classes)
+    classes.mkdir()
     src = ROOT / 'src/main'
     run('javac', '-encoding', 'UTF-8', '--release', '17', '-cp', platform, '-d', 'classes',
-        src / 'java/org/sailfishos/vmprobe/ProbeActivity.java')
+        *sorted((src / 'java').rglob('*.java')))
     run('java', '-cp', tools / 'lib/d8.jar', 'com.android.tools.r8.D8', '--lib', platform,
-        '--min-api', MIN_API, '--output', '.', 'classes/org/sailfishos/vmprobe/ProbeActivity.class')
+        '--min-api', MIN_API, '--output', '.', *sorted(classes.rglob('*.class')))
     run(tool('aapt2'), 'link', '-I', platform, '--manifest', src / 'AndroidManifest.xml',
         '--min-sdk-version', MIN_API, '--target-sdk-version', '36', '-o', 'probe-unsigned.apk')
     with zipfile.ZipFile(WORK / 'probe-unsigned.apk', 'a') as apk:
@@ -105,6 +111,20 @@ def main():
                                      ('evdev.ko.gz', 'virtio_input.ko.gz', 'virtio-gpu.ko.gz'), 'sys')
         apk.writestr('assets/Image', kernel, zipfile.ZIP_DEFLATED)
         apk.writestr('assets/probe.cpio.gz', initrd, zipfile.ZIP_DEFLATED)
+        apk.writestr('assets/phone-overlay.cpio.gz', phone_overlay(WORK / 'cache', args.alpine_mirror), zipfile.ZIP_DEFLATED)
+
+        if args.virgl:
+            host = args.virgl / 'host'
+            for name in ['libqemu_virgl.so', 'libepoxy.so.0', 'libvirglrenderer.so.1']:
+                binary = (host / name).read_bytes()
+                verify_elf(binary, name)
+                if name == 'libqemu_virgl.so':
+                    if not all(marker in binary for marker in (b'SFOS_VIRGL_SCANOUT', b'virtio-gpu-gl-pci', b'SFOS_HOST_GL')):
+                        raise ValueError('QEMU does not include the Android VirGL backend')
+                    apk.writestr('lib/arm64-v8a/' + name, binary, zipfile.ZIP_DEFLATED)
+                else:
+                    apk.writestr('qemu-libs/' + name, binary, zipfile.ZIP_STORED)
+            apk.writestr('assets/virgl.cpio.gz', virgl_overlay(args.virgl / 'guest'), zipfile.ZIP_STORED)
         for name, data in runtime_libraries(args.termux_mirror).items():
             # 保留依赖库原名，让链接器直接从安装后的 APK 加载。
             apk.writestr(name, data, zipfile.ZIP_DEFLATED if name == ARM64_LIB else zipfile.ZIP_STORED)
