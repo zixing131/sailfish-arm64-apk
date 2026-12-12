@@ -12,7 +12,8 @@ import static android.opengl.GLES30.*;
 final class GuestScreen extends GLSurfaceView implements GLSurfaceView.Renderer {
     volatile GuestDisplay display;
     volatile RectF bounds = new RectF();
-    private int textureWidth, textureHeight, swap, vw, vh;
+    volatile boolean bottomUp;
+    private int textureWidth, textureHeight, swap, origin, vw, vh;
     private final java.util.concurrent.atomic.AtomicBoolean pending = new java.util.concurrent.atomic.AtomicBoolean();
     private final Runnable render = () -> { pending.set(false); requestRender(); };
 
@@ -44,10 +45,11 @@ final class GuestScreen extends GLSurfaceView implements GLSurfaceView.Renderer 
         int program = glCreateProgram();
         glAttachShader(program, shader(GL_VERTEX_SHADER, """
             #version 300 es
+            uniform bool bottomUp;
             out vec2 uv;
             void main() {
                 vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
-                uv = vec2(p.x, 1.0 - p.y);
+                uv = bottomUp ? p : vec2(p.x, 1.0 - p.y);
                 gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
             }
             """));
@@ -69,6 +71,7 @@ final class GuestScreen extends GLSurfaceView implements GLSurfaceView.Renderer 
         if (id[0] == 0) throw new IllegalStateException(glGetProgramInfoLog(program));
         glUseProgram(program);
         swap = glGetUniformLocation(program, "swapRB");
+        origin = glGetUniformLocation(program, "bottomUp");
         glGenTextures(1, id, 0);
         glBindTexture(GL_TEXTURE_2D, id[0]);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -98,6 +101,7 @@ final class GuestScreen extends GLSurfaceView implements GLSurfaceView.Renderer 
         glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 4);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         glUniform1i(swap, bgra ? 1 : 0);
+        glUniform1i(origin, bottomUp ? 1 : 0);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
 }

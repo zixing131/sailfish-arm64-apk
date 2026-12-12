@@ -140,6 +140,8 @@ public final class SailfishActivity extends Activity implements ServiceConnectio
         if (importing) return;
         setBusy(vm.running, vm.running && !vm.stopping);
         if (virgl != null && vm.running) virgl.setChecked(vm.virgl);
+        // VirGL 的 GLES 回读从底行开始，普通 Display1 帧从顶行开始。
+        screen.bottomUp = vm.virgl;
         if (screen.display != vm.display) {
             screen.display = vm.display;
             vm.display.attach(screen);
