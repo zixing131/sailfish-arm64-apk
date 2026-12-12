@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends meson ninja-build python3-mako python3-yaml python3-packaging libdrm-dev libudev-dev python3-ply libexpat1-dev libelf-dev libzstd-dev zlib1g-dev libwayland-dev wayland-protocols libegl-dev libgles-dev libgbm-dev bison flex glslang-tools
+          sudo apt-get install -y --no-install-recommends meson ninja-build python3-mako python3-yaml python3-packaging libdrm-dev libudev-dev python3-ply libexpat1-dev libelf-dev libzstd-dev zlib1g-dev libwayland-dev libwayland-egl-backend-dev wayland-protocols libegl-dev libgles-dev libgbm-dev bison flex glslang-tools
           bash guest/virgl/build.sh 2>&1 | tee build.log
         shell: bash
       - if: failure()
@@ -42,7 +42,9 @@ jobs:
           persist-credentials: false
       - run: |
           cp -r ../android/virgl sfos
-          ./scripts/run-docker.sh bash sfos/build.sh 2>&1 | tee ../host.log
+          bash sfos/build.sh 2>&1 | tee ../host.log
+        env:
+          TERMUX_BUILDER_IMAGE_NAME: ghcr.io/termux/package-builder@sha256:670ab362bcc1d35872370544e2df3d413fb227c9ac15bbb28caa88eb65938dd8
         working-directory: termux
         shell: bash
       - if: failure()
@@ -50,6 +52,6 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: virgl-host
-          path: termux/sfos-out/
+          path: termux/output/virgl/
           if-no-files-found: error
           retention-days: 5

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run in the pinned Termux tree. Only stage binaries for this APK, not .deb packages.
 set -euo pipefail
-mkdir -p sfos-out
+mkdir -p output/virgl
 q=packages/qemu-system-x86-64-headless
 v=packages/virglrenderer
 e=packages/libepoxy
@@ -23,11 +23,11 @@ termux_step_post_make_install() {
     local src="$TERMUX_PREFIX/lib/$name.so" soname
     soname=$(readelf -d "$src" | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p')
     test -n "$soname"
-    "$STRIP" -o "$TERMUX_SCRIPTDIR/sfos-out/$soname" "$src"
+    "$STRIP" -o "$TERMUX_SCRIPTDIR/output/virgl/$soname" "$src"
     exit 0
 }
 RECIPE
-    ./build-package.sh -I -f -a aarch64 "$pkg"
+    ./scripts/run-docker.sh ./build-package.sh -I -f -a aarch64 "$pkg"
 done
 sed -i 's/^TERMUX_PKG_DEPENDS="/TERMUX_PKG_DEPENDS="libepoxy, virglrenderer, /;s/--disable-sdl /--enable-opengl --enable-virglrenderer --enable-dbus-display --disable-werror --disable-sdl /;s/--target-list="$QEMU_TARGETS"/--target-list=aarch64-softmmu/' "$q/build.sh"
 cat >> "$q/build.sh" <<'RECIPE'
@@ -35,12 +35,12 @@ termux_step_make() {
     make -j "$TERMUX_PKG_MAKE_PROCESSES" qemu-system-aarch64
     local binary=qemu-system-aarch64
     if [[ -f build/qemu-system-aarch64 ]]; then binary=build/qemu-system-aarch64; fi
-    "$STRIP" -o "$TERMUX_SCRIPTDIR/sfos-out/libqemu_virgl.so" "$binary"
+    "$STRIP" -o "$TERMUX_SCRIPTDIR/output/virgl/libqemu_virgl.so" "$binary"
     exit 0
 }
 RECIPE
 sed -i '/^termux_step_pre_configure() {/a\    python3 "$TERMUX_SCRIPTDIR/sfos/patch-qemu.py"' "$q/build.sh"
-./build-package.sh -I -f -a aarch64 qemu-system-x86-64-headless
-for f in sfos-out/*; do readelf -d "$f" | grep NEEDED; done
-grep -aq 'SFOS_VIRGL_SCANOUT' sfos-out/libqemu_virgl.so
-grep -aq 'virtio-gpu-gl-pci' sfos-out/libqemu_virgl.so
+./scripts/run-docker.sh ./build-package.sh -I -f -a aarch64 qemu-system-x86-64-headless
+for f in output/virgl/*; do readelf -d "$f" | grep NEEDED; done
+grep -aq 'SFOS_VIRGL_SCANOUT' output/virgl/libqemu_virgl.so
+grep -aq 'virtio-gpu-gl-pci' output/virgl/libqemu_virgl.so
