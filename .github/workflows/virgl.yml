@@ -16,14 +16,40 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends meson ninja-build python3-mako python3-yaml python3-packaging libdrm-dev libexpat1-dev libelf-dev libzstd-dev zlib1g-dev libwayland-dev wayland-protocols libegl-dev libgles-dev libgbm-dev bison flex glslang-tools
+          sudo apt-get install -y --no-install-recommends meson ninja-build python3-mako python3-yaml python3-packaging libdrm-dev libudev-dev python3-ply libexpat1-dev libelf-dev libzstd-dev zlib1g-dev libwayland-dev wayland-protocols libegl-dev libgles-dev libgbm-dev bison flex glslang-tools
           bash guest/virgl/build.sh 2>&1 | tee build.log
         shell: bash
       - if: failure()
-        run: test ! -f build.log || tail -20 build.log | while read -r line; do echo "::error::$line"; done
+        run: test ! -f build.log || python3 -c 'import pathlib; print("::error::"+pathlib.Path("build.log").read_text(errors="replace")[-3500:].replace("%","%25").replace("\n","%0A"))'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: virgl-guest
           path: out/guest/
+          if-no-files-found: error
+          retention-days: 5
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: termux/termux-packages
+          ref: 1a8bab60b7c0b9ec9fcecefd9f7f5d452af85f36
+          path: termux
+          persist-credentials: false
+      - run: |
+          cp -r ../android/virgl sfos
+          ./scripts/run-docker.sh bash sfos/build.sh 2>&1 | tee ../host.log
+        working-directory: termux
+        shell: bash
+      - if: failure()
+        run: test ! -f host.log || python3 -c 'import pathlib; print("::error::"+pathlib.Path("host.log").read_text(errors="replace")[-3500:].replace("%","%25").replace("\n","%0A"))'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: virgl-host
+          path: termux/sfos-out/
           if-no-files-found: error
           retention-days: 5
