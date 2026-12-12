@@ -1,6 +1,28 @@
-/* Android EGL does not export the GBM dma-bufs used by the Linux D-Bus
- * frontend. Read the shared VirGL texture in QEMU's own EGL context, then
- * publish the result over the same Display1 Unix.Map path as the 2D console. */
+#include <dlfcn.h>
+
+/* The optional Android transport shares GPU buffers with the APK. The old
+ * Display1 path stays usable on devices without EGL native-buffer support. */
+static bool android_present(DBusDisplayListener *ddl)
+{
+    typedef bool (*Present)(unsigned x, unsigned y, unsigned w, unsigned h, bool top);
+    static Present present;
+    static bool tried;
+
+    if (!tried) {
+        void *lib = dlopen("libsfos_gpu.so", RTLD_NOW | RTLD_LOCAL);
+        tried = true;
+        if (lib) {
+            present = (Present)dlsym(lib, "sfos_present");
+        }
+        if (!present) {
+            warn_report("SFOS_AHB unavailable: %s", dlerror());
+        }
+    }
+    return present && present(ddl->android_x, ddl->android_y,
+                              ddl->android_width, ddl->android_height,
+                              ddl->android_top);
+}
+
 static void android_flush(DBusDisplayListener *ddl)
 {
     EGLContext old = eglGetCurrentContext();
@@ -8,7 +30,7 @@ static void android_flush(DBusDisplayListener *ddl)
     EGLSurface read = eglGetCurrentSurface(EGL_READ);
     unsigned width = ddl->android_width, height = ddl->android_height;
     GLuint fb;
-    bool valid;
+    bool valid, shared;
 
     if (!ddl->android_tex || !width || !height) {
         return;
@@ -23,7 +45,8 @@ static void android_flush(DBusDisplayListener *ddl)
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                            ddl->android_tex, 0);
     valid = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-    if (valid) {
+    shared = valid && android_present(ddl);
+    if (valid && !shared) {
         glReadPixels(ddl->android_x, ddl->android_y, width, height, GL_RGBA,
                      GL_UNSIGNED_BYTE, ddl->android_rgba);
         valid = glGetError() == GL_NO_ERROR;
@@ -32,6 +55,9 @@ static void android_flush(DBusDisplayListener *ddl)
     glDeleteFramebuffers(1, &fb);
     if (!eglMakeCurrent(qemu_egl_display, draw, read, old) || !valid) {
         error_report_once("SFOS_GL_ERROR: framebuffer readback failed");
+        return;
+    }
+    if (shared) {
         return;
     }
     for (unsigned y = 0; y < height; y++) {
