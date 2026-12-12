@@ -1,0 +1,26 @@
+name: Android shared GPU buffers
+on:
+  push:
+    branches: [weft/virgl-adreno-830]
+    paths: ['android/native/**', '.github/workflows/android-gpu.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ndk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang" \
+            -std=gnu11 -O2 -Wall -Werror -fPIC -shared -Wl,-z,defs,-z,max-page-size=16384 \
+            -Wl,-soname,libsfos_gpu.so -o libsfos_gpu.so android/native/sfos_gpu.c -landroid -lEGL -lGLESv3
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: android-gpu
+          path: libsfos_gpu.so
+          if-no-files-found: error
+          retention-days: 5
