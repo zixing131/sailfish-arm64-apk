@@ -84,36 +84,39 @@ Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`�
 
 `audiocheck` 使用旗鱼 `QAudioOutput` 送入 24,000 帧。测试用私有 Activity 触发前后台切换，分别检查前台、暂停、恢复时到达管道的非零音频帧和静音 AudioTrack 播放头增量。暂停时应仍有管道输入、但释放音频焦点和播放器，播放头增量为零。设置静音失败时中止，不以可听声音继续测试。
 
-下列测试需要空闲的已解锁手机和可访问 Jolla 的网络；测试 APK 与桌面包同签名、同包名。先退出原生会话。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、用旗鱼 `Connman 0.2` QML 组件读取默认路由及联网状态，与 Android 当前网络逐项比较，并从旗鱼 Qt 访问固定 HTTPS 地址、校验元数据。`cameracheck` 通过 Qt 的 `QCameraInfo`、`QCamera` 和 `QCameraImageCapture` 读取设备并检查加载、输出尺寸及卸载；JPEG 测试使用在临时目录生成的 8×6 纯色图，不拍照。`gallerycheck` 通过原版 `QtDocGallery` 模型读取该图的属性、解码像素并验证移出及重新加入时的更新。成功为 `INSTRUMENTATION_CODE: -1`，结束后装回正常包。
+下列测试需要空闲的已解锁手机和可访问 Jolla 的网络。日常桌面为 `org.sailfishos.nativedesktop`，两个回归构建共用独立的 `org.sailfishos.nativechecks`（Sailfish Native Test）。测试时只替换回归包，不读取或清空日常桌面的配置、图库和联系人。首次运行回归包需要正常完成其首次设置，然后退出。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、用旗鱼 `Connman 0.2` QML 组件读取默认路由及联网状态，与 Android 当前网络逐项比较，并从旗鱼 Qt 访问固定 HTTPS 地址、校验元数据。`cameracheck` 通过 Qt 的 `QCameraInfo`、`QCamera` 和 `QCameraImageCapture` 读取设备并检查加载、输出尺寸及卸载；JPEG 测试使用在临时目录生成的 8×6 纯色图，不拍照。`gallerycheck` 通过原版 `QtDocGallery` 模型读取该图的属性、解码像素并验证移出及重新加入时的更新。成功为 `INSTRUMENTATION_CODE: -1`。
 
 ```sh
 python3 android/build-probe.py --quick android/.probe-build/desktop --device-tests
 adb install -r android/.probe-build/sailfish-native-checks.apk
-adb shell am instrument -w org.sailfishos.nativedesktop/org.sailfishos.nativequick.SessionChecks
-adb install -r android/.probe-build/sailfish-native-desktop.apk
+adb shell am start -W -n org.sailfishos.nativechecks/org.sailfishos.nativequick.QuickActivity
+# 首次设置和手势配置完成后按返回键退出回归桌面。
+adb shell am instrument -w org.sailfishos.nativechecks/org.sailfishos.nativequick.SessionChecks
 ```
 
 ### 桌面真机回归
 
-先完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认应用顺序、空白的私有联系人和图库、时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本会检查五个图标，第一轮还会启动时钟、图库和联系人，使用原版键盘输入 `Test`、退格并取消编辑，再恢复原设置进程。五轮均检查退出清理。它不打开相机；测试截图只放在新的本地目录，不要上传。
+在独立回归包中正常完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出后回到 Android 启动器。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认应用顺序、空白的私有联系人和图库、时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本会检查五个图标，第一轮还会启动时钟、图库和联系人，使用原版键盘输入 `Test`、退格并取消编辑，再恢复原设置进程。五轮均检查退出清理。它不打开相机；测试截图只放在新的本地目录，不要上传。
 
 ```sh
+python3 android/build-probe.py --quick android/.probe-build/desktop --test-profile
+adb install -r android/.probe-build/sailfish-native-profile.apk
 python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/rounds
 ```
 
 ### 启动至可交互的计时
 
-使用测试包，在上述默认布局和空闲设备上单独运行：
+使用 `--device-tests` 仪器包，在上述默认布局和空闲设备上单独运行：
 
 ```sh
-adb shell am instrument -w org.sailfishos.nativedesktop/org.sailfishos.nativequick.StartupChecks
+adb shell am instrument -w org.sailfishos.nativechecks/org.sailfishos.nativequick.StartupChecks
 ```
 
 从测试进程发起 Activity 启动时开始，按 Android 单调时钟记录累计毫秒。测试只向自己的 `SurfaceView` 发送手势，通过 `PixelCopy` 识别锁屏、解锁后主屏、应用列表、设置和 WLAN 页，读回像素不写盘。不点击 WLAN 开关。它包含手势、应用加载和像素采样时间，不含 Android 创建测试进程的时间。要求 `INSTRUMENTATION_CODE: -1`，计时包与正常包按自检说明切换。
 
 ### 连续交互与资源采样
 
-在普通桌面包上运行 `python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-soak --soak`。在第五轮设置页面上下滚动 30 分钟，每次滚动后检查画面变化，至少 600 次。约每分钟检查进程集合、累计 CPU 时间、总 PSS（按比例分摊的内存）、电量、电池温度和热状态，结果保存在 `soak.jsonl`。失去前台、画面不响应、进程改变、过热或低电时停止。采样使用 Android `ps`、`dumpsys meminfo`、`battery` 和 `thermalservice` 的本机输出格式，不等于逐帧监测；外接电源时不能做续航判断。
+在无仪器代码的 `--test-profile` 回归包上运行 `python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-soak --soak`。在第五轮设置页面上下滚动 30 分钟，每次滚动后检查画面变化，至少 600 次。约每分钟检查进程集合、累计 CPU 时间、总 PSS（按比例分摊的内存）、电量、电池温度和热状态，结果保存在 `soak.jsonl`。失去前台、画面不响应、进程改变、过热或低电时停止。采样使用 Android `ps`、`dumpsys meminfo`、`battery` 和 `thermalservice` 的本机输出格式，不等于逐帧监测；外接电源时不能做续航判断。
 
 ### 原生桌面显示计时
 
@@ -124,9 +127,9 @@ python3 android/native-probe/quick/timings.py
 python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-timing --timings
 ```
 
-只有正常打开测试包而未运行仪器自检时，才记录触摸按下时间和每次绘制的纹理校验值。重用缓存纹理时沿用其校验值；日志不含触点坐标或原始帧。脚本仅查询目标 `SurfaceView` 的 `dumpsys SurfaceFlinger --latency`，以请求时间匹配最近一次绘制，按实际显示时间计算相邻不同源图像的间隔。对每个手势单独计算，不拼接手势间等待，不剔除窗口内长间隔。缺少手势前参考帧、时间戳缺失或截断时判失败。输出 `timings.json` 以及每组的中位数、95 分位和最大值。
+只有正常打开测试包而未运行仪器自检时，才记录触摸按下时间和每次绘制的纹理校验值。重用缓存纹理时沿用其校验值；日志不含触点坐标或原始帧。脚本仅查询目标 `SurfaceView` 的 `dumpsys SurfaceFlinger --latency`，以请求时间匹配最近一次绘制，按实际显示时间计算相邻不同源图像的间隔。对每个手势单独计算，不拼接手势间等待，不剔除窗口内长间隔。缺少手势前参考帧、时间戳缺失或截断时判失败。除解锁、列表、设置和滑回外，还测设置页向上、向下滚动。输出 `timings.json` 以及每组的中位数、95 分位和最大值。所有至少 100 ms 的间隔同时记录在 `long_gaps`，其中 `body_changed` 只描述顶端 48 个逻辑像素之外是否变化，整帧统计全部保留。
 
-此方法依赖一加 13 的图层命名和时间戳行为。源图像使用 CRC32 区分，可能有碰撞；匹配基于同一设备的单调时钟，不是硬件帧 ID。按下到下一次内容变化包含手势识别时间，不能证明因果或页面就绪。校验和日志有成本，比较优化前后应保持测试包、刷新率和工作负载一致，测完装回普通包。
+此方法依赖一加 13 的图层命名和时间戳行为。源图像使用 CRC32 区分，可能有碰撞；匹配基于同一设备的单调时钟，不是硬件帧 ID。按下到下一次内容变化包含手势识别时间，不能证明因果或页面就绪。校验和日志有成本，比较优化前后应保持测试包、刷新率和工作负载一致，测完可用 `--test-profile` 无仪器版本替换回归包。
 
 ## 绘制与验收
 

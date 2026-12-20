@@ -88,7 +88,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         title.topMargin = Math.round(24 * getResources().getDisplayMetrics().density);
         layout.addView(status, title);
         setContentView(layout);
-        desktop = getPackageName().equals("org.sailfishos.nativedesktop");
+        desktop = getPackageName().equals("org.sailfishos.nativedesktop") || getPackageName().equals("org.sailfishos.nativechecks");
         if (android.os.Build.VERSION.SDK_INT >= 33)
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::finish);
     }

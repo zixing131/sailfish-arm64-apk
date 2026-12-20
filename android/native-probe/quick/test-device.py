@@ -9,7 +9,8 @@ from pathlib import Path
 
 from PIL import Image
 
-APP = 'org.sailfishos.nativedesktop'
+# Never drive the personal desktop, even if a test package is absent.
+APP = 'org.sailfishos.nativechecks'
 COMPONENT = APP + '/org.sailfishos.nativequick.QuickActivity'
 
 
@@ -42,14 +43,15 @@ def main():
         check_focus()
         shell('input', *map(str, command))
 
-    measured = {key: [] for key in ('home', 'drawer', 'settings', 'cover')}
+    measured = {key: [] for key in ('home', 'drawer', 'settings', 'cover', 'scroll-up', 'scroll-down')}
     if args.timings:
+        import soak
         import timings
         if 'nativequick.SessionChecks' not in shell('pm', 'list', 'instrumentation', APP):
             raise RuntimeError('install the --device-tests APK for timing runs')
 
     if args.soak and 'nativequick.SessionChecks' in shell('pm', 'list', 'instrumentation', APP):
-        raise RuntimeError('use the normal desktop APK for the sustained test')
+        raise RuntimeError('use --test-profile without instrumentation for the sustained test')
 
     def capture(stage, delay):
         time.sleep(delay)
@@ -114,9 +116,13 @@ def main():
     white = lambda r, g, b: min(r, g, b) > 222
     blue = lambda r, g, b: r < 46 and 20 < g < 82 and 35 < b < 106 and b > g
     display = (0, 70, 430, 906)
+    if not shell('pm', 'path', APP).startswith('package:'):
+        raise RuntimeError('install the isolated --test-profile or --device-tests package')
     for iteration in range(1, 6):
         if processes():
             raise RuntimeError('close the current session before running this test')
+        if not re.search(r'mCurrentFocus=.*com\.android\.launcher/', shell('dumpsys', 'window')):
+            raise RuntimeError('the calibrated phone launcher is not in the foreground')
         start = time.monotonic()
         shell('am', 'start', '-W', '-n', COMPONENT)
         lock = capture('lock', 4)
@@ -129,6 +135,13 @@ def main():
         drawer = capture('drawer', 1.5)
         settings = open_app(drawer, 'settings')
         assert count(settings, display, blue) > 190000 and count(settings, display, white) > 1200, 'Settings did not render'
+        if args.timings:
+            for stage, y0, y1 in (('scroll-up', 1960, 1230), ('scroll-down', 1200, 2050)):
+                gesture('swipe', 620, y0, 620, y1, 700)
+                scrolled = capture(stage, .42)
+                assert soak.difference(settings, scrolled) >= 4000, 'Settings did not move'
+                assert count(scrolled, display, blue) > 190000 and count(scrolled, display, white) > 1200
+                settings = scrolled
         if args.soak and iteration == 5:
             import soak
             soak.run(APP, shell, gesture, capture, settings, args.output / 'soak.jsonl')

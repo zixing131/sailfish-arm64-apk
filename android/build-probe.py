@@ -149,13 +149,15 @@ def main():
     parser.add_argument('--test-from', nargs=2, metavar=('APK', 'SHA256'), help='复用已核对的完整 VirGL APK 运行库和镜像，编译并排测试版')
     parser.add_argument('--termux-glibc', action='store_true', help='仅供 --vince 使用，改用 Termux ARM64 glibc 做对照')
     parser.add_argument('--quick', type=Path, help='构建独立原生 Qt Quick 窗口，传入已编译的 Qt 目录')
-    parser.add_argument('--device-tests', action='store_true', help='仅在原生桌面测试包中加入设备自检')
+    parser.add_argument('--test-profile', action='store_true', help='构建与日常桌面数据隔离、无仪器代码的回归包')
+    parser.add_argument('--device-tests', action='store_true', help='在独立回归包中加入仪器自检和显示计时')
     parser.add_argument('--termux-mirror', default=TERMUX)
     parser.add_argument('--alpine-mirror', default=ALPINE)
     args = parser.parse_args()
     desktop = args.quick and (args.quick / 'desktop.zip').is_file()
-    if args.device_tests and not desktop:
-        parser.error('--device-tests requires a --quick desktop kit')
+    test_profile = args.test_profile or args.device_tests
+    if test_profile and not desktop:
+        parser.error('--test-profile and --device-tests require a --quick desktop kit')
     if args.quick and (args.vince or args.image or args.virgl or args.test_from):
         parser.error('--quick is a separate native build')
     if args.termux_glibc and not args.vince:
@@ -206,9 +208,11 @@ def main():
     manifest = src / 'AndroidManifest.xml'
     rename = []
     if desktop:
-        rename = ['--rename-manifest-package', 'org.sailfishos.nativedesktop']
+        package = 'org.sailfishos.nativechecks' if test_profile else 'org.sailfishos.nativedesktop'
+        label = 'Sailfish Native Test' if test_profile else 'Sailfish Native'
+        rename = ['--rename-manifest-package', package]
         xml = manifest.read_text(encoding='utf-8').replace('android:label="Sailfish Native Graphics"',
-                                                          'android:label="Sailfish Native"')
+                                                          f'android:label="{label}"')
         xml = xml.replace('    <application', '    <uses-permission android:name="android.permission.INTERNET"/>\n'
                           '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n'
                           '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>\n'
@@ -225,7 +229,7 @@ def main():
                               'android:exported="false"/></application>')
             for name in ('SessionChecks', 'StartupChecks'):
                 xml = xml.replace('</manifest>', f'<instrumentation android:name="org.sailfishos.nativequick.{name}" '
-                                  'android:targetPackage="org.sailfishos.nativedesktop"/></manifest>')
+                                  f'android:targetPackage="{package}"/></manifest>')
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text(xml, encoding='utf-8')
     if args.test_from:
@@ -273,6 +277,8 @@ def main():
     output = 'sailfish-arm64.apk' if args.image else 'sailfish-arm64-probe.apk'
     if args.device_tests:
         output = 'sailfish-native-checks.apk'
+    elif args.test_profile:
+        output = 'sailfish-native-profile.apk'
     elif args.quick:
         output = 'sailfish-native-desktop.apk' if desktop else 'sailfish-native-quick.apk'
     elif args.vince:

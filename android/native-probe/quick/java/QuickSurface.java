@@ -24,6 +24,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     private int count;
 
     private final java.util.zip.CRC32 trace;
+    private long bodyChecksum;
 
     QuickSurface(Context context, boolean measure) {
         super(context);
@@ -168,9 +169,16 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                         Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD format=" + packing + " bytes=" + WIDTH * h * (rgb565 ? 2 : 4));
                     }
                     if (trace != null && desktop != null) {
+                        int stride = WIDTH * (rgb565 ? 2 : 4);
+                        var source = desktop.duplicate().limit(stride * h);
+                        // Record changes below the status bar separately, but always measure the entire image.
                         trace.reset();
                         trace.update(packing);
-                        trace.update(desktop.duplicate().limit(WIDTH * h * (rgb565 ? 2 : 4)));
+                        trace.update(source.position(48 * stride));
+                        bodyChecksum = trace.getValue();
+                        trace.reset();
+                        trace.update(packing);
+                        trace.update(source.rewind());
                     }
                     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WIDTH, h, format, type, desktop == null ? layer : desktop);
                     upload = false;
@@ -183,7 +191,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         }
         long now = System.nanoTime();
         // GLSurfaceView can redraw a cached texture without a new Wayland upload.
-        if (trace != null) Log.i(QuickActivity.TAG, "SFOS_DRAW=" + now + " content=" + trace.getValue());
+        if (trace != null) Log.i(QuickActivity.TAG, "SFOS_DRAW=" + now + " content=" + trace.getValue() + " body=" + bodyChecksum);
         if (last != 0) intervals[count++] = now - last;
         last = now;
         draws++;
