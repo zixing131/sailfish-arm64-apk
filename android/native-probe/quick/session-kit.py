@@ -35,6 +35,7 @@ def mesa(lib):
             (lib / dest).write_bytes(rpm.extractfile('./usr/lib64/' + member).read())
 
 PROGRAMS = ('usr/bin/lipstick', 'usr/bin/jolla-settings', 'usr/bin/dbus-daemon', 'usr/sbin/mce')
+APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera')
 
 
 def screen_icon(path, binary):
@@ -53,7 +54,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('vince', type=Path)
     parser.add_argument('kit', type=Path)
-    parser.add_argument('--desktop', action='store_true', help='Stage the original Lipstick and Settings QML and plugins')
+    parser.add_argument('--desktop', action='store_true', help='Stage Lipstick and bundled Sailfish applications, QML and plugins')
     args = parser.parse_args()
     lib = args.kit / 'lib'
     if not (lib / 'libQt5Compositor.so.5').is_file():
@@ -88,6 +89,9 @@ def main():
         programs += ('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/jolla-startupwizard',
                      'usr/lib64/gio/modules/libdconfsettings.so', 'usr/bin/pulseaudio', 'usr/bin/pacat', 'usr/bin/curl')
         programs += tuple('usr/lib64/pulse-17.0/modules/' + name for name in modules)
+        programs += tuple('usr/bin/' + app for app in APPS if 'usr/bin/' + app not in PROGRAMS)
+    app_dirs = tuple('usr/share/' + app + '/' for app in APPS)
+    launchers = {'usr/share/applications/' + app + '.desktop' for app in APPS}
     plugins = {}
     aliases = {}
     resources = {}
@@ -112,8 +116,8 @@ def main():
                 if not member.isfile():
                     continue
                 plugin = False
-                if args.desktop and path.startswith(('usr/share/lipstick/', 'usr/share/lipstick-jolla-home-qt5/',
-                        'usr/share/jolla-settings/', 'usr/share/jolla-startupwizard/', 'usr/share/sailfish-tutorial/',
+                if args.desktop and path.startswith(app_dirs + ('usr/share/lipstick/', 'usr/share/lipstick-jolla-home-qt5/',
+                        'usr/share/jolla-startupwizard/', 'usr/share/sailfish-tutorial/',
                         'usr/share/themes/', 'usr/share/icons/hicolor/', 'usr/share/ambience/',
                         'usr/share/translations/', 'usr/lib64/qt5/qml/', 'usr/lib64/qt5/plugins/imageformats/',
                         'usr/lib64/qt5/plugins/sqldrivers/', 'usr/share/glib-2.0/schemas/')):
@@ -128,8 +132,7 @@ def main():
                     if not plugin:
                         resources[path] = archive.extractfile(member).read()
                         continue
-                elif args.desktop and path in ('usr/share/applications/jolla-settings.desktop',
-                                                'etc/dconf/db/vendor', 'etc/dconf/db/vendor-variant', 'etc/dconf/db/nemo'):
+                elif args.desktop and (path in launchers or path in ('etc/dconf/db/vendor', 'etc/dconf/db/vendor-variant', 'etc/dconf/db/nemo')):
                     resources[path] = archive.extractfile(member).read()
                     continue
                 elif path not in programs and not re.fullmatch(r'(usr/)?lib64/(pulseaudio/)?[^/]+\.so(\.[^/]+)?', path):
@@ -165,9 +168,13 @@ def main():
     mesa(lib)
     if args.desktop:
         for name in ('usr/share/lipstick-jolla-home-qt5/compositor.qml', 'usr/share/lipstick-jolla-home-qt5/main.qml',
-                     'usr/share/jolla-settings/settings.qml', 'usr/lib64/qt5/qml/Sailfish/Silica/qmldir'):
+                     'usr/share/jolla-settings/settings.qml', 'usr/share/jolla-clock/clock.qml',
+                     'usr/share/jolla-gallery/gallery.qml', 'usr/share/jolla-camera/camera.qml',
+                     'usr/lib64/qt5/qml/Sailfish/Silica/qmldir'):
             if name not in resources:
                 raise ValueError(f'missing resource {name}')
+        if launchers - resources.keys():
+            raise ValueError(f'missing desktop entries: {sorted(launchers - resources.keys())}')
         with zipfile.ZipFile(args.kit / 'desktop.zip', 'x', zipfile.ZIP_DEFLATED) as data:
             for path, binary in resources.items():
                 data.writestr(*screen_icon(path, binary))

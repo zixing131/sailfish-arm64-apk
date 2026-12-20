@@ -54,6 +54,21 @@ def main():
         return [line for line in shell('ps', '-A', '-o', 'PID,PPID,ARGS').splitlines()
                 if f'/{APP}/' in line and ' --inhibit-cache ' in line]
 
+    def open_app(drawer, app, stage=None):
+        # Check all four calibrated icons: clock, gallery and settings all contain orange.
+        icons = {
+            'camera': (63, lambda r, g, b: r < 54 and g < 105 and b > 117, 300),
+            'clock': (164, lambda r, g, b: min(r, g) > 221 and 140 < b < 215, 1400),
+            'gallery': (266, lambda r, g, b: r > 190 and 35 < g < 108 and b < 106, 1200),
+            'settings': (367, lambda r, g, b: r > 220 and 116 < g < 218 and b < 88, 1600),
+        }
+        for name, (x, color, minimum) in icons.items():
+            assert count(drawer, (x - 35, 79, x + 35, 149), color) > minimum, f'{name} icon missing'
+        gesture('tap', round(icons[app][0] * 1216 / 430), 320)
+        image = capture(stage or app, 2.5)
+        assert sum(row.endswith('/jolla-' + app) for row in processes()) == 1, f'{app} did not start exactly once'
+        return image
+
     pink = lambda r, g, b: r > 190 and b > 85 and g < 95
     white = lambda r, g, b: min(r, g, b) > 222
     blue = lambda r, g, b: r < 46 and 20 < g < 82 and 35 < b < 106 and b > g
@@ -71,18 +86,30 @@ def main():
         assert count(home, display, pink) > 30000, 'unlock did not expose home'
         gesture('swipe', 605, 2510, 600, 440, 350)
         drawer = capture('drawer', 1.5)
-        # Locate the one provisioned application by its orange icon, not a blind tap on an arbitrary page.
-        points = [(x, y) for y in range(60, 883, 2) for x in range(5, 195, 2)
-                  if (lambda r, g, b: r > 220 and 116 < g < 218 and b < 88)(*drawer.getpixel((x, y)))]
-        assert len(points) > 110, 'Settings icon missing'
-        x, y = (round(sum(axis) / len(points) * 1216 / 430) for axis in zip(*points))
-        gesture('tap', x, y)
-        settings = capture('settings', 2.5)
-        assert sum(row.endswith('/jolla-settings') for row in processes()) == 1, 'Settings did not start exactly once'
+        settings = open_app(drawer, 'settings')
         assert count(settings, display, blue) > 190000 and count(settings, display, white) > 1200, 'Settings did not render'
         gesture('swipe', 1203, 1372, 188, 1372, 395)
         cover = capture('cover', 1.5)
         assert count(cover, display, pink) > 20000 and count(cover, (18, 106, 206, 405), blue) > 19000, 'Settings cover missing'
+        if iteration == 1:
+            original = next(row for row in processes() if row.endswith('/jolla-settings'))
+            for app in ('clock', 'gallery', 'settings'):
+                gesture('swipe', 605, 2510, 600, 440, 350)
+                image = open_app(capture('before-' + app, 1.5), app, 'switch-' + app)
+                if app == 'clock':
+                    cyan = lambda r, g, b: r < 158 and g > 178 and b > 219
+                    assert count(image, (20, 155, 402, 312), cyan) > 3500, 'clock did not render'
+                elif app == 'gallery':
+                    assert count(image, (120, 295, 245, 415), white) > 1000, 'gallery categories missing'
+                else:
+                    assert count(image, display, blue) > 190000 and count(image, display, white) > 1200, 'wrong app reactivated'
+                gesture('swipe', 1203, 1372, 188, 1372, 395)
+                time.sleep(1.5)
+            active = processes()
+            assert original in active, 'Settings was restarted instead of reactivated'
+            for app in ('clock', 'gallery', 'settings'):
+                assert sum(row.endswith('/jolla-' + app) for row in active) == 1, f'{app} not retained'
+            print('clock, gallery and settings reactivation: OK', flush=True)
         print(f'{iteration}/5 lock, home, drawer, settings, cover: OK; {time.monotonic() - start:.1f}s including waits', flush=True)
         gesture('keyevent', '4')
         time.sleep(3)

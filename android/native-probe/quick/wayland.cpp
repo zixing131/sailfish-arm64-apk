@@ -29,22 +29,29 @@ constexpr int desktopHeight = 720, frameBytes = width * desktopHeight * 4;
 
 QStringList commandFor(const QString &binary) {
     const auto dir = QDir::current();
-    return {dir.absoluteFilePath("ld-linux-aarch64.so.1"), "--inhibit-cache", dir.absoluteFilePath(binary)};
+    return {dir.absoluteFilePath("launch-" + binary), "--inhibit-cache", dir.absoluteFilePath(binary)};
 }
 
+// The original Exec lines identify this image. Never execute a command supplied by a desktop file or caller.
+const struct { const char *binary; const char *original; } bundled[] = {
+    {"jolla-settings", "invoker --single-instance --type=silica-qt5 /usr/bin/jolla-settings"},
+    {"jolla-clock", "/usr/bin/sailjail -p jolla-clock.desktop /usr/bin/jolla-clock"},
+    {"jolla-gallery", "/usr/bin/sailjail -p jolla-gallery.desktop /usr/bin/jolla-gallery"},
+    {"jolla-camera", "/usr/bin/invoker --type=silica-media,silica-qt5 -A -- /usr/bin/jolla-camera"},
+};
+
 #ifdef SFOS_SESSION
-// Accept only the bundled Settings entry. The caller cannot supply a path, arguments or environment.
 class Launcher final : public QDBusVirtualObject {
 public:
     explicit Launcher(QObject *parent) : QDBusVirtualObject(parent) {}
-    std::function<void()> open;
+    std::function<bool(const QString &)> open;
     QString introspect(const QString &) const override {
-        return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"OpenSettings\"/></interface>");
+        return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"Open\">"
+                              "<arg type=\"s\" direction=\"in\"/></method></interface>");
     }
     bool handleMessage(const QDBusMessage &message, const QDBusConnection &bus) override {
-        if (message.interface() != "org.sailfishos.NativeQuick" || message.member() != "OpenSettings"
-                || !message.arguments().isEmpty()) return false;
-        open();
+        if (message.interface() != "org.sailfishos.NativeQuick" || message.member() != "Open"
+                || message.signature() != "s" || !open(message.arguments().first().toString())) return false;
         return !message.isReplyRequired() || bus.send(message.createReply());
     }
 };
@@ -64,23 +71,26 @@ void configureCommands() {
             qFatal("Could not configure %s", qPrintable(path));
     };
     const QString home = "usr/share/lipstick-jolla-home-qt5/";
-    // Match the real command of the child in this session, never a generic loader or a fixed PID.
-    replace(home + "layers/AppLayer.qml", "'/usr/bin/jolla-startupwizard'",
-            "'" + commandFor("jolla-startupwizard").join(' ').toUtf8() + "'");
-    replace("usr/share/applications/jolla-settings.desktop",
-            "Exec=invoker --single-instance --type=silica-qt5 /usr/bin/jolla-settings",
-            "Exec=" + commandFor("jolla-settings").join(' ').toUtf8());
-    replace(home + "compositor.qml", "function launch(item, arguments) {", R"qml(
+    // Lipstick matches the first executable, not the arguments following the glibc loader.
+    auto bind = [&dir](const QString &binary) {
+        const auto command = commandFor(binary);
+        if (!QFile::link(dir.absoluteFilePath("ld-linux-aarch64.so.1"), command.first()))
+            qFatal("Could not bind launcher for %s", qPrintable(binary));
+        return command.join(' ').toUtf8();
+    };
+    replace(home + "layers/AppLayer.qml", "'/usr/bin/jolla-startupwizard'", "'" + bind("jolla-startupwizard") + "'");
+    for (const auto &app : bundled)
+        replace(QString("usr/share/applications/%1.desktop").arg(app.binary), QByteArray("Exec=") + app.original,
+                "Exec=" + bind(app.binary));
+    replace(home + "compositor.qml", "function launch(item, arguments) {\n        launchManager.launch(item, arguments || [])", R"qml(
     property QtObject androidApps: NemoDBus.DBusInterface {
         service: "org.sailfishos.NativeQuick"
         path: "/apps"
         iface: "org.sailfishos.NativeQuick"
     }
     function launch(item, arguments) {
-        if (item && item.filePath.split('/').pop() === "jolla-settings.desktop" && (!arguments || !arguments.length)) {
-            androidApps.call("OpenSettings", [])
-            return
-        })qml");
+        if (item && (!arguments || !arguments.length))
+            androidApps.call("Open", [item.filePath.split('/').pop()]))qml");
     replace(home + "launcher/LauncherGrid.qml", "id: launcherIcon\n",
             "id: launcherIcon\n            size: Math.min(Theme.iconSizeLauncher, Math.floor(gridview.cellWidth * 0.7))\n");
     const auto wallpaper = QUrl::fromLocalFile(dir.absoluteFilePath("usr/share/ambience/sailfish5-2/images/ambience_sailfish5-2.jpg")).toEncoded();
@@ -188,7 +198,7 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
         configureCommands();
 #ifdef SFOS_SESSION
         auto *launcher = new Launcher(&client);
-        launcher->open = [this] { openSettings(); };
+        launcher->open = [this](const QString &entry) { return openApplication(entry); };
         if (!QDBusConnection::sessionBus().registerVirtualObject("/apps", launcher)) qFatal("Could not register launcher");
 #endif
         env.insert("QT_QPA_GENERIC_PLUGINS", "sfosdata");
@@ -228,17 +238,23 @@ void Session::launch(QProcess &process, const QString &binary) {
     fprintf(stderr, "SFOS_APP_START=%s\n", qPrintable(binary));
 }
 
-void Session::openSettings() {
-#ifdef SFOS_SESSION
-    if (!focus || wizard.state() != QProcess::NotRunning) return;
-    if (settings.state() == QProcess::NotRunning) {
-        launch(settings, "jolla-settings");
-    } else if (settings.state() == QProcess::Running) {
-        const auto activate = QDBusMessage::createMethodCall("com.jolla.settings", "/com/jolla/settings/ui",
-                                                            "com.jolla.settings.ui", "activateWindow");
-        QDBusConnection::sessionBus().send(activate);
+bool Session::openApplication(const QString &entry) {
+    if (!focus || wizard.state() != QProcess::NotRunning) return false;
+    for (const auto &app : bundled) {
+        if (entry != QString(app.binary) + ".desktop") continue;
+        const bool first = applications.count(entry) == 0;
+        auto &process = applications[entry];
+        if (first) {
+            QObject::connect(&process, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
+                [entry](int code, QProcess::ExitStatus status) {
+                    fprintf(stderr, "SFOS_APP_EXIT=%s code=%d crashed=%d\n", qPrintable(entry), code, status == QProcess::CrashExit);
+                });
+        }
+        // Lipstick's switcher activates existing windows. Ignore repeated requests during startup.
+        if (process.state() == QProcess::NotRunning) launch(process, app.binary);
+        return true;
     }
-#endif
+    return false;
 }
 
 void Session::surfaceCreated(QWaylandSurface *surface) {
@@ -247,12 +263,15 @@ void Session::surfaceCreated(QWaylandSurface *surface) {
 }
 
 Session::~Session() {
-    for (auto *p : {&settings, &wizard, &client}) {
-        QObject::disconnect(p, nullptr, nullptr, nullptr);
-        if (p->state() == QProcess::NotRunning) continue;
-        p->terminate();
-        if (!p->waitForFinished(500)) { p->kill(); p->waitForFinished(300); }
-    }
+    auto stop = [](Child &p) {
+        QObject::disconnect(&p, nullptr, nullptr, nullptr);
+        if (p.state() == QProcess::NotRunning) return;
+        p.terminate();
+        if (!p.waitForFinished(500)) { p.kill(); p.waitForFinished(300); }
+    };
+    for (auto &app : applications) stop(app.second);
+    stop(wizard);
+    stop(client);
     focus.reset();
 }
 

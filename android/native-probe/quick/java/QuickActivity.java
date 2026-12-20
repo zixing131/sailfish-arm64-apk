@@ -167,6 +167,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             File libraryDirectory = new File(getApplicationInfo().nativeLibraryDir);
             if (desktop) {
                 DesktopFiles.unpack(getAssets().open("desktop.zip"), work.toPath(), libraryDirectory.toPath());
+                var mounts = work.toPath().resolve("my-mtab");
+                var table = new File("/proc/self/mounts").toPath();
+                if (Files.isReadable(table)) Files.createSymbolicLink(mounts, table);
+                else Files.createFile(mounts); // No guest partitions to enumerate if Android hides the mount list.
                 var symbols = Files.createDirectories(work.toPath().resolve("xkb/symbols/jolla_vndr"));
                 try (var input = getAssets().open("sbj")) { Files.copy(input, symbols.resolve("sbj")); }
                 runOnUiThread(() -> status.setText("正在启动 Sailfish Lipstick…"));

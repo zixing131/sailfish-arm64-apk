@@ -7,6 +7,7 @@
 #include "child.h"
 #include <QtCore/qfile.h>
 #include <QtCompositor/qwaylandsurfaceview.h>
+#include <map>
 #include <memory>
 
 class Session : public QWaylandCompositor {
@@ -22,10 +23,11 @@ public:
     bool changed = false;
 private:
     QWaylandOutput output;
-    Child client, wizard, settings;
+    Child client, wizard;
+    std::map<QString, Child> applications;
     void startWizard();
     void launch(QProcess &process, const QString &binary);
-    void openSettings();
+    bool openApplication(const QString &entry);
     QFile frames;
     uchar *pixels = nullptr;
     int writing = 0, packing = 0;

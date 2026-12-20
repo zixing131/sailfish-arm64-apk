@@ -11,6 +11,7 @@
 #include <QtQuick/qquickitem.h>
 #include <QtGui/qpa/qplatformnativeinterface.h>
 #include <QtCore/qtimer.h>
+#include <QtCore/qtranslator.h>
 #include <wayland-client.h>
 #include "network.h"
 #include <cstdio>
@@ -76,6 +77,14 @@ public:
                 }
             });
             return;
+        }
+        // Load fallback catalogs from their real path so qtTrId does not show untranslated keys.
+        const auto app = QFileInfo(QCoreApplication::arguments().first()).fileName();
+        if (app == "jolla-clock" || app == "jolla-gallery" || app == "jolla-camera") {
+            const auto catalog = app == "jolla-camera" ? app : app.mid(6);
+            auto *translator = new QTranslator(this);
+            if (translator->load(root + "/usr/share/translations/" + catalog + "_eng_en.qm"))
+                QCoreApplication::installTranslator(translator);
         }
         QQuickWindow::setDefaultAlphaBuffer(true);
         qApp->installEventFilter(this);

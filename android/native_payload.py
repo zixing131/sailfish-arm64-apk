@@ -64,7 +64,8 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.write(src / 'Main.qml', 'assets/Main.qml')
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
         if (quick / 'desktop.zip').is_file():
-            for name in ('lipstick', 'jolla-settings', 'dbus-daemon', 'libsfosdata.so', 'libnss_sfos.so.2',
+            for name in ('lipstick', 'jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera',
+                         'dbus-daemon', 'libsfosdata.so', 'libnss_sfos.so.2',
                          'pulseaudio', 'module-pipe-sink.so', 'module-native-protocol-unix.so', 'pacat'):
                 if not (quick / 'lib' / name).is_file():
                     raise ValueError(f'incomplete desktop kit: missing {name}')
@@ -91,6 +92,11 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
             if len(old) != len(new) or binary.count(old) != 1:
                 raise ValueError('unexpected Nemo lock service socket')
             binary = binary.replace(old, new)
+        if name == 'libsystemsettings.so.0' and quick and (quick / 'desktop.zip').is_file():
+            # PartitionManager expects a readable mount table; Android has no /etc/mtab.
+            if binary.count(b'/etc/mtab\0') != 1:
+                raise ValueError('unexpected Sailfish mount table path')
+            binary = binary.replace(b'/etc/mtab\0', b'./my-mtab\0')
         verify_elf(binary, name)
         apk.writestr('lib/arm64-v8a/libsf_' + name + '.so', binary, zipfile.ZIP_DEFLATED)
 

@@ -37,6 +37,14 @@ public final class DesktopFilesTest {
             assert Files.readString(settings).contains(settings.getParent().resolve("pages").toUri().toASCIIString());
             var file = root.resolve("usr/share/jolla-startupwizard/main.qml");
             assert Files.readString(file).startsWith("import \"" + file.getParent().toUri().toASCIIString() + "\"\nimport QtQuick");
+            var clock = Files.createDirectory(base.resolve("clock"));
+            String page = "usr/share/jolla-clock/pages/main/Timer.qml";
+            DesktopFiles.unpack(bundle(page, "import \"../../common/DateUtils.js\" as DateUtils\nItem {}"), clock, base);
+            assert Files.readString(clock.resolve(page)).contains(clock.resolve("usr/share/jolla-clock/common/DateUtils.js").toUri().toASCIIString() + "\" as DateUtils");
+            try {
+                DesktopFiles.unpack(bundle(page, "import \"../../../other\""), Files.createTempDirectory(base, "bad"), base);
+                throw new AssertionError("cross-application import");
+            } catch (IOException expected) { }
             for (String path : new String[]{"usr/share/../../../escape", "/absolute", "usr/lib64/qt5/qml/a.so"}) {
                 try {
                     DesktopFiles.unpack(bundle(path, "../outside"), Files.createTempDirectory(base, "bad"), base);

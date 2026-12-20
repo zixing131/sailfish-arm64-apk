@@ -45,7 +45,7 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 1. 监督进程启动私有用户及设备 D-Bus、dconf，提供显示与输入状态、只读 Android 锁屏状态和空的调制解调器列表。它不会启动手机硬件守护进程，不占用 Android 的 SIM 卡和系统总线。
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
 3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。首次使用约需要解包 80 MiB 数据。
-4. 设置由私有会话按固定应用标识启动，使用真实的 `jolla-settings`，不提供执行任意命令的入口。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
+4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery` 和 `jolla-camera`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
 5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
 
 ### 输入、网络和音频自检
@@ -63,7 +63,7 @@ adb install -r android/.probe-build/sailfish-native-desktop.apk
 
 ### 桌面真机回归
 
-先完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。连接已解锁的测试机，准备空闲的桌面会话；脚本会操作此应用并将测试截图放进新的本地目录，不要上传截图。
+先完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认应用顺序、空白图库和时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本会检查四个图标，第一轮还会启动时钟和图库、恢复原设置进程，五轮均检查退出清理。它不打开相机；测试截图只放在新的本地目录，不要上传。
 
 ```sh
 python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/rounds

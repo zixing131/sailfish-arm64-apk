@@ -6,9 +6,12 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipInputStream;
 
 final class DesktopFiles {
+    private static final Pattern LOCAL_IMPORT = Pattern.compile("(?m)^import \"([a-zA-Z0-9_./-]+)\"");
     private DesktopFiles() {}
 
     static void unpack(InputStream stream, Path root, Path libraries) throws IOException {
@@ -33,24 +36,27 @@ final class DesktopFiles {
                 } else {
                     try (var out = Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE_NEW)) {
                         // Qt 5.6 probes sibling QML types with POSIX stat, outside the Qt file engine.
-                        if (name.endsWith(".qml") && (name.startsWith("usr/share/jolla-startupwizard/")
-                                || name.startsWith("usr/share/jolla-settings/")
+                        if (name.endsWith(".qml") && (name.startsWith("usr/share/jolla-")
                                 || name.startsWith("usr/share/lipstick-jolla-home-qt5/eventsview/weather/"))) {
                             String dir = file.getParent().toUri().toASCIIString();
                             out.write(("import \"" + dir + "\"\n").getBytes(StandardCharsets.UTF_8));
-                            if (name.startsWith("usr/share/jolla-settings/")) {
+                            if (name.startsWith("usr/share/jolla-")) {
                                 var bytes = new java.io.ByteArrayOutputStream();
                                 for (int n; (n = zip.read(chunk)) != -1;) {
                                     budget -= n;
-                                    if (budget < 0 || bytes.size() + n > 1024 * 1024) throw new IOException("设置页面过大");
+                                    if (budget < 0 || bytes.size() + n > 1024 * 1024) throw new IOException("QML 文件过大");
                                     bytes.write(chunk, 0, n);
                                 }
                                 String qml = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
-                                for (String relative : new String[]{"./pages", "components", "../netproxy", "../wlan"}) {
-                                    String path = file.getParent().resolve(relative).normalize().toUri().toASCIIString();
-                                    qml = qml.replace("import \"" + relative + "\"", "import \"" + path + "\"");
+                                var imports = LOCAL_IMPORT.matcher(qml);
+                                var relocated = new StringBuffer();
+                                Path app = root.resolve(root.relativize(file).subpath(0, 3));
+                                while (imports.find()) {
+                                    Path path = file.getParent().resolve(imports.group(1)).normalize();
+                                    if (!path.startsWith(app)) throw new IOException("QML 导入越界: " + name);
+                                    imports.appendReplacement(relocated, Matcher.quoteReplacement("import \"" + path.toUri().toASCIIString() + "\""));
                                 }
-                                out.write(qml.getBytes(StandardCharsets.UTF_8));
+                                out.write(imports.appendTail(relocated).toString().getBytes(StandardCharsets.UTF_8));
                                 continue;
                             }
                         }
