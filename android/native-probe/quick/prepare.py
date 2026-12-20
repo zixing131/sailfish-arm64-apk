@@ -13,6 +13,9 @@ from native_payload import common_libraries, vince_files
 from virt_fixture import fetch
 
 RPM = {
+    'qt5-tools-5.6.3+git60-1.19.6': '4d6c6861f77ea35e0fe9008ef198d7aad04ea678f6a2fb8143931b2cec72d33b',
+    'qt5-qtwayland-wayland_egl-devel-5.6.3+git6-1.11.2': 'dd90abd7257ff86b5f443c827deae24fa9615e8f8ebed04412a971b9b4b9ae29',
+    'wayland-devel-1.24.0-1.9.1': '50fa58958ab653cf02c210f3c8dbadeac4603cd33e237f6f46740c80e96c9a22',
     'qt5-qtcore-devel-5.6.3+git60-1.19.6': '479167c2e1bedf928d6e4fb93c81925e9deb5b889830f1933200ec00b06c90b1',
     'qt5-qtgui-devel-5.6.3+git60-1.19.6': '52291e688dded336ea5918357297450bf2d37d96ccd88476ea27f5f7dd9a26de',
     'qt5-qtnetwork-devel-5.6.3+git60-1.19.6': 'ef4a2c1110ee2b8df466e22a7ef1c49b8bdf82a2b5b3862bc8a14e8fb4dc9754',
@@ -43,6 +46,8 @@ def main():
                     raise ValueError(name)
                 if name.is_relative_to('usr/include'):
                     dest = args.out / name.relative_to('usr')
+                elif name.as_posix() == 'usr/lib64/qt5/bin/moc':
+                    dest = args.out / 'tools/moc'
                 elif name.name == 'libqoffscreen.so':
                     dest = lib / name.name
                 else:
@@ -59,17 +64,41 @@ struct is_unsigned : integral_constant<bool, (T(0) < T(-1))> {};
 template <typename T>
 struct is_unsigned<T, true> : is_unsigned<__underlying_type(T)> {};''')
                 dest.write_bytes(data)
+    keymap = fetch(cache, 'https://releases.jolla.com/releases/5.2.0.22/jolla/aarch64/',
+                   'oss/noarch/xkeyboard-config-2.37+git2-1.7.1.jolla.noarch.rpm',
+                   '9fd8603b8f988df812901eeece7620c3716b87cd3ae370ce67daa41826b33187')
+    with rpmfile.open(fileobj=io.BytesIO(keymap)) as rpm:
+        for member in rpm.getmembers():
+            path = PurePosixPath(member.name)
+            if len(path.parts) != 6 or path.parts[:4] != ('usr', 'share', 'X11', 'xkb') or '..' in path.parts:
+                continue
+            if path.parent.name in ('compat', 'types', 'keycodes') or path.name in (
+                    'evdev', 'pc', 'us', 'inet', 'srvr_ctrl', 'latin', 'group', 'level3', 'keypad', 'altwin'):
+                dest = args.out / path.relative_to('usr/share/X11')
+                dest.parent.mkdir(exist_ok=True, parents=True)
+                dest.write_bytes(rpm.extractfile(member).read())
     files = common_libraries()
-    for key in ('lib/ld-linux-aarch64.so.1', 'lib64/libc.so.6', 'lib64/libm.so.6'):
-        del files[key]
-    for name in ('libQt5Quick.so.5.6.3', 'libQt5Gui.so.5.6.3', 'libfreetype.so.6.20.5', 'libfontconfig.so.1.12.0',
+    for name in ('libQt5Compositor.so.5.6.3', 'libQt5WaylandClient.so.5.6.3', 'libQt5DBus.so.5.6.3',
+                 'libwayland-server.so.0.24.0', 'libwayland-client.so.0.24.0', 'libwayland-cursor.so.0.24.0',
+                 'libxkbcommon.so.0.0.0', 'libQt5Quick.so.5.6.3', 'libQt5Gui.so.5.6.3', 'libfreetype.so.6.20.5', 'libfontconfig.so.1.12.0',
                  'libpng16.so.16.58.0', 'libGLESv2.so.2.0.0', 'libhybris-common.so.1.0.0', 'libexpat.so.1.11.2', 'libbz2.so.1.0.8'):
         stem, version = name.split('.so.')
         files['usr/lib64/' + name] = stem + '.so.' + version.split('.')[0]
+    files['usr/lib64/qt5/plugins/platforms/libqwayland-generic.so'] = 'libqwayland-generic.so'
+    files['usr/share/fonts/liberation/LiberationSans-Regular.ttf'] = 'LiberationSans-Regular.ttf'
     for name in ('qmldir', 'libqtquick2plugin.so'):
         files['usr/lib64/qt5/qml/QtQuick.2/' + name] = name
     for name, data in vince_files(args.vince, files):
-        ((args.out if name == 'qmldir' else lib) / name).write_bytes(data)
+        if name == 'libQt5WaylandClient.so.5':
+            # Qt 5.6 hardcodes /tmp in QWaylandShmBuffer. Use the private session cwd instead.
+            old, new = b'/tmp/wayland-shm-XXXXXX\0', b'./wayland-buffer-XXXXXX\0'
+            if len(old) != len(new) or data.count(old) != 1:
+                raise ValueError('unexpected Wayland temporary file template')
+            data = data.replace(old, new)
+        if name in ('ld-linux-aarch64.so.1', 'libc.so.6', 'libm.so.6'):
+            (args.out / 'tools' / name).write_bytes(data)
+        else:
+            ((lib if '.so' in name else args.out) / name).write_bytes(data)
     print('Qt runtime:', lib)
 
 

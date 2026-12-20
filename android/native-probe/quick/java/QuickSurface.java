@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.RectF;
 import android.opengl.GLSurfaceView;
 import android.util.Log;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -13,7 +14,9 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     static final int WIDTH = 360, HEIGHT = 720;
     volatile RectF bounds = new RectF();
     private final int[] current = new int[QuickFrame.MAX_WORDS];
-    private int size, box, rgba, radius;
+    private int size, box, rgba, radius, raster;
+    private final ByteBuffer layer = ByteBuffer.allocateDirect(QuickFrame.LAYER_WIDTH * QuickFrame.LAYER_HEIGHT * 4);
+    private boolean visible, upload;
     private final long[] intervals = new long[600];
     private long last, draws;
     private int count;
@@ -28,6 +31,11 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
 
     void publish(QuickFrame frame) {
         synchronized (current) {
+            if (frame.layerBytes >= 0) {
+                visible = frame.layerBytes != 0;
+                upload = visible;
+                if (visible) layer.clear().put(frame.layer).flip();
+            }
             size = frame.size;
             System.arraycopy(frame.words, 0, current, 0, size);
         }
@@ -64,8 +72,14 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             uniform vec4 box;
             uniform vec3 rgb;
             uniform float radius;
+            uniform bool raster;
+            uniform sampler2D panel;
             out vec4 color;
             void main() {
+                if (raster) {
+                    color = texture(panel, p / box.zw + 0.5);
+                    return;
+                }
                 vec2 delta = abs(p) - box.zw * 0.5 + radius;
                 float edge = length(max(delta, 0.)) + min(max(delta.x,delta.y),0.) - radius;
                 color = vec4(rgb, clamp(0.5 - edge / max(fwidth(edge), 0.001), 0., 1.));
@@ -82,7 +96,17 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         box = glGetUniformLocation(program, "box");
         rgba = glGetUniformLocation(program, "rgb");
         radius = glGetUniformLocation(program, "radius");
+        raster = glGetUniformLocation(program, "raster");
         glUseProgram(program);
+        int[] texture = new int[1];
+        glGenTextures(1, texture, 0);
+        glBindTexture(GL_TEXTURE_2D, texture[0]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, QuickFrame.LAYER_WIDTH, QuickFrame.LAYER_HEIGHT);
+        synchronized (current) { upload = visible; }
         glClearColor(0.024f, 0.11f, 0.17f, 1);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -108,6 +132,18 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                 glUniform3f(rgba, ((c >>> 16) & 255)/255f, ((c >>> 8) & 255)/255f, (c & 255)/255f);
                 glUniform1f(radius, current[i+5]);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }
+            if (visible) {
+                if (upload) {
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, QuickFrame.LAYER_WIDTH, QuickFrame.LAYER_HEIGHT,
+                        GL_RGBA, GL_UNSIGNED_BYTE, layer);
+                    upload = false;
+                    Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD bytes=" + layer.capacity());
+                }
+                glUniform1i(raster, 1);
+                glUniform4f(box, 0, 628, QuickFrame.LAYER_WIDTH, QuickFrame.LAYER_HEIGHT);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                glUniform1i(raster, 0);
             }
         }
         long now = System.nanoTime();

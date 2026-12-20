@@ -56,12 +56,16 @@ def vince_files(path, libraries, python=False):
 
 def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
     if quick:
-        for name in ('quick', 'libQt5Quick.so.5', 'libqtquick2plugin.so', 'libqoffscreen.so'):
+        for name in ('quick', 'libQt5Quick.so.5', 'libqtquick2plugin.so', 'libqoffscreen.so',
+                     'libsfosshm.so', 'libqwayland-generic.so', 'libQt5Compositor.so.5'):
             if not (quick / 'lib' / name).is_file():
                 raise ValueError(f'incomplete Qt kit: missing {name}')
         files = ((p.name, p.read_bytes()) for p in sorted((quick / 'lib').iterdir()))
         apk.write(src / 'Main.qml', 'assets/Main.qml')
         apk.write(quick / 'qmldir', 'assets/qmldir')
+        apk.write(quick / 'LiberationSans-Regular.ttf', 'assets/LiberationSans-Regular.ttf')
+        for path in sorted((quick / 'xkb').glob('*/*')):
+            apk.write(path, 'assets/' + path.relative_to(quick).as_posix(), zipfile.ZIP_DEFLATED)
     else:
         libraries = common_libraries()
         libraries['usr/bin/python3.11'] = 'python3.11'

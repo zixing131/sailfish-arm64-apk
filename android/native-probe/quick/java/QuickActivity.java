@@ -82,7 +82,12 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         closing = true;
         session.interrupt();
         Process p = child;
-        if (p != null) p.destroy();
+        if (p != null) new Thread(() -> {
+            try {
+                p.getOutputStream().close();
+                if (!p.waitFor(2, TimeUnit.SECONDS)) p.destroyForcibly();
+            } catch (IOException | InterruptedException e) { p.destroy(); }
+        }, "QuickStop").start();
         super.onDestroy();
     }
 
@@ -122,16 +127,35 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             work = Files.createTempDirectory(getCacheDir().toPath(), "quick-").toFile();
             File module = new File(work, "QtQuick.2");
             Files.createDirectory(module.toPath());
-            for (String asset : new String[]{"Main.qml", "qmldir"}) {
+            for (String asset : new String[]{"Main.qml", "qmldir", "LiberationSans-Regular.ttf"}) {
                 try (var input = getAssets().open(asset)) {
                     Files.copy(input, new File(asset.equals("qmldir") ? module : work, asset).toPath());
                 }
             }
+            for (String section : getAssets().list("xkb")) {
+                String base = "xkb/" + section;
+                File dir = new File(work, base);
+                Files.createDirectories(dir.toPath());
+                for (String file : getAssets().list(base)) {
+                    try (var input = getAssets().open(base + "/" + file)) {
+                        Files.copy(input, new File(dir, file).toPath());
+                    }
+                }
+            }
+            var config = new File(work, "fonts.conf");
+            Files.write(config.toPath(), ("<fontconfig><cachedir>" + work + "</cachedir></fontconfig>")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            File integration = new File(work, "wayland-graphics-integration-server");
+            Files.createDirectory(integration.toPath());
             for (File file : new File(getApplicationInfo().nativeLibraryDir).listFiles()) {
                 String name = file.getName();
                 if (!name.startsWith("libsf_") || !name.endsWith(".so")) continue;
                 String base = name.substring(6, name.length() - 3);
-                File folder = base.equals("libqtquick2plugin.so") ? module : work;
+                File folder = switch (base) {
+                    case "libqtquick2plugin.so" -> module;
+                    case "libsfosshm.so" -> integration;
+                    default -> work;
+                };
                 Os.symlink(file.getPath(), new File(folder, base).getPath());
             }
             var pb = new ProcessBuilder(new File(work, "ld-linux-aarch64.so.1").getPath(),
@@ -140,8 +164,12 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             env.clear();
             for (String name : new String[]{"LD_LIBRARY_PATH", "HOME", "TMPDIR", "XDG_RUNTIME_DIR", "QT_QPA_PLATFORM_PLUGIN_PATH"})
                 env.put(name, work.getPath());
+            env.put("XKB_CONFIG_ROOT", new File(work, "xkb").getPath());
+            env.put("FONTCONFIG_FILE", config.getPath());
             env.put("QT_QPA_PLATFORM", "offscreen");
             env.put("QML_DISABLE_DISK_CACHE", "1");
+            env.put("QT_PLUGIN_PATH", work.getPath());
+            env.put("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "sfos-shm");
             Process process = child = pb.start();
             new Thread(() -> {
                 try (var reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
@@ -173,13 +201,14 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             }
         } catch (Exception e) {
             if (!closing) {
-                Log.e(TAG, "原生窗口退出", e);
+                if (child != null) try { child.waitFor(300, TimeUnit.MILLISECONDS); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                Log.e(TAG, "原生窗口退出" + (child != null && !child.isAlive() ? " exit=" + child.exitValue() : ""), e);
                 runOnUiThread(() -> status.setText("Qt Quick 启动或通信失败：" + e));
             }
         } finally {
             if (child != null) {
-                child.destroy();
-                try { if (!child.waitFor(1, TimeUnit.SECONDS)) child.destroyForcibly(); }
+                try { if (!child.waitFor(2, TimeUnit.SECONDS)) child.destroyForcibly(); }
                 catch (InterruptedException e) { child.destroyForcibly(); }
             }
             if (work != null) {

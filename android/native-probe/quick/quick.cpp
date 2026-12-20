@@ -1,3 +1,4 @@
+#include "wayland.h"
 #include <QtGui/qguiapplication.h>
 #include <QtGui/qcolor.h>
 #include <QtCore/qdir.h>
@@ -17,7 +18,7 @@
 namespace {
 constexpr int width = 360, height = 720, maxItems = 64;
 
-// The test scene has solid, axis-aligned rectangles only. No pixel data crosses the pipe.
+// QML animation uses geometry only. Wayland uploads its separate layer only on commit.
 struct Frame {
     quint32 count = 0;
     quint32 words[maxItems * 6];
@@ -42,23 +43,39 @@ struct Frame {
     }
 };
 
-bool respond(QQuickItem *root) {
+bool sendBytes(const void *data, size_t remaining) {
+    auto p = static_cast<const char *>(data);
+    while (remaining) {
+        ssize_t n = write(STDOUT_FILENO, p, remaining);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        p += n;
+        remaining -= size_t(n);
+    }
+    return true;
+}
+
+bool respond(QQuickItem *root, Session &session) {
     Frame frame;
     if (!frame.collect(root) || !frame.count) return false;
     const size_t length = sizeof(quint32) * (1 + frame.count * 6);
     frame.count = qToBigEndian(frame.count);
-    // Smaller than PIPE_BUF, and only one request may be in flight.
-    ssize_t n;
-    do { n = write(STDOUT_FILENO, &frame, length); } while (n < 0 && errno == EINTR);
-    return n == ssize_t(length);
+    const auto &image = session.pending;
+    int bytes = session.changed ? image.byteCount() : -1;
+    auto header = qToBigEndian<qint32>(bytes);
+    session.changed = false;
+    return sendBytes(&frame, length) && sendBytes(&header, sizeof(header))
+        && (bytes <= 0 || sendBytes(image.constBits(), size_t(bytes)));
 }
 }
 
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
+    if (app.arguments().contains("--client")) return runClient();
     QQuickRenderControl control;
     QQuickWindow window(&control);
     window.setGeometry(0, 0, width, height);
+    Session session(&window);
     QQmlEngine engine;
     engine.addImportPath(QDir::currentPath());
     QQmlComponent component(&engine, QUrl::fromLocalFile(QDir::current().absoluteFilePath("Main.qml")));
@@ -97,7 +114,10 @@ int main(int argc, char **argv) {
             QCoreApplication::sendEvent(&window, &event);
         }
         control.polishItems();
-        if (!respond(root)) app.exit(4);
+        session.frameStarted();
+        if (!respond(root, session)) return app.exit(4);
+        session.sendFrameCallbacks(session.surfaces());
+        session.cleanupGraphicsResources();
     });
     return app.exec();
 }

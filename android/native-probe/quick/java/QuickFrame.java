@@ -5,6 +5,9 @@ import java.io.IOException;
 
 final class QuickFrame {
     static final int MAX_WORDS = 64 * 6;
+    static final int LAYER_WIDTH = 360, LAYER_HEIGHT = 56;
+    final byte[] layer = new byte[LAYER_WIDTH * LAYER_HEIGHT * 4];
+    int layerBytes;
     final int[] words = new int[MAX_WORDS];
     int size;
 
@@ -18,6 +21,9 @@ final class QuickFrame {
                     || w < 0 || w > 4096 || h < 0 || h > 4096 || r < 0 || r > Math.min(w, h) / 2)
                 throw new IOException("图元范围无效");
         }
+        layerBytes = in.readInt();
+        if (layerBytes == layer.length) in.readFully(layer);
+        else if (layerBytes != -1 && layerBytes != 0) throw new IOException("无效的 Wayland 图层长度");
         size = count * 6;
     }
 }

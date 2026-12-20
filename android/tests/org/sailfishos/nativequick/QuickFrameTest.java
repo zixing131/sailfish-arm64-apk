@@ -15,9 +15,16 @@ public final class QuickFrameTest {
     }
 
     public static void main(String[] args) throws IOException {
-        var f = read(1, -10, 72, 48, 56, 0xff40e5d1, 24);
+        var f = read(1, -10, 72, 48, 56, 0xff40e5d1, 24, -1);
         assert f.size == 6 && f.words[0] == -10 && f.words[4] == 0xff40e5d1;
+        assert f.layerBytes == -1;
+        int[] packet = new int[8 + f.layer.length / 4];
+        packet[0] = 1;
+        packet[7] = f.layer.length;
+        packet[8] = 0x12345678;
+        assert read(packet).layer[0] == 0x12;
         for (int[] bad : new int[][]{{0}, {65}, {Integer.MAX_VALUE}, {1, 1},
+                {1, 0, 0, 1, 1, -1, 0, Integer.MAX_VALUE}, {1, 0, 0, 1, 1, -1, 0, f.layer.length},
                 {1, 0, 0, 10, 10, -1, 6}, {1, Integer.MIN_VALUE, 0, 5, 5, -1, 0}}) {
             try {
                 read(bad);

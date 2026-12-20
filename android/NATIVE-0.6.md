@@ -1,6 +1,6 @@
 # Sailfish Native 0.6：Android 上的 ARM64 原生运行计划
 
-**状态：一加 13 上原生进程与 Qt QML 动态库自检已通过。** 需使用适配 Android 的 glibc；尚未创建原生图形会话。桌面入口仍是虚拟机，测试不会访问它的磁盘。
+**状态：一加 13 上已运行原生 Qt Quick 测试场景和独立的 Wayland 客户端。** 使用适配 Android 的 glibc，不需要虚拟机。图形实验提供有限的 QML 图元和一个 Wayland 共享内存图层，不是完整的 Lipstick 桌面。原有虚拟机继续独立可用。
 
 第一个交付物不是另一个完整 APK，而是同一台手机上可重复运行的原生执行测试、对照数据和所需权限清单。**在这些结果出来之前，不承诺免 Root 完整容器、零损耗或固定帧率。**
 
@@ -82,7 +82,11 @@ Ubuntu x86_64 对照：使用 QEMU 用户模式 10.2.1 和同一 APK 的 ELF，�
 
 ### M2：最小图形会话
 
-- [ ] 先运行一个 Qt Quick 测试窗口，验证 Android Surface 上的颜色、方向、缩放、触摸坐标和窗口重建。再验证 Wayland 客户端和合成器各自实际使用的渲染器。
+[构建命令与测试方法](native-probe/quick/README.md)。APK `org.sailfishos.nativequick` 从已安装的只读库目录启动原生 ARM64 子进程。旗鱼 `QQmlEngine` 负责布局和输入，Android GLES 3 负责矩形和圆角绘制。在同一应用的私有 Wayland socket 上，第二个进程用 Qt Wayland 的 `QBackingStore` 软件绘制静态信息栏，Qt 合成器接收，Android 将它作为纹理合成。没有使用 Android 虚拟机项目的 QMP、VirGL、AHardwareBuffer 或帧回读；此路径不支持任意 Qt 场景或 EGL 客户端。保留了原有 GPU 缓冲代码供虚拟机独立使用。
+
+- [x] 先运行一个 Qt Quick 测试窗口，验证 Android Surface 上的颜色、方向、缩放、触摸坐标和窗口重建。再验证 Wayland 客户端和合成器各自实际使用的渲染器。
+
+一加 13 上，组合测试从 22:16:27 到 22:26:32 记录到 36,601 次绘制回调；最后一组 600 个间隔的 P95 为 17.64 ms，不能当成桌面帧率。十次 Home 返回后逐次检查界面配色与客户端图层，子进程未变，拖动 (880,1580) 后圆心在缩放图上约 (311,559)。GL 占用为 920 KiB，EGL 从 85,008 降到 72,384 KiB；未发现持续增长。图元动画不做像素回读和整屏 GPU 拷贝，Wayland 静态层提交时上传 80,640 字节。未做逐帧撕裂检测或通用 EGL 客户端对比。
 - [ ] 复用 `android/native/sfos_gpu.c`、`GpuFrames.java` 和 `GuestScreen.java` 已有的共享缓冲处理。明确生产者、消费者、缓冲槽、释放时机和进程退出清理。
 - [ ] 在正确性通过后，比较当前 GPU Blit、直接渲染到共享缓冲两种方案。验证可否用显式同步栅栏替代两端 `glFinish()`；缺少支持时保留已验证的同步路径。
 
