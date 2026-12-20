@@ -14,6 +14,7 @@
 #include <QtCore/qtranslator.h>
 #include <wayland-client.h>
 #include "network.h"
+#include "pictures.h"
 #include <cstdio>
 
 // Public Lipstick QML path API (lipstickqmlpath.h, not part of the Qt SDK).
@@ -61,6 +62,7 @@ public:
 // The platform supplies read-only desktop resources under the app's private session root.
 class Resources final : public QObject, public QAbstractFileEngineHandler {
     const QString root = QDir::currentPath();
+    PictureIndex index;
 public:
     Resources() {
         if (qgetenv("WAYLAND_DISPLAY") != "sfos-desktop") {
@@ -80,6 +82,7 @@ public:
         }
         // Load fallback catalogs from their real path so qtTrId does not show untranslated keys.
         const auto app = QFileInfo(QCoreApplication::arguments().first()).fileName();
+        if (app == "jolla-gallery" && !index.start()) fprintf(stderr, "SFOS_PICTURES=unavailable\n");
         if (app == "jolla-clock" || app == "jolla-gallery" || app == "jolla-camera") {
             const auto catalog = app == "jolla-camera" ? app : app.mid(6);
             auto *translator = new QTranslator(this);

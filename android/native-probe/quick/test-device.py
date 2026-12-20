@@ -128,7 +128,9 @@ def main():
             assert original in active, 'Settings was restarted instead of reactivated'
             for app in ('clock', 'gallery', 'settings'):
                 assert sum(row.endswith('/jolla-' + app) for row in active) == 1, f'{app} not retained'
-            print('clock, gallery and settings reactivation: OK', flush=True)
+            gallery = next(row.split()[0] for row in active if row.endswith('/jolla-gallery'))
+            assert [row.split()[1] for row in active if row.endswith('/pictures')] == [gallery], 'missing or detached picture index'
+            print('clock, gallery, private picture index and settings reactivation: OK', flush=True)
         print(f'{iteration}/5 lock, home, drawer, settings, cover: OK; {time.monotonic() - start:.1f}s including waits', flush=True)
         gesture('keyevent', '4')
         time.sleep(3)

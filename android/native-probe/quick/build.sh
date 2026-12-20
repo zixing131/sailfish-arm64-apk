@@ -23,6 +23,11 @@ if [[ -f $kit/desktop.zip ]]; then
     media+=(-l:libQt5Multimedia.so.5 -l:libQt5Network.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5)
     "${cxx[@]}" -shared -Wl,-z,defs -I"$kit" "$source_dir/camera.cpp" "${media[@]}" -o "$kit/lib/libsfoscamera.so"
     "${cxx[@]}" -pie "$source_dir/cameracheck.cpp" "${media[@]}" -o "$kit/tools/cameracheck"
+    "${cxx[@]}" -pie -DQT_NO_KEYWORDS -I"$kit/include/glib-2.0" -I"$kit/include/tinysparql-3.0" "$source_dir/pictures.cpp" \
+        -l:libtinysparql-3.0.so.0 -l:libgio-2.0.so.0 -l:libgobject-2.0.so.0 -l:libglib-2.0.so.0 \
+        -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -o "$kit/lib/pictures"
+    "${cxx[@]}" -pie -I"$qt/QtNetwork" "$source_dir/gallerycheck.cpp" \
+        -l:libQt5Qml.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -o "$kit/tools/gallerycheck"
     paths=(-I"$qt/QtNetwork" -I"$kit/mkspecs/linux-g++" -I"$qt/QtCore/5.6.3" -I"$qt/QtCore/5.6.3/QtCore" -I"$qt/QtGui/5.6.3")
     "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
         "${includes[@]}" "${paths[@]}" "$source_dir/assets.cpp" -o "$kit/assets.moc"

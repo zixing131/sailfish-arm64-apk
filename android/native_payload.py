@@ -65,7 +65,7 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
         if (quick / 'desktop.zip').is_file():
             for name in ('lipstick', 'jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera',
-                         'dbus-daemon', 'libsfosdata.so', 'libsfoscamera.so', 'libnss_sfos.so.2',
+                         'dbus-daemon', 'pictures', 'libtracker-parser-libicu.so', 'libsfosdata.so', 'libsfoscamera.so', 'libnss_sfos.so.2',
                          'pulseaudio', 'module-pipe-sink.so', 'module-native-protocol-unix.so', 'pacat'):
                 if not (quick / 'lib' / name).is_file():
                     raise ValueError(f'incomplete desktop kit: missing {name}')
@@ -97,6 +97,12 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
             if binary.count(b'/etc/mtab\0') != 1:
                 raise ValueError('unexpected Sailfish mount table path')
             binary = binary.replace(b'/etc/mtab\0', b'./my-mtab\0')
+        if name == 'libtinysparql-3.0.so.0' and quick and (quick / 'desktop.zip').is_file():
+            # TinySPARQL loads its ICU text parser by an absolute path outside Qt's file engine.
+            old = b'/usr/lib64/tinysparql-3.0/%s\0'
+            if binary.count(old) != 1:
+                raise ValueError('unexpected TinySPARQL parser path')
+            binary = binary.replace(old, b'./%s\0'.ljust(len(old), b'\0'))
         verify_elf(binary, name)
         apk.writestr('lib/arm64-v8a/libsf_' + name + '.so', binary, zipfile.ZIP_DEFLATED)
 

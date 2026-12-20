@@ -67,6 +67,10 @@ public final class SessionChecks extends Instrumentation {
         var builder = new ProcessBuilder(cmd).directory(session.directory()).redirectErrorStream(true);
         builder.environment().clear();
         builder.environment().putAll(session.environment());
+        if (program.equals("gallerycheck")) {
+            builder.environment().put("HOME", new File(session.directory(), "gallery-test").getPath());
+            builder.environment().put("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + new File(session.directory(), "user-bus"));
+        }
         var process = builder.start();
         try {
             try (var stdin = process.getOutputStream()) { if (input != null) stdin.write(input); }
@@ -80,14 +84,19 @@ public final class SessionChecks extends Instrumentation {
     }
 
     private void checkPhotoStorage() throws IOException {
-        var root = Files.createTempDirectory(activity.checkRuntime.directory().toPath(), "jpeg-test");
+        var root = Files.createDirectory(activity.checkRuntime.directory().toPath().resolve("gallery-test"));
         var pixels = Bitmap.createBitmap(8, 6, Bitmap.Config.ARGB_8888);
         pixels.eraseColor(0xff00ff00);
         var bytes = new ByteArrayOutputStream();
         if (!pixels.compress(Bitmap.CompressFormat.JPEG, 95, bytes)) throw new AssertionError("JPEG encode");
         String name = HostCamera.save(root, ByteBuffer.wrap(bytes.toByteArray()));
         if (!name.matches("[0-9]{8}_[0-9]{6}_[0-9]{3}[.]jpg")) throw new AssertionError("unexpected JPEG name");
-        var saved = BitmapFactory.decodeFile(root.resolve("Pictures/Camera").resolve(name).toString());
+        var directory = root.resolve("Pictures/Camera");
+        var saved = BitmapFactory.decodeFile(directory.resolve(name).toString());
+        // The model must ignore non-camera names, incomplete files and links, even to a valid fixture.
+        Files.copy(directory.resolve(name), directory.resolve("unrelated.jpg"));
+        Files.write(directory.resolve("20000101_000000_000.jpg"), new byte[]{1, 2, 3});
+        Files.createSymbolicLink(directory.resolve("20000101_000000_001.jpg"), directory.resolve(name));
         if (saved == null || saved.getWidth() != 8 || saved.getHeight() != 6
                 || android.graphics.Color.green(saved.getPixel(0, 0)) < 245) throw new AssertionError("JPEG readback");
         try {
@@ -134,6 +143,8 @@ public final class SessionChecks extends Instrumentation {
             report.putString("cameraMetadata", devices.substring(devices.indexOf(marker)).trim());
             checkPhotoStorage();
             report.putString("jpegStorage", "8x6 generated bitmap saved and decoded, no sensor access");
+            if (!runChild("gallerycheck", null).contains("SFOS_GALLERY=verified")) throw new AssertionError("gallery readback");
+            report.putString("gallery", "QtDocGallery: metadata, JPEG, removal and reappearance verified");
             String network = runChild("networkcheck", null);
             if (!network.contains("SFOS_DNS_TLS=verified")) throw new AssertionError("HTTPS not verified");
             var manager = activity.getSystemService(ConnectivityManager.class);

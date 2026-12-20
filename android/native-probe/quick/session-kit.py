@@ -50,13 +50,15 @@ def screen_icon(path, binary):
     return path, binary
 
 
-def qt_headers(kit, module, package, digest):
+def sdk_headers(kit, directory, package, digest):
     headers = fetch(ANDROID / '.probe-build/cache', 'https://releases.jolla.com/releases/5.2.0.22/jolla/aarch64/',
                     'oss/aarch64/' + package + '.jolla.aarch64.rpm', digest)
     with rpmfile.open(fileobj=io.BytesIO(headers)) as rpm:
         for member in rpm.getmembers():
             path = PurePosixPath(member.name)
-            if not path.is_relative_to('usr/include/qt5/' + module) or '..' in path.parts:
+            if directory == 'glib-2.0' and path == PurePosixPath('usr/lib64/glib-2.0/include/glibconfig.h'):
+                path = PurePosixPath('usr/include/glib-2.0/glibconfig.h')
+            if not path.is_relative_to('usr/include/' + directory) or '..' in path.parts:
                 continue
             target = kit / path.relative_to('usr')
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -72,11 +74,15 @@ def main():
     lib = args.kit / 'lib'
     if not (lib / 'libQt5Compositor.so.5').is_file():
         parser.error('prepare a native Qt kit first')
-    qt_headers(args.kit, 'QtDBus', 'qt5-qtdbus-devel-5.6.3+git60-1.19.6',
-               '5abbfc1abc95bf3af469dfd0aa1b0ca810b8fcdd2ac8c487c543a1e68b7f1275')
+    sdk_headers(args.kit, 'qt5/QtDBus', 'qt5-qtdbus-devel-5.6.3+git60-1.19.6',
+                '5abbfc1abc95bf3af469dfd0aa1b0ca810b8fcdd2ac8c487c543a1e68b7f1275')
     if args.desktop:
-        qt_headers(args.kit, 'QtMultimedia', 'qt5-qtmultimedia-devel-5.6.2+git34-1.13.1',
-                   '912f86392d6f83296c0bb94db9ee4681ddd79e853968ffac8e372f0186b58933')
+        sdk_headers(args.kit, 'qt5/QtMultimedia', 'qt5-qtmultimedia-devel-5.6.2+git34-1.13.1',
+                    '912f86392d6f83296c0bb94db9ee4681ddd79e853968ffac8e372f0186b58933')
+        sdk_headers(args.kit, 'glib-2.0', 'glib2-devel-2.86.4+git1-1.10.3',
+                    '714c967602e9f93b7e854db5b883d7db58f67ff172aff02a9e1af7dca9b1bbf2')
+        sdk_headers(args.kit, 'tinysparql-3.0', 'tinysparql-devel-3.9.2+git1-1.1.3',
+                    '7dfa99792242f212fd715e5bbe239128a924914de1a6b8ba010ff801d3c2e237')
         specs = fetch(ANDROID / '.probe-build/cache', 'https://releases.jolla.com/releases/5.2.0.22/jolla/aarch64/',
                       'oss/aarch64/qt5-qmake-5.6.3+git60-1.19.6.jolla.aarch64.rpm',
                       '7e92d5a3ee128693d4da7226f56e51869a0bd405525ca0cc17821906bcde1cf1')
@@ -92,6 +98,7 @@ def main():
     programs = PROGRAMS
     if args.desktop:
         programs += ('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/jolla-startupwizard',
+                     'usr/lib64/tinysparql-3.0/libtracker-parser-libicu.so',
                      'usr/lib64/gio/modules/libdconfsettings.so', 'usr/bin/pulseaudio', 'usr/bin/pacat', 'usr/bin/curl')
         programs += tuple('usr/lib64/pulse-17.0/modules/' + name for name in modules)
         programs += tuple('usr/bin/' + app for app in APPS if 'usr/bin/' + app not in PROGRAMS)
