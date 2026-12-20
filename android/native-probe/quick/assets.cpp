@@ -1,4 +1,6 @@
 #include <QtCore/qdir.h>
+#include <QtCore/qdiriterator.h>
+#include <QtCore/qfileinfo.h>
 #include <QtCore/qfile.h>
 #include <QtCore/qobject.h>
 #include <QtCore/private/qfsfileengine_p.h>
@@ -31,6 +33,29 @@ static void reportBusy(QQuickItem *item) {
     for (auto *child : item->childItems()) reportBusy(child);
 }
 
+// QDirIterator calls setFileName with the original path again, including on recursive descent.
+class ResourceDirectory : public QFSFileEngine {
+    class Entries : public QAbstractFileEngineIterator {
+        QDirIterator files;
+    public:
+        Entries(const QString &path, QDir::Filters filters, const QStringList &names)
+            : QAbstractFileEngineIterator(filters, names), files(path, names, filters) {}
+        bool hasNext() const override { return files.hasNext(); }
+        QString next() override { return files.next(); }
+        QString currentFileName() const override { return files.fileName(); }
+        QFileInfo currentFileInfo() const override { return files.fileInfo(); }
+    };
+public:
+    explicit ResourceDirectory(const QString &path) : QFSFileEngine(path) {}
+    void setFileName(const QString &file) override {
+        const auto path = QDir::cleanPath(file);
+        QFSFileEngine::setFileName(path.startsWith("/usr/") ? QDir::currentPath() + path : path);
+    }
+    Iterator *beginEntryList(QDir::Filters filters, const QStringList &names) override {
+        return new Entries(fileName(AbsoluteName), filters, names);
+    }
+};
+
 // The platform supplies read-only desktop resources under the app's private session root.
 class Resources final : public QObject, public QAbstractFileEngineHandler {
     const QString root = QDir::currentPath();
@@ -51,7 +76,11 @@ public:
             });
             return;
         }
+        QQuickWindow::setDefaultAlphaBuffer(true);
         qApp->installEventFilter(this);
+        fprintf(stderr, "SFOS_RESOURCES entries=%d themeDirs=%d\n",
+            QDir("/usr/share/jolla-settings/entries").entryList({"*.json"}, QDir::Files).size(),
+            QDir("/usr/share/themes/sailfish-default/silica").entryList({"z*"}, QDir::Dirs).size());
         QTimer::singleShot(1800, this, [] {
             for (auto *w : QGuiApplication::topLevelWindows())
                 fprintf(stderr, "SFOS_CLIENT_WINDOW %dx%d exposed=%d visible=%d\n", w->width(), w->height(), w->isExposed(), w->isVisible());
@@ -65,6 +94,7 @@ public:
         auto *display = static_cast<wl_display *>(iface->nativeResourceForIntegration("wl_display"));
         if (!display) return false;
         window->setProperty("sfosFlushing", true);
+        if (window->color() == QColor(Qt::white)) window->setColor(QColor("#10283b"));
         connect(window, &QQuickWindow::frameSwapped, window, [display] {
             int n = wl_display_flush(display);
             static int reports = 0;
@@ -76,7 +106,7 @@ public:
         if (!file.startsWith("/usr/")) return nullptr;
         const auto path = QDir::cleanPath(file);
         if (!path.startsWith("/usr/share/") && !path.startsWith("/usr/lib64/qt5/")) return nullptr;
-        return new QFSFileEngine(root + path);
+        return new ResourceDirectory(root + path);
     }
 };
 

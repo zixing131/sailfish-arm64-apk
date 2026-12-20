@@ -15,6 +15,13 @@ public final class QuickFrameTest {
     }
 
     public static void main(String[] args) throws IOException {
+        for (int message = 0; message <= 5; message++) assert QuickFrame.desktopSlot(message) == message % 2;
+        for (int message : new int[]{-2, -1, 6, Integer.MAX_VALUE}) {
+            try {
+                QuickFrame.desktopSlot(message);
+                throw new AssertionError("accepted bad frame metadata");
+            } catch (IOException expected) { }
+        }
         var f = read(1, -10, 72, 48, 56, 0xff40e5d1, 24, -1);
         assert f.size == 6 && f.words[0] == -10 && f.words[4] == 0xff40e5d1;
         assert f.layerBytes == -1;

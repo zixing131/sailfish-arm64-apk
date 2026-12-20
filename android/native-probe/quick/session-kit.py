@@ -37,6 +37,18 @@ def mesa(lib):
 PROGRAMS = ('usr/bin/lipstick', 'usr/bin/jolla-settings', 'usr/bin/dbus-daemon', 'usr/sbin/mce')
 
 
+def screen_icon(path, binary):
+    # The pinned phone image has 1.5x artwork. Match the 0.75x virtual output without per-frame scaling.
+    if path.startswith('usr/share/themes/sailfish-default/silica/z1.5/') and path.endswith('.png'):
+        from PIL import Image
+        with Image.open(io.BytesIO(binary)) as source:
+            image = source.convert('RGBA').resize((max(1, source.width // 2), max(1, source.height // 2)), Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            image.save(out, format='PNG')
+        return path.replace('/z1.5/', '/z0.75/'), out.getvalue()
+    return path, binary
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('vince', type=Path)
@@ -154,7 +166,7 @@ def main():
                 raise ValueError(f'missing resource {name}')
         with zipfile.ZipFile(args.kit / 'desktop.zip', 'x', zipfile.ZIP_DEFLATED) as data:
             for path, binary in resources.items():
-                data.writestr(path, binary)
+                data.writestr(*screen_icon(path, binary))
             ids = {path: name for name, path in plugins.items()}
             for path, name in ids.items():
                 if path.endswith('.so'):
@@ -163,7 +175,7 @@ def main():
                 if path.endswith('.so'):
                     data.writestr(path, ids[target])
                 elif target in resources:
-                    data.writestr(path, resources[target])
+                    data.writestr(*screen_icon(path, resources[target]))
         print('Qt assets:', len(resources), 'plugins:', len(plugins))
     print('Extra ARM64 executables and libraries:', len(extra))
 

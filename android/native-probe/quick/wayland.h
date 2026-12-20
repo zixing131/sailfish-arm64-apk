@@ -21,11 +21,13 @@ public:
     bool changed = false;
 private:
     QWaylandOutput output;
-    QProcess client, wizard;
+    QProcess client, wizard, settings;
     void startWizard();
+    void launch(QProcess &process, const QString &binary);
+    void openSettings();
     QFile frames;
     uchar *pixels = nullptr;
-    int writing = 0;
+    int writing = 0, packing = 0;
     std::unique_ptr<QWaylandSurfaceView> focus;
 };
 

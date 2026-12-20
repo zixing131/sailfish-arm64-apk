@@ -11,6 +11,11 @@ final class QuickFrame {
     final int[] words = new int[MAX_WORDS];
     int size;
 
+    static int desktopSlot(int message) throws IOException {
+        if (message < 0 || message > 5) throw new IOException("非法桌面缓冲槽或像素格式");
+        return message & 1;
+    }
+
     void read(DataInputStream in) throws IOException {
         int count = in.readInt();
         if (count <= 0 || count > MAX_WORDS / 6) throw new IOException("图元数量无效");

@@ -13,6 +13,10 @@
 #include <QtGui/qwindow.h>
 #ifdef SFOS_SESSION
 #include <QtQml/qqmlengine.h>
+#include <QtDBus/qdbusconnection.h>
+#include <QtDBus/qdbusvirtualobject.h>
+#include <QtDBus/qdbusmessage.h>
+#include <functional>
 #include <QtQuick/qquickview.h>
 #include <GLES2/gl2.h>
 #endif
@@ -28,18 +32,60 @@ QStringList commandFor(const QString &binary) {
     return {dir.absoluteFilePath("ld-linux-aarch64.so.1"), "--inhibit-cache", dir.absoluteFilePath(binary)};
 }
 
+#ifdef SFOS_SESSION
+// Accept only the bundled Settings entry. The caller cannot supply a path, arguments or environment.
+class Launcher final : public QDBusVirtualObject {
+public:
+    explicit Launcher(QObject *parent) : QDBusVirtualObject(parent) {}
+    std::function<void()> open;
+    QString introspect(const QString &) const override {
+        return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"OpenSettings\"/></interface>");
+    }
+    bool handleMessage(const QDBusMessage &message, const QDBusConnection &bus) override {
+        if (message.interface() != "org.sailfishos.NativeQuick" || message.member() != "OpenSettings"
+                || !message.arguments().isEmpty()) return false;
+        open();
+        return !message.isReplyRequired() || bus.send(message.createReply());
+    }
+};
+#endif
+
 void configureCommands() {
+    const auto dir = QDir::current();
+    if (dir.absolutePath().contains('\'')) qFatal("Invalid runtime path");
+    auto replace = [](const QString &path, const QByteArray &from, const QByteArray &to) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) qFatal("Could not open %s", qPrintable(path));
+        auto bytes = file.readAll();
+        file.close();
+        if (bytes.count(from) != 1) qFatal("Unexpected desktop data: %s", qPrintable(path));
+        bytes.replace(from, to);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(bytes) != bytes.size() || !file.flush())
+            qFatal("Could not configure %s", qPrintable(path));
+    };
+    const QString home = "usr/share/lipstick-jolla-home-qt5/";
     // Match the real command of the child in this session, never a generic loader or a fixed PID.
-    QFile layer("usr/share/lipstick-jolla-home-qt5/layers/AppLayer.qml");
-    if (!layer.open(QIODevice::ReadOnly)) qFatal("Could not read AppLayer");
-    auto data = layer.readAll();
-    layer.close();
-    const QByteArray original("'/usr/bin/jolla-startupwizard'");
-    const auto command = commandFor("jolla-startupwizard").join(' ').toUtf8();
-    if (data.count(original) != 1 || command.contains('\'')) qFatal("Invalid wizard command");
-    data.replace(original, "'" + command + "'");
-    if (!layer.open(QIODevice::WriteOnly | QIODevice::Truncate) || layer.write(data) != data.size() || !layer.flush())
-        qFatal("Could not configure AppLayer");
+    replace(home + "layers/AppLayer.qml", "'/usr/bin/jolla-startupwizard'",
+            "'" + commandFor("jolla-startupwizard").join(' ').toUtf8() + "'");
+    replace("usr/share/applications/jolla-settings.desktop",
+            "Exec=invoker --single-instance --type=silica-qt5 /usr/bin/jolla-settings",
+            "Exec=" + commandFor("jolla-settings").join(' ').toUtf8());
+    replace(home + "compositor.qml", "function launch(item, arguments) {", R"qml(
+    property QtObject androidApps: NemoDBus.DBusInterface {
+        service: "org.sailfishos.NativeQuick"
+        path: "/apps"
+        iface: "org.sailfishos.NativeQuick"
+    }
+    function launch(item, arguments) {
+        if (item && item.filePath.split('/').pop() === "jolla-settings.desktop" && (!arguments || !arguments.length)) {
+            androidApps.call("OpenSettings", [])
+            return
+        })qml");
+    replace(home + "launcher/LauncherGrid.qml", "id: launcherIcon\n",
+            "id: launcherIcon\n            size: Math.min(Theme.iconSizeLauncher, Math.floor(gridview.cellWidth * 0.7))\n");
+    const auto wallpaper = QUrl::fromLocalFile(dir.absoluteFilePath("usr/share/ambience/sailfish5-2/images/ambience_sailfish5-2.jpg")).toEncoded();
+    replace(home + "backgrounds/HomeWallpaperLoader.qml", "return Lipstick.compositor.wallpaper.ambience.wallpaperUrl",
+            "return String(Lipstick.compositor.wallpaper.ambience.wallpaperUrl) || '" + wallpaper + "'");
 }
 class Layer : public QWaylandBufferAttacher {
     Session *session;
@@ -140,6 +186,11 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
         if (!frames.open(QIODevice::ReadWrite) || frames.size() != 2 * frameBytes
                 || !(pixels = frames.map(0, frames.size()))) qFatal("Invalid Android frame mapping");
         configureCommands();
+#ifdef SFOS_SESSION
+        auto *launcher = new Launcher(&client);
+        launcher->open = [this] { openSettings(); };
+        if (!QDBusConnection::sessionBus().registerVirtualObject("/apps", launcher)) qFatal("Could not register launcher");
+#endif
         env.insert("QT_QPA_GENERIC_PLUGINS", "sfosdata");
         env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "sfos-shm");
     }
@@ -159,20 +210,35 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
 void Session::startWizard() {
     const auto home = QDir::home();
     if (home.exists(".config/jolla-startupwizard-usersession-done") || home.exists(".jolla-startupwizard-usersession-done")) return;
+    launch(wizard, "jolla-startupwizard");
+    QObject::connect(&wizard, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
+        [](int code, QProcess::ExitStatus) { fprintf(stderr, "SFOS_WIZARD_EXIT=%d\n", code); });
+}
+
+void Session::launch(QProcess &process, const QString &binary) {
     auto env = client.processEnvironment();
     env.insert("WAYLAND_DISPLAY", "sfos-desktop");
     env.remove("QT_WAYLAND_HARDWARE_INTEGRATION");
-    env.remove("WAYLAND_DEBUG");
     env.insert("vblank_mode", "0");
-    wizard.setProcessEnvironment(env);
-    wizard.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    const auto dir = QDir::current();
-    QObject::connect(&wizard, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
-        [](int code, QProcess::ExitStatus) { fprintf(stderr, "SFOS_WIZARD_EXIT=%d\n", code); });
-    auto command = commandFor("jolla-startupwizard");
+    process.setProcessEnvironment(env);
+    process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    auto command = commandFor(binary);
     const auto executable = command.takeFirst();
-    wizard.start(executable, command);
-    fprintf(stderr, "SFOS_WIZARD_START socket=%d\n", dir.exists("sfos-desktop"));
+    process.start(executable, command);
+    fprintf(stderr, "SFOS_APP_START=%s\n", qPrintable(binary));
+}
+
+void Session::openSettings() {
+#ifdef SFOS_SESSION
+    if (!focus || wizard.state() != QProcess::NotRunning) return;
+    if (settings.state() == QProcess::NotRunning) {
+        launch(settings, "jolla-settings");
+    } else if (settings.state() == QProcess::Running) {
+        const auto activate = QDBusMessage::createMethodCall("com.jolla.settings", "/com/jolla/settings/ui",
+                                                            "com.jolla.settings.ui", "activateWindow");
+        QDBusConnection::sessionBus().send(activate);
+    }
+#endif
 }
 
 void Session::surfaceCreated(QWaylandSurface *surface) {
@@ -181,7 +247,7 @@ void Session::surfaceCreated(QWaylandSurface *surface) {
 }
 
 Session::~Session() {
-    for (auto *p : {&wizard, &client}) {
+    for (auto *p : {&settings, &wizard, &client}) {
         QObject::disconnect(p, nullptr, nullptr, nullptr);
         if (p->state() == QProcess::NotRunning) continue;
         p->terminate();
@@ -208,9 +274,15 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
         fprintf(stderr, "SFOS_LIPSTICK_SURFACE pid=%lld size=%dx%d\n", (long long)client.processId(), width, desktopHeight);
     }
     // The renderer owns the last published slot until its next request. Coalesce intervening commits.
-    const auto rgba = image.convertToFormat(QImage::Format_RGBA8888);
-    if (rgba.byteCount() != frameBytes) qFatal("Invalid desktop stride");
-    std::memcpy(pixels + writing * frameBytes, rgba.constBits(), frameBytes);
+    // Preserve the native little-endian raster layout. GLES handles RGB565 and the BGRA swizzle.
+    QImage source = image;
+    packing = 0;
+    if (image.format() == QImage::Format_RGB16) packing = 2;
+    else if (image.format() == QImage::Format_RGB32 || image.format() == QImage::Format_ARGB32) packing = 1;
+    else if (image.format() != QImage::Format_RGBA8888) source = image.convertToFormat(QImage::Format_RGBA8888);
+    const int size = packing == 2 ? frameBytes / 2 : frameBytes;
+    if (source.byteCount() != size) qFatal("Invalid desktop stride");
+    std::memcpy(pixels + writing * frameBytes, source.constBits(), size);
     changed = true;
 }
 
@@ -226,7 +298,7 @@ int Session::tick(unsigned op, const QPointF &point) {
         }
     }
     if (!changed) return -1;
-    int slot = writing;
+    int slot = writing | (packing << 1);
     writing ^= 1;
     changed = false;
     return slot;

@@ -71,6 +71,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         layout.addView(status, title);
         setContentView(layout);
         desktop = getPackageName().equals("org.sailfishos.nativedesktop");
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::finish);
     }
 
     @Override public void onResume() {
@@ -230,6 +232,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 env.put("QT_PLUGIN_PATH", work + ":" + work + "/usr/lib64/qt5/plugins");
                 env.put("LANG", "C.UTF-8");
                 env.put("LANGUAGE", "zh_CN:en");
+                // POSIX TZ expresses the offset west of UTC, the inverse of Android's offset.
+                int minutes = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000;
+                env.put("TZ", String.format(java.util.Locale.ROOT, "UTC%s%d:%02d", minutes < 0 ? "+" : "-",
+                        Math.abs(minutes) / 60, Math.abs(minutes) % 60));
                 int length = QuickSurface.WIDTH * QuickSurface.HEIGHT * 4;
                 try (var file = new java.io.RandomAccessFile(new File(work, "frames"), "rw")) {
                     file.setLength(2L * length);
@@ -260,10 +266,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     out.write(request.array());
                     out.flush();
                     if (desktop) {
-                        int slot = in.readInt();
-                        if (slot == -1) continue;
-                        if (slot < 0 || slot >= buffers.length) throw new IOException("非法桌面缓冲槽");
-                        screen.publishDesktop(buffers[slot]);
+                        int message = in.readInt();
+                        if (message == -1) continue;
+                        int slot = QuickFrame.desktopSlot(message);
+                        screen.publishDesktop(buffers[slot], message >> 1);
                         if (!started) {
                             started = true;
                             Log.i(TAG, "SFOS_NATIVE_DESKTOP_FRAME slot=" + slot);

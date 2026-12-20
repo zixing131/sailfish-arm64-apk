@@ -18,7 +18,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     private final ByteBuffer layer = ByteBuffer.allocateDirect(QuickFrame.LAYER_WIDTH * QuickFrame.LAYER_HEIGHT * 4);
     private boolean visible, upload;
     private ByteBuffer desktop;
-    private int textureHeight;
+    private int textureHeight, packing, uploadType;
     private final long[] intervals = new long[600];
     private long last, draws;
     private int count;
@@ -44,10 +44,11 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         requestRender();
     }
 
-    void publishDesktop(ByteBuffer pixels) {
+    void publishDesktop(ByteBuffer pixels, int format) {
         // The writer only reuses the previous slot after this lock is released and we send the next request.
         synchronized (current) {
             desktop = pixels;
+            packing = format;
             visible = upload = true;
         }
         requestRender();
@@ -83,12 +84,13 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             uniform vec4 box;
             uniform vec3 rgb;
             uniform float radius;
-            uniform bool raster;
+            uniform int raster;
             uniform sampler2D panel;
             out vec4 color;
             void main() {
-                if (raster) {
-                    color = texture(panel, p / box.zw + 0.5);
+                if (raster != 0) {
+                    vec4 sampleColor = texture(panel, p / box.zw + 0.5);
+                    color = raster == 2 ? sampleColor.bgra : sampleColor;
                     return;
                 }
                 vec2 delta = abs(p) - box.zw * 0.5 + radius;
@@ -131,6 +133,12 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         int x = (w - dx) / 2, y = (h - dy) / 2;
         glViewport(x, y, dx, dy);
         bounds = new RectF(x, h - y - dy, x + dx, h - y);
+        // Reserve the middle 200dp for Sailfish's edge swipes, leaving Android Back elsewhere.
+        int half = Math.round(100 * getResources().getDisplayMetrics().density);
+        int edge = Math.round(32 * getResources().getDisplayMetrics().density);
+        int top = Math.max(0, h / 2 - half), bottom = Math.min(h, h / 2 + half);
+        post(() -> setSystemGestureExclusionRects(Arrays.asList(
+            new android.graphics.Rect(0, top, edge, bottom), new android.graphics.Rect(w - edge, top, w, bottom))));
     }
 
     @Override public void onDrawFrame(GL10 gl) {
@@ -147,15 +155,19 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             if (visible) {
                 int h = desktop == null ? QuickFrame.LAYER_HEIGHT : HEIGHT;
                 if (upload) {
-                    if (textureHeight != h) {
-                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, WIDTH, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+                    boolean rgb565 = packing == 2;
+                    int format = rgb565 ? GL_RGB : GL_RGBA;
+                    int type = rgb565 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
+                    if (textureHeight != h || uploadType != type) {
+                        glTexImage2D(GL_TEXTURE_2D, 0, rgb565 ? GL_RGB565 : GL_RGBA8, WIDTH, h, 0, format, type, null);
                         textureHeight = h;
-                        Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD bytes=" + WIDTH * h * 4);
+                        uploadType = type;
+                        Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD format=" + packing + " bytes=" + WIDTH * h * (rgb565 ? 2 : 4));
                     }
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WIDTH, h, GL_RGBA, GL_UNSIGNED_BYTE, desktop == null ? layer : desktop);
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WIDTH, h, format, type, desktop == null ? layer : desktop);
                     upload = false;
                 }
-                glUniform1i(raster, 1);
+                glUniform1i(raster, packing == 1 ? 2 : 1);
                 glUniform4f(box, 0, desktop == null ? 628 : 0, WIDTH, h);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
                 glUniform1i(raster, 0);

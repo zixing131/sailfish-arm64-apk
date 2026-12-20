@@ -29,7 +29,7 @@ python3 android/native-probe/quick/session-kit.py /path/to/sailfishos-vince-rele
 
 ## 原生桌面（实验版）
 
-使用新的输出目录。在 Linux 下使用 `CXX` 指定 ARM64 编译器，默认 `aarch64-linux-gnu-g++`。在 x86_64 上可用 `CXX=clang++ bash android/native-probe/quick/build.sh KIT --target=aarch64-linux-gnu --sysroot=... --gcc-toolchain=... -fuse-ld=lld` 指定已安装的交叉编译工具链。需要额外的 Python 库 `pyelftools`。
+使用新的输出目录。在 Linux 下使用 `CXX` 指定 ARM64 编译器，默认 `aarch64-linux-gnu-g++`。在 x86_64 上可用 `CXX=clang++ bash android/native-probe/quick/build.sh KIT --target=aarch64-linux-gnu --sysroot=... --gcc-toolchain=... -fuse-ld=lld` 指定已安装的交叉编译工具链。需要额外的 Python 库 `pyelftools` 和 Pillow 9.1+。
 
 ```sh
 python3 android/native-probe/quick/prepare.py /path/to/sailfishos-vince-release-5.2.0.22-devel-20261030.zip android/.probe-build/desktop
@@ -45,7 +45,16 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 1. 监督进程启动私有用户及设备 D-Bus、dconf，提供显示与输入状态、只读 Android 锁屏状态和空的调制解调器列表。它不会启动手机硬件守护进程，不占用 Android 的 SIM 卡和系统总线。
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
 3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。首次使用约需要解包 80 MiB 数据。
-4. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，由 Android GPU 显示。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
+4. 设置由私有会话按固定应用标识启动，使用真实的 `jolla-settings`，不提供执行任意命令的入口。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
+5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
+
+### 桌面真机回归
+
+先完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。连接已解锁的测试机，准备空闲的桌面会话；脚本会操作此应用并将测试截图放进新的本地目录，不要上传截图。
+
+```sh
+python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/rounds
+```
 
 ## 绘制与验收
 

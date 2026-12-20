@@ -72,7 +72,28 @@ public:
 class Display : public QDBusVirtualObject {
     QDBusConnection bus;
     QDBusServiceWatcher compositor;
+    bool visible = true;
+    void showLockScreen() {
+        auto show = QDBusMessage::createMethodCall("org.nemomobile.lipstick", "/screenlock",
+                                                   "org.nemomobile.lipstick.screenlock", "tklock_open");
+        show << QStringLiteral("com.nokia.mce") << QStringLiteral("/com/nokia/mce/request")
+             << QStringLiteral("com.nokia.mce.request") << QStringLiteral("tklock_callback")
+             << uint(1) << true << false;
+        auto call = new QDBusPendingCallWatcher(bus.asyncCall(show, 3000), this);
+        connect(call, &QDBusPendingCallWatcher::finished, this, [](QDBusPendingCallWatcher *done) {
+            fprintf(stderr, "SFOS_LOCKSCREEN_REQUEST=%s\n", done->isError() ? qPrintable(done->error().message()) : "sent");
+            done->deleteLater();
+        });
+    }
 public:
+    void setVisible(bool on) {
+        if (visible == on) return;
+        visible = on;
+        auto status = QDBusMessage::createSignal("/com/nokia/mce/signal", "com.nokia.mce.signal", "display_status_ind");
+        status << (on ? QStringLiteral("on") : QStringLiteral("off"));
+        bus.send(status);
+        if (!on) showLockScreen();
+    }
     Display(const QDBusConnection &connection, QObject *parent)
         : QDBusVirtualObject(parent), bus(connection),
           compositor("org.nemomobile.compositor", bus, QDBusServiceWatcher::WatchForRegistration) {
@@ -80,11 +101,12 @@ public:
             auto update = QDBusMessage::createMethodCall(service, "/", service, "setUpdatesEnabled");
             update << true;
             auto call = new QDBusPendingCallWatcher(bus.asyncCall(update, 5000), this);
-            connect(call, &QDBusPendingCallWatcher::finished, this, [](QDBusPendingCallWatcher *done) {
+            connect(call, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *done) {
                 fprintf(stderr, "SFOS_DISPLAY_UPDATES=%s\n", done->isError() ? qPrintable(done->error().message()) : "on");
                 if (!done->isError()) {
                     QFile marker("init-done");
                     if (!marker.open(QIODevice::WriteOnly)) qFatal("Could not publish session initialization");
+                    if (QDir::home().exists(".config/jolla-startupwizard-usersession-done")) showLockScreen();
                 }
                 done->deleteLater();
             });
@@ -94,7 +116,12 @@ public:
     bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override {
         if (message.interface() != "com.nokia.mce.request") return false;
         const auto method = message.member();
-        if (method == "get_display_status") return connection.send(message.createReply(QStringLiteral("on")));
+        if (method == "get_display_status") return connection.send(message.createReply(visible ? QStringLiteral("on") : QStringLiteral("off")));
+        if (method == "tklock_callback") return !message.isReplyRequired() || connection.send(message.createReply());
+        if (method == "req_display_state_off") {
+            showLockScreen();
+            return !message.isReplyRequired() || connection.send(message.createReply());
+        }
         if (method == "get_touch_input_policy" || method == "get_keypad_input_policy")
             return connection.send(message.createReply(QStringLiteral("enabled")));
         return false;
@@ -181,6 +208,9 @@ bool SessionBus::start() {
         }
         if (!device.registerVirtualObject("/", new Modems(&system)) || !device.registerService("org.ofono")) return false;
         auto display = new Display(device, &system);
+        QObject::connect(&keyguard, &AndroidKeyguard::stateChanged, display, [display](uint state) {
+            display->setVisible(state == 0);
+        });
         if (!device.registerVirtualObject("/com/nokia/mce/request", display) || !device.registerService("com.nokia.mce")) {
             fprintf(stderr, "SFOS_DISPLAY_ERROR=%s\n", qPrintable(device.lastError().message()));
             return false;
@@ -192,7 +222,7 @@ bool SessionBus::start() {
         if (!physical.open(QIODevice::WriteOnly) || physical.write(keys) != keys.size() || !physical.flush()) return false;
         physical.close();
         QFile theme("display.d/00-native");
-        const QByteArray scale = "[desktop/sailfish/silica]\ntheme_pixel_ratio=0.75\ntheme_icon_subdir='z1.5'\n"
+        const QByteArray scale = "[desktop/sailfish/silica]\ntheme_pixel_ratio=0.75\ntheme_icon_subdir='z0.75'\n"
                                  "[meegotouch/theme]\nname='sailfish-default'\n";
         if (!theme.open(QIODevice::WriteOnly) || theme.write(scale) != scale.size() || !theme.flush()) return false;
         theme.close();
@@ -210,7 +240,7 @@ bool SessionBus::start() {
         for (int i = 0; i < 60; ++i) {
             const auto reply = bus.call(request, QDBus::Block, 500);
             if (reply.type() == QDBusMessage::ReplyMessage && reply.arguments().value(0).toBool()) {
-                for (const auto *key : {"/desktop/sailfish/silica/theme_pixel_ratio", "/desktop/sailfish/silica/theme_icon_subdir", "/meegotouch/theme/name"}) {
+                for (const auto *key : {"/desktop/sailfish/silica/theme_pixel_ratio", "/desktop/sailfish/silica/theme_icon_subdir", "/meegotouch/theme/name", "/desktop/sailfish/silica/hints_enabled"}) {
                     setup.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"), {"--inhibit-cache", dir.absoluteFilePath("dconf-cli"), "read", key});
                     if (!setup.waitForFinished(1500) || setup.exitCode()) return false;
                     fprintf(stderr, "SFOS_THEME %s=%s\n", key, setup.readAllStandardOutput().trimmed().constData());

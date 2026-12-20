@@ -18,6 +18,7 @@ public final class DesktopFilesTest {
                     "lipstick-jolla-home-qt5/main.qml", "lipstick-jolla-home-qt5/compositor.qml"}) {
                 z.putNextEntry(new ZipEntry("usr/share/" + name));
                 String body = name.endsWith("compositor.qml") ? "FileWatcher { fileName: \"/run/systemd/boot-status/init-done\" }" : "Item {}";
+                if (name.equals("jolla-settings/settings.qml")) body = "import \"./pages\"\n" + body;
                 z.write(("import QtQuick 2.0\n" + body).getBytes(StandardCharsets.UTF_8));
             }
         }
@@ -32,6 +33,8 @@ public final class DesktopFilesTest {
             var compositor = root.resolve("usr/share/lipstick-jolla-home-qt5/compositor.qml");
             assert Files.readString(compositor).contains(root.resolve("init-done").toString());
             assert !Files.exists(root.resolve("init-done"));
+            var settings = root.resolve("usr/share/jolla-settings/settings.qml");
+            assert Files.readString(settings).contains(settings.getParent().resolve("pages").toUri().toASCIIString());
             var file = root.resolve("usr/share/jolla-startupwizard/main.qml");
             assert Files.readString(file).startsWith("import \"" + file.getParent().toUri().toASCIIString() + "\"\nimport QtQuick");
             for (String path : new String[]{"usr/share/../../../escape", "/absolute", "usr/lib64/qt5/qml/a.so"}) {

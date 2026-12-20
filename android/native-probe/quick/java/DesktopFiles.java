@@ -33,9 +33,26 @@ final class DesktopFiles {
                 } else {
                     try (var out = Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE_NEW)) {
                         // Qt 5.6 probes sibling QML types with POSIX stat, outside the Qt file engine.
-                        if (name.equals("usr/share/jolla-startupwizard/main.qml") || name.equals("usr/share/jolla-settings/settings.qml")) {
+                        if (name.endsWith(".qml") && (name.startsWith("usr/share/jolla-startupwizard/")
+                                || name.startsWith("usr/share/jolla-settings/")
+                                || name.startsWith("usr/share/lipstick-jolla-home-qt5/eventsview/weather/"))) {
                             String dir = file.getParent().toUri().toASCIIString();
                             out.write(("import \"" + dir + "\"\n").getBytes(StandardCharsets.UTF_8));
+                            if (name.startsWith("usr/share/jolla-settings/")) {
+                                var bytes = new java.io.ByteArrayOutputStream();
+                                for (int n; (n = zip.read(chunk)) != -1;) {
+                                    budget -= n;
+                                    if (budget < 0 || bytes.size() + n > 1024 * 1024) throw new IOException("设置页面过大");
+                                    bytes.write(chunk, 0, n);
+                                }
+                                String qml = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                                for (String relative : new String[]{"./pages", "components", "../netproxy", "../wlan"}) {
+                                    String path = file.getParent().resolve(relative).normalize().toUri().toASCIIString();
+                                    qml = qml.replace("import \"" + relative + "\"", "import \"" + path + "\"");
+                                }
+                                out.write(qml.getBytes(StandardCharsets.UTF_8));
+                                continue;
+                            }
                         }
                         for (int n; (n = zip.read(chunk)) != -1;) {
                             budget -= n;
