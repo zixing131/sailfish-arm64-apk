@@ -348,8 +348,10 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
     else if (image.format() != QImage::Format_RGBA8888) source = image.convertToFormat(QImage::Format_RGBA8888);
     const int size = packing == 2 ? frameBytes / 2 : frameBytes;
     if (source.byteCount() != size) qFatal("Invalid desktop stride");
-    std::memcpy(pixels + writing * frameBytes, source.constBits(), size);
-    changed = true;
+    // Compare to the published slot, not a pending commit: A -> B -> A before the tick needs no upload.
+    const auto *published = pixels + (writing ^ 1) * frameBytes;
+    changed = packing != publishedPacking || std::memcmp(published, source.constBits(), size) != 0;
+    if (changed) std::memcpy(pixels + writing * frameBytes, source.constBits(), size);
 }
 
 int Session::tick(unsigned op, const quint32 *points) {
@@ -385,6 +387,7 @@ int Session::tick(unsigned op, const quint32 *points) {
     }
     if (!changed) return -1;
     int slot = writing | (packing << 1);
+    publishedPacking = packing;
     writing ^= 1;
     changed = false;
     return slot;

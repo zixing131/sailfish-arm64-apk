@@ -30,7 +30,7 @@ private:
     bool openApplication(const QString &entry);
     QFile frames;
     uchar *pixels = nullptr;
-    int writing = 0, packing = 0;
+    int writing = 0, packing = 0, publishedPacking = -1;
     int radioRequest = 0;
     unsigned pressed = 0;
     std::unique_ptr<QWaylandSurfaceView> focus;

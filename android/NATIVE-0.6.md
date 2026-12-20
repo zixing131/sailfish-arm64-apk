@@ -161,6 +161,10 @@ Ubuntu x86_64 对照：使用 QEMU 用户模式 10.2.1 和同一 APK 的 ELF，�
 | 打开设置 | 150 / 444 | 22.09 / 55.21 / 143.56 | 58.54 / 67.18 |
 | 边缘滑回 | 159 / 163 | 22.09 / 33.13 / 44.18 | 106.82 / 118.23 |
 
+#### 跳过相同内容的桌面提交
+
+外层 Wayland 合成器在发布前按格式及像素逐字节比较上一次已发布的缓冲。即便跳过上传，也照常发送帧回调。相同手机、90 Hz、五轮重测，四组窗口累计重复内容从 411 / 1058 变为 0 / 647。打开设置的变化间隔 p95 为 44.18 ms，解锁为 88.33 ms，打开列表和边缘滑回均为 33.13 ms。仍有 176.69 ms 间隔，解锁 p95 未改善，因此只确认减少重复提交。普通包连续 10 次 Home 返回保持原有 6 个子进程、可见时钟及壁纸，退出后无子进程。
+
 ## 4. 仓库边界与回退
 
 - 可复用入口：`android/src/main/java/org/sailfishos/vmprobe/`、`android/native/sfos_gpu.c`、`guest/build-stage2-rootfs.sh`、`guest/configure-desktop.sh`。`overlay/ubuntu/usr/local/bin/sailfish-session` 只作 Linux 容器设计参考，不能照搬其宿主权限与设备绑定。
