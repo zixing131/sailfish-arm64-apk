@@ -1,6 +1,6 @@
 [submodule "mesa"]
 	path = mesa
-	url = https://github.com/sailfishos-mirror/mesa.git
+	url = https://github.com/sailfishos/mesa.git
 [submodule "wayland"]
 	path = wayland
-	url = https://github.com/sailfishos-mirror/wayland.git
+	url = https://github.com/sailfishos/wayland.git
