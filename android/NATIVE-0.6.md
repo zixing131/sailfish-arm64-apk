@@ -1,8 +1,25 @@
 # Sailfish Native 0.6：Android 上的 ARM64 原生运行计划
 
-**状态：待验证，尚未实现。** 0.5 仍是可用版本。0.6 首先验证能否让旗鱼的 ARM64 用户态程序直接运行在 Android 的 Linux 内核上，再决定是否把完整桌面迁出 QEMU。
+**状态：已有独立运行测试，动态加载阶段未通过。** 0.5 虚拟机仍是桌面入口。原生测试不会访问它的磁盘。
 
 第一个交付物不是另一个完整 APK，而是同一台手机上可重复运行的原生执行测试、对照数据和所需权限清单。**在这些结果出来之前，不承诺免 Root 完整容器、零损耗或固定帧率。**
+
+## Native test
+
+使用 `android/README.md` 中的 SDK、JDK 和 `ANDROID_HOME`。输入为 [Vince CI 17595322389](https://gitlab.com/Sailfish-On-Vince/vince-ci/-/jobs/17595322389) 的本地 5.2.0.22 ZIP，构建器核对整包 SHA-256，直接读取 `tar.bz2`，不执行安装脚本、不打包 `hybris-boot.img`。以下命令在仓库根目录运行，将最后的 ZIP 路径替换为本地位置：
+
+```sh
+python android/build-probe.py --vince sailfishos-vince-release-5.2.0.22-devel-20261030.zip
+adb install -r android/.probe-build/sailfish-native-test.apk
+adb shell am start -W -n org.sailfishos.nativeprobe/.NativeActivity
+adb logcat -d -s SailfishNative
+```
+
+独立包名 `org.sailfishos.nativeprobe`，无网络权限。Android 安装器提供只读 ELF 文件；测试在临时私有目录建立原库名链接，由镜像的动态加载器启动独立进程。启动后自动测试，点按钮可重试。只有输出 `SFOS_NATIVE_OK` 且退出码为零才通过。即使通过，也仅验证 Python、线程、文件、Unix socket、Qt 库加载和解压校验，不等于创建了 QML 引擎或渲染了桌面。阶段时间包含 Android 启动子进程和等待退出的开销，不是帧率或动态库的净耗时。
+
+2026-12-20，一加 13 PKX110，Android 15，Linux 6.6.66，4 KiB 页，SELinux Enforcing，普通应用 UID 10451。最终版本三次冷启动：`ld.so --version` 返回 glibc 2.41，Python ELF 的 `--verify` 通过；对 Python 和 `libQt5Qml.so.5` 分别执行 `--list` 均退出 159。退出状态与 SIGSYS 相符，日志未证实具体系统调用。APK 内 35 个 ARM64 ELF 的直接依赖名静态检查齐全，不能据此推断动态加载一定成功。未进入性能测试或图形会话。
+
+下一步：在 ARM64 Linux 对同一批 ELF 做 `--list` 对照，区分镜像依赖与 Android 应用环境差异；再验证面向 Android 支持接口构建的运行时。保持两套 C 库分进程，先测 Qt Quick 单窗口，再接 Wayland 与 Lipstick。已核对 Jolla 5.3.0.27 `jolla/aarch64` 索引也提供 glibc 2.41、Qt 5.6.3 和 Lipstick；不要混用两个发行版的包。当前构建仍锁定 5.2.0.22。
 
 ## 1. 基线与问题
 

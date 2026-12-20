@@ -2,6 +2,8 @@
 
 APK 内置 ARM64 QEMU。使用 `--image` 可生成内置桌面镜像、打开即启动的本地 APK。不指定时仍可单独测试探针或导入项目镜像 ZIP；不支持 ISO 或手机刷机包。
 
+独立原生实验：`--vince` 只从特定刷机包提取运行库来测试 Android 应用内的 ARM64 加载，不会启动桌面或写入设备分区。见 [构建与真机结果](NATIVE-0.6.md#native-test)。
+
 ## 阶段 1：确认 Sailfish 包源
 
 在仓库根目录执行：
@@ -77,6 +79,7 @@ APK 0.5 需要 ARM64、Android 11+ 和 OpenGL ES 3.0。默认全屏，按 Androi
 
 - CPU：4 个 TCG 虚拟 CPU 并行运行，停用虚拟 SVE/SME 扩展以避免客体选择开销较大的宽向量模拟路径。这不是 KVM。
 - 显示：硬件通道将 VirGL 纹理在 GPU 内拷贝一次到 AHardwareBuffer，Android 通过 EGLImage 直接采样同一缓冲。私有 socket 只传句柄和槽位，复用前等待渲染与采样完成。检查 `SFOS_AHB_PUBLISHED` 和 `SFOS_AHB_DISPLAYED`，确认无后续 `SFOS_AHB_FALLBACK`。硬件通道未就绪或不可用时保留 Display1 共享内存回读路径，不使用 VNC。
+- 显示更新：新版在 QEMU 存活期间等待首个 VirGL 输出，不再于 30 秒后放弃连接。Display1 的 `Update` 和 `UpdateMap` 在同一帧内合并矩形，只上传覆盖变化的区域；换缓冲、重建纹理或恢复界面时全量上传。此优化不会消除 VirGL 回退时 QEMU 端的 `glReadPixels`。
 - 触摸：最多跟踪 10 个触点，将同一动作的各触点打包成一条 QMP 输入命令，支持分别抬起与取消。切到后台时释放所有触点。
 - 网络：VirtIO 网卡经 QEMU user NAT 出站，不设置入站端口转发。启动时读取 Android 当前网络的 IPv4 DNS；启用私人 DNS 时不复制其底层 DNS 地址。仅 IPv6、私人 DNS、运行时切换网络的解析不保证可用。
 - 声音：VirtIO 声卡输出经 D-Bus 传递给 Android AudioTrack（48 kHz、双声道、PCM16）。不接入麦克风。网卡和声卡模块随 APK 启动时加载，适配本项目固定的 Alpine 6.18.67-0-virt 内核。

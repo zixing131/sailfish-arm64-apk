@@ -19,7 +19,10 @@ final class GpuFrames {
         HardwareBuffer[] buffers = new HardwareBuffer[SLOTS];
         try (var socket = new LocalSocket(LocalSocket.SOCKET_SEQPACKET)) {
             System.loadLibrary("sfos_gpu");
-            for (int i = 0; i < 300 && !path.exists() && process.isAlive(); i++) Thread.sleep(100);
+            // QEMU creates gpu.sock on the first VirGL scanout, not at process startup.
+            for (int delay = 100; process.isAlive() && !path.exists(); delay = Math.min(1000, delay + 100)) {
+                Thread.sleep(delay);
+            }
             if (!process.isAlive()) return;
             socket.connect(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
             try (var fd = ParcelFileDescriptor.dup(socket.getFileDescriptor())) {

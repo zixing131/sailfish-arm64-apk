@@ -112,30 +112,42 @@ final class GuestScreen extends GLSurfaceView implements GLSurfaceView.Renderer 
     }
 
     boolean sample(int slot, HardwareBuffer buffer) {
-        viewport(buffer.getWidth(), buffer.getHeight());
         if (imported[slot] != buffer) {
             configure(textures[slot]);
             if (!GpuFrames.bind(buffer)) return false;
             imported[slot] = buffer;
         } else glBindTexture(GL_TEXTURE_2D, textures[slot]);
+        viewport(buffer.getWidth(), buffer.getHeight());
         draw(false);
         // The producer must not overwrite the slot while GLES still samples it.
         glFinish();
-        if (glGetError() != GL_NO_ERROR) return false;
+        if (glGetError() != GL_NO_ERROR) {
+            textureWidth = 0; // Reallocate the fallback texture even if scanout dimensions match.
+            return false;
+        }
         if (!hardwareShown) Log.i("SailfishVm", "SFOS_AHB_DISPLAYED=" + textureWidth + "x" + textureHeight);
         hardwareShown = true;
         return true;
     }
 
-    void blit(ByteBuffer pixels, int w, int h, int stride, boolean bgra) {
+    void blit(ByteBuffer pixels, int w, int h, int stride, boolean bgra, FrameDamage damage) {
         glBindTexture(GL_TEXTURE_2D, fallbackTexture);
         if (hardwareShown || textureWidth != w || textureHeight != h) {
             hardwareShown = false;
             viewport(w, h);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+            damage.reset(w, h);
         }
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 4);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        if (damage.right != 0) {
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 4);
+            pixels.position(damage.top * stride + damage.left * 4);
+            try {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, damage.left, damage.top,
+                    damage.right - damage.left, damage.bottom - damage.top, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            } finally {
+                pixels.rewind();
+            }
+        }
         draw(bgra);
     }
 

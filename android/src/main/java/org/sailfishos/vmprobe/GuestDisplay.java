@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 
 final class GuestDisplay implements DisplayBus.Listener {
     private final LinkedHashMap<String, ByteBuffer> buffers = new LinkedHashMap<>(8, .75f, true);
+    private final FrameDamage damage = new FrameDamage();
     private ByteBuffer pixels;
     private int width, height, stride, format;
     private GuestScreen screen;
@@ -25,7 +26,10 @@ final class GuestDisplay implements DisplayBus.Listener {
 
     synchronized void attach(GuestScreen target) {
         screen = target;
-        if (target != null) target.requestRender();
+        if (target != null) {
+            damage.reset(width, height);
+            target.requestRender();
+        }
     }
 
     private static void check(int w, int h, int pitch, int fmt) throws IOException {
@@ -71,17 +75,23 @@ final class GuestDisplay implements DisplayBus.Listener {
                 if (width != w || height != h || shared != mapped)
                     Log.i("SailfishVm", method + " " + w + "x" + h + " format=" + Integer.toHexString(fmt));
                 width = w; height = h; stride = pitch; format = fmt; shared = mapped;
+                damage.reset(w, h);
             }
             case "Update" -> {
                 if (b.remaining() < 28 || shared || pixels == null) throw new IOException("无效的局部更新");
                 int x = b.getInt(), y = b.getInt(), w = b.getInt(), h = b.getInt(), pitch = b.getInt(), fmt = b.getInt();
                 check(w, h, pitch, fmt);
-                if (fmt != format || x < 0 || y < 0 || x > width - w || y > height - h || b.getInt() < h * pitch || b.remaining() < h * pitch)
+                if (fmt != format || b.getInt() < h * pitch || b.remaining() < h * pitch)
                     throw new IOException("局部更新越界");
+                damage.include(x, y, w, h, width, height);
                 for (int i = 0; i < h; i++) pixels.position((y + i) * stride + x * 4).put(b.array(), b.position() + i * pitch, w * 4);
                 pixels.rewind();
             }
-            case "UpdateMap" -> { if (!shared) return; }
+            case "UpdateMap" -> {
+                if (!shared || pixels == null) return;
+                if (b.remaining() < 16) throw new IOException("共享帧更新区域不完整");
+                damage.include(b.getInt(), b.getInt(), b.getInt(), b.getInt(), width, height);
+            }
             case "Disable" -> pixels = null;
             default -> { return; }
         }
@@ -103,6 +113,9 @@ final class GuestDisplay implements DisplayBus.Listener {
                 try { transport.shutdownInput(); transport.shutdownOutput(); } catch (IOException ignored) {}
                 hardware = null;
             }
-        } else if (pixels != null) target.blit(pixels, width, height, stride, (format >>> 16 & 255) == 2);
+        } else if (pixels != null) {
+            target.blit(pixels, width, height, stride, (format >>> 16 & 255) == 2, damage);
+            damage.reset(0, 0);
+        }
     }
 }
