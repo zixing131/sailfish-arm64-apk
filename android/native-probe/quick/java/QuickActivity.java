@@ -38,7 +38,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     volatile ProcessBuilder checkRuntime;
     final StringBuffer checkTouches = new StringBuffer();
     volatile NativeAudio audio;
+    volatile HostCamera camera;
     private volatile boolean resumed;
+    private boolean askedCamera;
+    private volatile boolean focused;
     private volatile boolean closing;
     private QuickSurface screen;
     private TextView status;
@@ -94,6 +97,32 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         Choreographer.getInstance().postFrameCallback(this);
     }
 
+    boolean cameraForeground() {
+        return resumed && focused && keyguard == 1 && !closing && !deviceChecks;
+    }
+
+    void askCameraPermission() {
+        runOnUiThread(() -> {
+            if (!cameraForeground() || askedCamera) return;
+            askedCamera = true;
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 1);
+        });
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != 1) return;
+        boolean allowed = results.length == 1 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        android.widget.Toast.makeText(this, allowed ? "已授权，请返回旗鱼相机" : "未授权相机，可在 Android 应用设置中开启",
+                android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        focused = hasFocus;
+        if (!focused && camera != null) camera.pause();
+    }
+
     @Override public void doFrame(long time) {
         if (closing || !session.isAlive()) return;
         if (ticks.availablePermits() == 0) ticks.release();
@@ -103,6 +132,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     @Override public void onPause() {
         Choreographer.getInstance().removeFrameCallback(this);
         resumed = false;
+        if (camera != null) camera.pause();
         if (audio != null) audio.setResumed(false);
         touch.cancel();
         if (desktop) {
@@ -201,6 +231,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             Files.createDirectory(clientPlugin.toPath());
             File gio = new File(work, "gio");
             Files.createDirectory(gio.toPath());
+            File media = new File(work, "mediaservice");
+            if (desktop) Files.createDirectory(media.toPath());
             File generic = new File(work, "generic");
             Files.createDirectory(generic.toPath());
             for (File file : libraryDirectory.listFiles()) {
@@ -213,6 +245,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     case "libsfosshm.so" -> integration;
                     case "libwayland-egl.so" -> clientPlugin;
                     case "libsfosdata.so" -> generic;
+                    case "libsfoscamera.so" -> media;
                     case "libdconfsettings.so" -> gio;
                     default -> work;
                 };
@@ -235,6 +268,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 env.put("SFOS_DESKTOP", "1");
                 if (deviceChecks) env.put("SFOS_DEVICE_TESTS", "1");
                 network = new HostNetwork(this, work, env);
+                try { camera = new HostCamera(this, work); }
+                catch (IOException | RuntimeException e) { Log.w(TAG, "相机服务不可用", e); }
                 env.put("HOME", getFilesDir().getPath());
                 env.put("XDG_CONFIG_HOME", getFilesDir() + "/.config");
                 env.put("XDG_CACHE_HOME", getCacheDir().getPath());
@@ -328,6 +363,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 try { if (!child.waitFor(2, TimeUnit.SECONDS)) child.destroyForcibly(); }
                 catch (InterruptedException e) { child.destroyForcibly(); }
             }
+            if (camera != null) camera.close();
             if (audio != null) audio.close();
             if (network != null) network.close();
             if (work != null) {

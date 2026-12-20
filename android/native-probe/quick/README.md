@@ -40,7 +40,7 @@ adb install -r android/.probe-build/sailfish-native-desktop.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 ```
 
-跨机构建时，还要取回 `lib/libsfosdata.so`、`lib/libnss_sfos.so.2` 和测试用的 `tools/networkcheck`。制备目录和 APK 含本地镜像的专有组件，仅供本机测试，不上传。`org.sailfishos.nativedesktop` 和图形测试、虚拟机使用不同的数据目录。桌面要求 Android 已设置安全锁屏并由宿主解锁；私有会话只读取锁屏状态，不处理或保存宿主密码，不提供修改凭据的接口。
+跨机构建时，还要取回 `lib/libsfosdata.so`、`lib/libsfoscamera.so`、`lib/libnss_sfos.so.2` 和测试用的 `tools/networkcheck`、`tools/cameracheck`。制备目录和 APK 含本地镜像的专有组件，仅供本机测试，不上传。`org.sailfishos.nativedesktop` 和图形测试、虚拟机使用不同的数据目录。桌面要求 Android 已设置安全锁屏并由宿主解锁；私有会话只读取锁屏状态，不处理或保存宿主密码，不提供修改凭据的接口。
 
 1. 监督进程启动私有用户及设备 D-Bus、dconf，提供显示与输入状态、只读 Android 锁屏状态和空的调制解调器列表。它不会启动手机硬件守护进程，不占用 Android 的 SIM 卡和系统总线。
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
@@ -48,11 +48,18 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery` 和 `jolla-camera`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
 5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
 
-### 输入、网络和音频自检
+### 相机（实验性）
+
+桌面版包含 Qt 5.6 的 `mediaservice` 插件，使用 Android Camera2 提供的前后摄像头、传感器朝向和输出尺寸。启动桌面只读设备信息。原版 `jolla-camera` 请求取景时才申请 Android 相机权限。Android 检查私有 socket 的对端用户和进程、Activity 前台及焦点，暂停或失焦时结束相机会话。测试包始终禁止开镜头，不弹出相机授权框。
+
+- 预览用按需传输的平面 YUV420，每个镜头选择不超过 640×480 像素数的一个尺寸；只有 Qt 视频表面成功接收首帧才打印 `SFOS_CAMERA_PREVIEW`。单张 JPEG 使用不超过 1300 万像素的设备输出，宿主生成文件名，保存在 APK 私有 `files/Pictures/Camera`。未开放 Android 相册、麦克风和录像。
+- 实拍验收须在正常包、操作者在场且同意拍摄时进行：确认权限拒绝不取景，允许后观察前后取景方向、切换和快门，检查保存、重开、失焦释放、恢复与退出。元数据、自检位图和拒绝路径通过都不能代替实拍。图库索引、对焦与曝光控制、录像和帧率另测。
+
+### 输入、网络、音频和相机元数据自检
 
 桌面 APK 使用 Android 网络与网络状态权限；普通图形测试不需要。Qt 子进程的主机名查询通过应用私有 socket 转交 Android 当前网络，使用 Android 信任的证书颁发机构，不关闭 TLS 校验。PulseAudio 使用私有 Unix socket 和 FIFO 输出 48 kHz 双声道 PCM16，不向外部监听，不打开麦克风。正常包不包含仪器测试组件和网络自检程序。
 
-下列测试需要空闲的已解锁手机和可访问 Jolla 的网络；测试 APK 与桌面包同签名、同包名。先退出原生会话。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、从旗鱼 Qt 访问固定 HTTPS 地址并校验元数据。成功为 `INSTRUMENTATION_CODE: -1`，结束后装回正常包。
+下列测试需要空闲的已解锁手机和可访问 Jolla 的网络；测试 APK 与桌面包同签名、同包名。先退出原生会话。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、从旗鱼 Qt 访问固定 HTTPS 地址并校验元数据。`cameracheck` 通过 Qt 的 `QCameraInfo`、`QCamera` 和 `QCameraImageCapture` 读取设备并检查加载、输出尺寸及卸载；JPEG 测试使用在临时目录生成的 8×6 纯色图，不拍照。成功为 `INSTRUMENTATION_CODE: -1`，结束后装回正常包。
 
 ```sh
 python3 android/build-probe.py --quick android/.probe-build/desktop --device-tests

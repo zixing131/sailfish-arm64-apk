@@ -50,6 +50,19 @@ def screen_icon(path, binary):
     return path, binary
 
 
+def qt_headers(kit, module, package, digest):
+    headers = fetch(ANDROID / '.probe-build/cache', 'https://releases.jolla.com/releases/5.2.0.22/jolla/aarch64/',
+                    'oss/aarch64/' + package + '.jolla.aarch64.rpm', digest)
+    with rpmfile.open(fileobj=io.BytesIO(headers)) as rpm:
+        for member in rpm.getmembers():
+            path = PurePosixPath(member.name)
+            if not path.is_relative_to('usr/include/qt5/' + module) or '..' in path.parts:
+                continue
+            target = kit / path.relative_to('usr')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(rpm.extractfile(member).read())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('vince', type=Path)
@@ -59,19 +72,11 @@ def main():
     lib = args.kit / 'lib'
     if not (lib / 'libQt5Compositor.so.5').is_file():
         parser.error('prepare a native Qt kit first')
-    headers = fetch(ANDROID / '.probe-build/cache', 'https://releases.jolla.com/releases/5.2.0.22/jolla/aarch64/',
-                    'oss/aarch64/qt5-qtdbus-devel-5.6.3+git60-1.19.6.jolla.aarch64.rpm',
-                    '5abbfc1abc95bf3af469dfd0aa1b0ca810b8fcdd2ac8c487c543a1e68b7f1275')
-    with rpmfile.open(fileobj=io.BytesIO(headers)) as rpm:
-        for member in rpm.getmembers():
-            path = PurePosixPath(member.name)
-            if not path.is_relative_to('usr/include/qt5/QtDBus') or '..' in path.parts:
-                continue
-            target = args.kit / path.relative_to('usr')
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(rpm.extractfile(member).read())
-
+    qt_headers(args.kit, 'QtDBus', 'qt5-qtdbus-devel-5.6.3+git60-1.19.6',
+               '5abbfc1abc95bf3af469dfd0aa1b0ca810b8fcdd2ac8c487c543a1e68b7f1275')
     if args.desktop:
+        qt_headers(args.kit, 'QtMultimedia', 'qt5-qtmultimedia-devel-5.6.2+git34-1.13.1',
+                   '912f86392d6f83296c0bb94db9ee4681ddd79e853968ffac8e372f0186b58933')
         specs = fetch(ANDROID / '.probe-build/cache', 'https://releases.jolla.com/releases/5.2.0.22/jolla/aarch64/',
                       'oss/aarch64/qt5-qmake-5.6.3+git60-1.19.6.jolla.aarch64.rpm',
                       '7e92d5a3ee128693d4da7226f56e51869a0bd405525ca0cc17821906bcde1cf1')

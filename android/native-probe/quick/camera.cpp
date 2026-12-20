@@ -1,0 +1,341 @@
+#include <QtCore/qdatastream.h>
+#include <QtCore/qdir.h>
+#include <QtCore/qfile.h>
+#include <QtCore/qpointer.h>
+#include <QtCore/qregularexpression.h>
+#include <QtCore/qtimer.h>
+#include <QtGui/qguiapplication.h>
+#include <QtMultimedia/qabstractvideosurface.h>
+#include <QtMultimedia/qcameracontrol.h>
+#include <QtMultimedia/qcameraimagecapturecontrol.h>
+#include <QtMultimedia/qcamerainfocontrol.h>
+#include <QtMultimedia/qcameraviewfindersettingscontrol.h>
+#include <QtMultimedia/qimageencodercontrol.h>
+#include <QtMultimedia/qmediaencodersettings.h>
+#include <QtMultimedia/qmediaserviceproviderplugin.h>
+#include <QtMultimedia/qvideodeviceselectorcontrol.h>
+#include <QtMultimedia/qvideorenderercontrol.h>
+#include <QtMultimedia/qvideosurfaceformat.h>
+#include <QtNetwork/qlocalsocket.h>
+#include <cstdio>
+
+namespace {
+struct Lens {
+    QCamera::Position face = QCamera::UnspecifiedPosition;
+    int orientation = 0;
+    QSize preview, photo;
+    QString description() const {
+        if (face == QCamera::UnspecifiedPosition) return {};
+        return face == QCamera::FrontFace ? QStringLiteral("Front camera") : QStringLiteral("Rear camera");
+    }
+};
+
+// Android IDs never cross the socket. A session uses the same indices as HostCamera's immutable list.
+QList<Lens> readLenses() {
+    QFile file("cameras");
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    QDataStream data(&file);
+    quint8 count;
+    data >> count;
+    if (data.status() != QDataStream::Ok || count > 16 || file.size() != 1 + 11 * count) return {};
+    QList<Lens> result;
+    for (int i = 0; i < count; i++) {
+        quint8 face;
+        quint16 angle, w, h, pw, ph;
+        data >> face >> angle >> w >> h >> pw >> ph;
+        if (data.status() != QDataStream::Ok || (face != 1 && face != 2) || angle >= 360 || angle % 90
+                || !w || !h || ((w | h) & 1) || uint(w) * h > 640 * 480 || !pw || !ph || uint(pw) * ph > 13000000) return {};
+        result.append(Lens{face == 1 ? QCamera::BackFace : QCamera::FrontFace, angle, {w, h}, {pw, ph}});
+    }
+    fprintf(stderr, "SFOS_CAMERA_DEVICES=%d\n", result.size());
+    return result;
+}
+
+class Selector final : public QVideoDeviceSelectorControl {
+    int index = 0;
+public:
+    const QList<Lens> lenses;
+    explicit Selector(const QList<Lens> &list) : lenses(list) {}
+    int deviceCount() const override { return lenses.size(); }
+    int defaultDevice() const override { return 0; }
+    int selectedDevice() const override { return index; }
+    const Lens &current() const { return lenses.at(index); }
+    QString deviceName(int i) const override { return i >= 0 && i < deviceCount() ? QString::number(i) : QString(); }
+    QString deviceDescription(int i) const override { return deviceName(i).isEmpty() ? QString() : lenses.at(i).description(); }
+    void setSelectedDevice(int i) override {
+        if (i == index || i < 0 || i >= deviceCount()) return;
+        index = i;
+        emit selectedDeviceChanged(i);
+        emit selectedDeviceChanged(deviceName(i));
+    }
+};
+
+Lens lookup(const QList<Lens> &list, const QByteArray &id) {
+    int i = id.toInt();
+    return id == QByteArray::number(i) ? list.value(i) : Lens{};
+}
+
+class Info final : public QCameraInfoControl {
+    const Selector &selector;
+public:
+    explicit Info(const Selector &s) : selector(s) {}
+    QCamera::Position cameraPosition(const QString &id) const override { return lookup(selector.lenses, id.toLatin1()).face; }
+    int cameraOrientation(const QString &id) const override { return lookup(selector.lenses, id.toLatin1()).orientation; }
+};
+
+class Viewfinder final : public QCameraViewfinderSettingsControl2 {
+    const Selector &selector;
+public:
+    explicit Viewfinder(const Selector &s) : selector(s) {}
+    QCameraViewfinderSettings viewfinderSettings() const override {
+        QCameraViewfinderSettings settings;
+        settings.setResolution(selector.current().preview);
+        settings.setPixelFormat(QVideoFrame::Format_YUV420P);
+        settings.setPixelAspectRatio(1, 1);
+        return settings;
+    }
+    QList<QCameraViewfinderSettings> supportedViewfinderSettings() const override { return {viewfinderSettings()}; }
+    void setViewfinderSettings(const QCameraViewfinderSettings &) override {} // One negotiated stream per lens.
+};
+
+class Encoder final : public QImageEncoderControl {
+    const Selector &selector;
+public:
+    explicit Encoder(const Selector &s) : selector(s) {}
+    QStringList supportedImageCodecs() const override { return {"jpeg"}; }
+    QString imageCodecDescription(const QString &codec) const override { return codec == "jpeg" ? "JPEG" : QString(); }
+    QList<QSize> supportedResolutions(const QImageEncoderSettings &settings, bool *continuous) const override {
+        if (continuous) *continuous = false;
+        if (!settings.codec().isEmpty() && settings.codec() != "jpeg") return {};
+        return {selector.current().photo};
+    }
+    QImageEncoderSettings imageSettings() const override {
+        QImageEncoderSettings settings;
+        settings.setCodec("jpeg");
+        settings.setResolution(selector.current().photo);
+        return settings;
+    }
+    void setImageSettings(const QImageEncoderSettings &) override {} // Camera2's fixed JPEG output.
+};
+
+class Renderer final : public QVideoRendererControl {
+    QPointer<QAbstractVideoSurface> target;
+public:
+    QAbstractVideoSurface *surface() const override { return target; }
+    void setSurface(QAbstractVideoSurface *s) override {
+        if (s != target) stop();
+        target = s;
+    }
+    void stop() { if (target && target->isActive()) target->stop(); }
+    bool present(QLocalSocket &socket, QSize size, int length) {
+        QVideoFrame frame(length, size, size.width(), QVideoFrame::Format_YUV420P);
+        if (!frame.map(QAbstractVideoBuffer::WriteOnly)) return false;
+        bool read = frame.mappedBytes() == length && socket.read(reinterpret_cast<char *>(frame.bits()), length) == length;
+        frame.unmap();
+        if (!read || !target) return false;
+        if (!target->isActive() && !target->start(QVideoSurfaceFormat(size, frame.pixelFormat()))) return false;
+        return target->present(frame);
+    }
+};
+
+class Capture final : public QCameraImageCaptureControl {
+    int sequence = 0;
+    bool active = false;
+public:
+    int pending = 0;
+    bool isReadyForCapture() const override { return active && !pending; }
+    QCameraImageCapture::DriveMode driveMode() const override { return QCameraImageCapture::SingleImageCapture; }
+    void setDriveMode(QCameraImageCapture::DriveMode) override {}
+    int capture(const QString &) override {
+        if (!isReadyForCapture()) {
+            emit error(-1, QCameraImageCapture::NotReadyError, "Camera not ready");
+            return -1;
+        }
+        pending = ++sequence;
+        emit readyForCaptureChanged(false);
+        return pending;
+    }
+    void cancelCapture() override {
+        if (!pending) return;
+        int id = pending;
+        pending = 0;
+        emit error(id, QCameraImageCapture::ResourceError, "Capture interrupted");
+        if (active) emit readyForCaptureChanged(true);
+    }
+    void setActive(bool running) {
+        if (running == active) return;
+        active = running;
+        if (!active) cancelCapture();
+        emit readyForCaptureChanged(isReadyForCapture());
+    }
+    bool saved(const QByteArray &name, int id) {
+        if (id != pending) return true;
+        static const QRegularExpression pattern("^[0-9]{8}_[0-9]{6}_[0-9]{3}\\.jpg$");
+        const QString leaf = QString::fromLatin1(name);
+        if (!pattern.match(leaf).hasMatch()) return false;
+        const QString path = QDir::home().absoluteFilePath("Pictures/Camera/" + leaf);
+        if (!QFileInfo(path).isFile()) return false;
+        pending = 0;
+        emit imageExposed(id);
+        emit imageSaved(id, path);
+        emit readyForCaptureChanged(isReadyForCapture());
+        return true;
+    }
+};
+
+class Control final : public QCameraControl {
+    QCamera::State requested = QCamera::UnloadedState;
+    QCamera::Status actual = QCamera::UnloadedStatus;
+public:
+    QCamera::State state() const override { return requested; }
+    QCamera::Status status() const override { return actual; }
+    void setState(QCamera::State state) override {
+        if (requested == state) return;
+        requested = state;
+        emit stateChanged(state);
+    }
+    void update(QCamera::Status status) {
+        if (actual == status) return;
+        actual = status;
+        emit statusChanged(status);
+    }
+    QCamera::CaptureModes captureMode() const override { return QCamera::CaptureStillImage; }
+    bool isCaptureModeSupported(QCamera::CaptureModes mode) const override { return mode == QCamera::CaptureStillImage; }
+    void setCaptureMode(QCamera::CaptureModes mode) override {
+        if (!isCaptureModeSupported(mode)) emit error(QCamera::NotSupportedFeatureError, "Video recording unavailable");
+    }
+    bool canChangeProperty(PropertyChangeType, QCamera::Status) const override { return true; }
+};
+
+class CameraService final : public QMediaService {
+    Selector selector;
+    Info info;
+    Viewfinder viewfinder;
+    Encoder encoder;
+    Renderer renderer;
+    Capture capture;
+    Control control;
+    QLocalSocket socket;
+    QTimer timeout;
+    int length = 0, still = 0;
+    bool streaming = false;
+
+    void stop() {
+        streaming = false;
+        timeout.stop();
+        socket.abort();
+        length = still = 0;
+        capture.setActive(false);
+        renderer.stop();
+    }
+    void failed() {
+        if (!streaming) return;
+        stop();
+        control.update(QCamera::UnavailableStatus);
+        fprintf(stderr, "SFOS_CAMERA_UNAVAILABLE\n");
+        emit control.error(QCamera::InvalidRequestError, "Android camera unavailable or permission denied");
+    }
+    void sync() {
+        stop();
+        if (control.state() == QCamera::UnloadedState) return control.update(QCamera::UnloadedStatus);
+        if (control.state() == QCamera::LoadedState || QGuiApplication::applicationState() != Qt::ApplicationActive) {
+            // Synchronous readiness re-enters CaptureView's cameraState binding before it can request ActiveState.
+            control.update(QCamera::LoadingStatus);
+            QTimer::singleShot(0, this, [this] {
+                if (control.status() == QCamera::LoadingStatus) control.update(QCamera::LoadedStatus);
+            });
+            return;
+        }
+        streaming = true;
+        control.update(QCamera::StartingStatus);
+        timeout.start(12000);
+        socket.connectToServer(QDir::current().absoluteFilePath("camera"));
+    }
+    void request() {
+        if (!streaming) return;
+        still = capture.pending;
+        length = 0;
+        if (!socket.putChar(still ? 1 : 0)) return failed();
+        timeout.start(12000);
+    }
+    void receive() {
+        if (!streaming) return;
+        const auto size = selector.current().preview;
+        if (!length) {
+            if (socket.bytesAvailable() < 4) return;
+            qint32 bytes;
+            QDataStream(&socket) >> bytes;
+            if (bytes <= 0 || (still ? bytes > 64 : bytes != size.width() * size.height() * 3 / 2)) return failed();
+            length = bytes;
+        }
+        if (socket.bytesAvailable() < length) return;
+        if (still) {
+            if (!capture.saved(socket.read(length), still)) return failed();
+        } else {
+            if (!renderer.present(socket, size, length)) return failed();
+            if (control.status() != QCamera::ActiveStatus) {
+                fprintf(stderr, "SFOS_CAMERA_PREVIEW=%dx%d\n", size.width(), size.height());
+                control.update(QCamera::ActiveStatus);
+                capture.setActive(streaming);
+            }
+        }
+        request();
+    }
+public:
+    explicit CameraService(const QList<Lens> &lenses) : QMediaService(nullptr), selector(lenses), info(selector),
+            viewfinder(selector), encoder(selector) {
+        socket.setReadBufferSize(640 * 480 * 3 / 2 + 4);
+        timeout.setSingleShot(true);
+        connect(&timeout, &QTimer::timeout, this, &CameraService::failed);
+        connect(&control, &QCameraControl::stateChanged, this, &CameraService::sync);
+        connect(&selector, static_cast<void (QVideoDeviceSelectorControl::*)(int)>(
+                &QVideoDeviceSelectorControl::selectedDeviceChanged), this, &CameraService::sync);
+        if (auto *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
+            connect(gui, &QGuiApplication::applicationStateChanged, this, &CameraService::sync);
+        connect(&socket, &QLocalSocket::connected, this, [this] {
+            if (!socket.putChar(char(selector.selectedDevice()))) return failed();
+            request();
+        });
+        connect(&socket, &QLocalSocket::readyRead, this, &CameraService::receive);
+        connect(&socket, &QLocalSocket::disconnected, this, &CameraService::failed);
+        connect(&socket, static_cast<void (QLocalSocket::*)(QLocalSocket::LocalSocketError)>(&QLocalSocket::error),
+                this, &CameraService::failed);
+    }
+    ~CameraService() override { stop(); }
+    QMediaControl *requestControl(const char *id) override {
+        if (!qstrcmp(id, QCameraControl_iid)) return &control;
+        if (!qstrcmp(id, QCameraInfoControl_iid)) return &info;
+        if (!qstrcmp(id, QVideoDeviceSelectorControl_iid)) return &selector;
+        if (!qstrcmp(id, QVideoRendererControl_iid)) return &renderer;
+        if (!qstrcmp(id, QCameraViewfinderSettingsControl2_iid)) return &viewfinder;
+        if (!qstrcmp(id, QImageEncoderControl_iid)) return &encoder;
+        if (!qstrcmp(id, QCameraImageCaptureControl_iid)) return &capture;
+        return nullptr;
+    }
+    void releaseControl(QMediaControl *c) override { if (c == &renderer) renderer.setSurface(nullptr); }
+};
+}
+
+class CameraPlugin final : public QMediaServiceProviderPlugin, public QMediaServiceSupportedDevicesInterface,
+        public QMediaServiceDefaultDeviceInterface, public QMediaServiceCameraInfoInterface {
+    Q_OBJECT
+    Q_INTERFACES(QMediaServiceSupportedDevicesInterface QMediaServiceDefaultDeviceInterface QMediaServiceCameraInfoInterface)
+    Q_PLUGIN_METADATA(IID "org.qt-project.qt.mediaserviceproviderfactory/5.0" FILE "camera.json")
+    const QList<Lens> lenses = readLenses();
+public:
+    QMediaService *create(const QString &key) override {
+        return key == Q_MEDIASERVICE_CAMERA && !lenses.isEmpty() ? new CameraService(lenses) : nullptr;
+    }
+    void release(QMediaService *service) override { delete service; }
+    QList<QByteArray> devices(const QByteArray &key) const override {
+        QList<QByteArray> ids;
+        if (key == Q_MEDIASERVICE_CAMERA) for (int i = 0; i < lenses.size(); i++) ids << QByteArray::number(i);
+        return ids;
+    }
+    QByteArray defaultDevice(const QByteArray &key) const override { return devices(key).value(0); }
+    QString deviceDescription(const QByteArray &, const QByteArray &device) override { return lookup(lenses, device).description(); }
+    QCamera::Position cameraPosition(const QByteArray &device) const override { return lookup(lenses, device).face; }
+    int cameraOrientation(const QByteArray &device) const override { return lookup(lenses, device).orientation; }
+};
+
+#include "camera.moc"

@@ -210,7 +210,10 @@ def main():
         xml = manifest.read_text(encoding='utf-8').replace('android:label="Sailfish Native Graphics"',
                                                           'android:label="Sailfish Native"')
         xml = xml.replace('    <application', '    <uses-permission android:name="android.permission.INTERNET"/>\n'
-                          '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n    <application')
+                          '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n'
+                          '    <uses-permission android:name="android.permission.CAMERA"/>\n'
+                          '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
+                          '    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>\n    <application')
         xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.6-m4"')
         if args.device_tests:
             xml = xml.replace('</manifest>', '<instrumentation android:name="org.sailfishos.nativequick.SessionChecks" '
@@ -240,9 +243,10 @@ def main():
                                 '5392d254e84c436e96783bcb6ffffe429d6b24c7ad00490f23f06f66c4769fb6')
             add_native(apk, args.vince, src, verify_elf, deb_payload(runtime) if runtime else None, args.quick)
             if args.device_tests:
-                binary = (args.quick / 'tools/networkcheck').read_bytes()
-                verify_elf(binary, 'networkcheck')
-                apk.writestr('lib/arm64-v8a/libsf_networkcheck.so', binary, zipfile.ZIP_DEFLATED)
+                for check in ('networkcheck', 'cameracheck'):
+                    binary = (args.quick / 'tools' / check).read_bytes()
+                    verify_elf(binary, check)
+                    apk.writestr('lib/arm64-v8a/libsf_' + check + '.so', binary, zipfile.ZIP_DEFLATED)
         elif args.test_from:
             reuse_vm(apk, base, args.test_from[1], args.image)
         else:

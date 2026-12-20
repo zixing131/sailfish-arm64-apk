@@ -4,15 +4,19 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 
@@ -70,6 +74,23 @@ public final class SessionChecks extends Instrumentation {
         } finally { if (process.isAlive()) process.destroyForcibly(); }
     }
 
+    private void checkPhotoStorage() throws IOException {
+        var root = Files.createTempDirectory(activity.checkRuntime.directory().toPath(), "jpeg-test");
+        var pixels = Bitmap.createBitmap(8, 6, Bitmap.Config.ARGB_8888);
+        pixels.eraseColor(0xff00ff00);
+        var bytes = new ByteArrayOutputStream();
+        if (!pixels.compress(Bitmap.CompressFormat.JPEG, 95, bytes)) throw new AssertionError("JPEG encode");
+        String name = HostCamera.save(root, ByteBuffer.wrap(bytes.toByteArray()));
+        if (!name.matches("[0-9]{8}_[0-9]{6}_[0-9]{3}[.]jpg")) throw new AssertionError("unexpected JPEG name");
+        var saved = BitmapFactory.decodeFile(root.resolve("Pictures/Camera").resolve(name).toString());
+        if (saved == null || saved.getWidth() != 8 || saved.getHeight() != 6
+                || android.graphics.Color.green(saved.getPixel(0, 0)) < 245) throw new AssertionError("JPEG readback");
+        try {
+            HostCamera.save(root, ByteBuffer.allocate(4));
+            throw new AssertionError("invalid JPEG header accepted");
+        } catch (IOException expected) { }
+    }
+
     @Override public void onStart() {
         var report = new Bundle();
         int result = Activity.RESULT_CANCELED;
@@ -99,6 +120,15 @@ public final class SessionChecks extends Instrumentation {
             var audio = activity.audio;
             if (audio == null || audio.playedFrames < 12000) throw new AssertionError("insufficient PCM playback");
             report.putInt("mutedPlaybackFrames", audio.playedFrames);
+            var camera = activity.camera;
+            if (camera == null || camera.count() == 0 || activity.cameraForeground())
+                throw new AssertionError("missing Camera2 metadata or test access not blocked");
+            String devices = runChild("cameracheck", null);
+            String marker = "SFOS_CAMERA_CHECK=" + camera.count() + " ";
+            if (!devices.contains(marker)) throw new AssertionError("Qt camera count: " + devices);
+            report.putString("cameraMetadata", devices.substring(devices.indexOf(marker)).trim());
+            checkPhotoStorage();
+            report.putString("jpegStorage", "8x6 generated bitmap saved and decoded, no sensor access");
             if (!runChild("networkcheck", null).contains("SFOS_DNS_TLS=verified")) throw new AssertionError("HTTPS not verified");
             report.putString("HTTPS", "Sailfish Qt: DNS, peer certificate, HTTP 200, repository digest verified");
             result = Activity.RESULT_OK;

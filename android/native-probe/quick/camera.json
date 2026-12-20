@@ -1,0 +1,4 @@
+{
+    "Keys": ["sfoscamera"],
+    "Services": ["org.qt-project.qt.camera"]
+}

@@ -16,6 +16,12 @@ if [[ $(uname -m) != aarch64 ]]; then runner=("${QEMU_AARCH64:-qemu-aarch64}"); 
 if [[ -f $kit/desktop.zip ]]; then
     "${cxx[@]}" -shared -Wl,-z,defs,-soname,libnss_sfos.so.2 "$source_dir/resolver.cpp" -o "$kit/lib/libnss_sfos.so.2"
     "${cxx[@]}" -pie -I"$qt/QtNetwork" "$source_dir/networkcheck.cpp" -l:libQt5Network.so.5 -l:libQt5Core.so.5 -o "$kit/tools/networkcheck"
+    media=(-I"$qt/QtMultimedia" -I"$qt/QtNetwork")
+    "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
+        "${includes[@]}" "${media[@]}" "$source_dir/camera.cpp" -o "$kit/camera.moc"
+    media+=(-l:libQt5Multimedia.so.5 -l:libQt5Network.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5)
+    "${cxx[@]}" -shared -Wl,-z,defs -I"$kit" "$source_dir/camera.cpp" "${media[@]}" -o "$kit/lib/libsfoscamera.so"
+    "${cxx[@]}" -pie "$source_dir/cameracheck.cpp" "${media[@]}" -o "$kit/tools/cameracheck"
     paths=(-I"$qt/QtNetwork" -I"$kit/mkspecs/linux-g++" -I"$qt/QtCore/5.6.3" -I"$qt/QtCore/5.6.3/QtCore" -I"$qt/QtGui/5.6.3")
     "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
         "${includes[@]}" "${paths[@]}" "$source_dir/assets.cpp" -o "$kit/assets.moc"

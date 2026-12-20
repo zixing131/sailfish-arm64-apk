@@ -245,8 +245,15 @@ bool Session::openApplication(const QString &entry) {
         const bool first = applications.count(entry) == 0;
         auto &process = applications[entry];
         if (first) {
+            if (entry == "jolla-camera.desktop") {
+                QObject::connect(&process, &QProcess::started, &process, [&process] {
+                    QFile pid("camera.pid");
+                    if (pid.open(QIODevice::WriteOnly)) pid.write(QByteArray::number(process.processId()));
+                });
+            }
             QObject::connect(&process, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
                 [entry](int code, QProcess::ExitStatus status) {
+                    if (entry == "jolla-camera.desktop") QFile::remove("camera.pid");
                     fprintf(stderr, "SFOS_APP_EXIT=%s code=%d crashed=%d\n", qPrintable(entry), code, status == QProcess::CrashExit);
                 });
         }
