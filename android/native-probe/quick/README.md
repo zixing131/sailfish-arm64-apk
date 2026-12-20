@@ -57,9 +57,9 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 
 ### 输入、网络、音频和相机元数据自检
 
-桌面 APK 使用 Android 网络与网络状态权限；普通图形测试不需要。Qt 子进程的主机名查询通过应用私有 socket 转交 Android 当前网络，使用 Android 信任的证书颁发机构，不关闭 TLS 校验。PulseAudio 使用私有 Unix socket 和 FIFO 输出 48 kHz 双声道 PCM16，不向外部监听，不打开麦克风。正常包不包含仪器测试组件和网络自检程序。
+桌面 APK 使用 Android 网络、网络状态及 Wi-Fi 状态权限；普通图形测试不需要。`HostNetwork` 监听默认网络、无线开关和飞行模式，将网络类型、校验状态和可用的信号强度写入会话私有目录。私有设备总线上的 `net.connman` 只读适配器向原版设置和桌面发布状态及变更，不保存无线网络名称、密码或地址，不代替 Android 扫描、连接或切换网络。Qt 子进程的主机名查询通过应用私有 socket 转交 Android 当前网络，使用 Android 信任的证书颁发机构，不关闭 TLS 校验。PulseAudio 使用私有 Unix socket 和 FIFO 输出 48 kHz 双声道 PCM16，不向外部监听，不打开麦克风。正常包不包含仪器测试组件和网络自检程序。
 
-下列测试需要空闲的已解锁手机和可访问 Jolla 的网络；测试 APK 与桌面包同签名、同包名。先退出原生会话。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、从旗鱼 Qt 访问固定 HTTPS 地址并校验元数据。`cameracheck` 通过 Qt 的 `QCameraInfo`、`QCamera` 和 `QCameraImageCapture` 读取设备并检查加载、输出尺寸及卸载；JPEG 测试使用在临时目录生成的 8×6 纯色图，不拍照。成功为 `INSTRUMENTATION_CODE: -1`，结束后装回正常包。
+下列测试需要空闲的已解锁手机和可访问 Jolla 的网络；测试 APK 与桌面包同签名、同包名。先退出原生会话。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、用旗鱼 `Connman 0.2` QML 组件读取默认路由及联网状态，与 Android 当前网络逐项比较，并从旗鱼 Qt 访问固定 HTTPS 地址、校验元数据。`cameracheck` 通过 Qt 的 `QCameraInfo`、`QCamera` 和 `QCameraImageCapture` 读取设备并检查加载、输出尺寸及卸载；JPEG 测试使用在临时目录生成的 8×6 纯色图，不拍照。成功为 `INSTRUMENTATION_CODE: -1`，结束后装回正常包。
 
 ```sh
 python3 android/build-probe.py --quick android/.probe-build/desktop --device-tests

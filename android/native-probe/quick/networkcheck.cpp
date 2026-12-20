@@ -2,6 +2,11 @@
 #include <QtNetwork/qhostaddress.h>
 #include "network.h"
 #include <QtCore/qcoreapplication.h>
+#include <QtCore/qdir.h>
+#include <QtCore/qeventloop.h>
+#include <QtQml/qqmlengine.h>
+#include <QtQml/qqmlcomponent.h>
+#include <memory>
 #include <QtCore/qcryptographichash.h>
 #include <QtCore/qtimer.h>
 #include <QtNetwork/qhostinfo.h>
@@ -12,6 +17,32 @@
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     if (!configureNetwork()) return 1;
+    qputenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + QDir::current().absoluteFilePath("device-bus").toUtf8());
+    QQmlEngine engine;
+    QQmlComponent probe(&engine);
+    probe.setData(R"qml(
+        import QtQml 2.2
+        import Connman 0.2
+        NetworkManager {
+            readonly property string routeType: defaultRoute ? defaultRoute.type : ""
+            property NetworkTechnology radio: NetworkTechnology { path: Connman.wifiTechnologyPath }
+            readonly property bool wifiActive: radio.available && radio.powered && radio.connected
+                                               && connectedWifi != null && connectedWifi.connected
+                                               && connectedWifi.name === "Android Wi-Fi"
+                                               && connectedWifi.state === state
+        }
+    )qml", QUrl());
+    std::unique_ptr<QObject> manager(probe.create());
+    if (!manager) { fprintf(stderr, "%s\n", qPrintable(probe.errorString())); return 5; }
+    QEventLoop wait;
+    QTimer::singleShot(1500, &wait, &QEventLoop::quit);
+    wait.exec();
+    const auto route = manager->property("routeType").toString();
+    const auto state = manager->property("state").toString();
+    fprintf(stderr, "SFOS_NETWORK_STATE=%s type=%s\n", qPrintable(state), qPrintable(route));
+    if (!manager->property("valid").toBool() || !manager->property("connected").toBool()
+            || (state != "online" && state != "ready") || route.isEmpty()
+            || (route == "wifi" && !manager->property("wifiActive").toBool())) return 6;
     auto host = QHostInfo::fromName("releases.jolla.com");
     if (host.addresses().isEmpty()) {
         fprintf(stderr, "DNS: %s\n", qPrintable(host.errorString()));

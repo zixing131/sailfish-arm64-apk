@@ -211,6 +211,8 @@ def main():
                                                           'android:label="Sailfish Native"')
         xml = xml.replace('    <application', '    <uses-permission android:name="android.permission.INTERNET"/>\n'
                           '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n'
+                          '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>\n'
+                          '    <uses-feature android:name="android.hardware.wifi" android:required="false"/>\n'
                           '    <uses-permission android:name="android.permission.CAMERA"/>\n'
                           '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>\n    <application')

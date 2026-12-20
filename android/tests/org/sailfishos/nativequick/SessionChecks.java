@@ -6,6 +6,8 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.InputDevice;
@@ -129,7 +131,22 @@ public final class SessionChecks extends Instrumentation {
             report.putString("cameraMetadata", devices.substring(devices.indexOf(marker)).trim());
             checkPhotoStorage();
             report.putString("jpegStorage", "8x6 generated bitmap saved and decoded, no sensor access");
-            if (!runChild("networkcheck", null).contains("SFOS_DNS_TLS=verified")) throw new AssertionError("HTTPS not verified");
+            String network = runChild("networkcheck", null);
+            if (!network.contains("SFOS_DNS_TLS=verified")) throw new AssertionError("HTTPS not verified");
+            var manager = activity.getSystemService(ConnectivityManager.class);
+            var caps = manager.getNetworkCapabilities(manager.getActiveNetwork());
+            if (caps == null) throw new AssertionError("Android default network lost");
+            String transport = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ? "vpn"
+                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "wifi"
+                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? "cellular"
+                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? "ethernet"
+                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) ? "bluetooth" : "unknown";
+            String state = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED) ? "online" : "ready";
+            if (!network.contains("SFOS_NETWORK_STATE=" + state + " type=" + transport + "\n"))
+                throw new AssertionError("ConnMan and Android disagree: " + network);
+            report.putString("ConnMan", transport + " " + state + " verified by Sailfish QML");
             report.putString("HTTPS", "Sailfish Qt: DNS, peer certificate, HTTP 200, repository digest verified");
             result = Activity.RESULT_OK;
         } catch (Throwable failure) {

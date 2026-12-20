@@ -1,10 +1,20 @@
 package org.sailfishos.nativequick;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.wifi.WifiManager;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
 
@@ -14,6 +24,9 @@ import java.io.IOException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.security.KeyStore;
 import java.util.Map;
 import javax.net.ssl.TrustManagerFactory;
@@ -21,13 +34,40 @@ import javax.net.ssl.X509TrustManager;
 
 /** Resolve in the current Android network on each query, including VPN and Private DNS. */
 final class HostNetwork implements AutoCloseable {
+    private final Context context;
     private final ConnectivityManager manager;
+    private final WifiManager wifi;
+    private final HandlerThread monitor = new HandlerThread("SailfishNetwork");
+    private final Path state;
+    private Network active;
+    private NetworkCapabilities capabilities;
+    private byte[] published;
+    private final ConnectivityManager.NetworkCallback changes = new ConnectivityManager.NetworkCallback() {
+        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+            active = network;
+            capabilities = caps;
+            publish();
+        }
+        @Override public void onLost(Network network) {
+            if (!network.equals(active)) return;
+            active = null;
+            capabilities = null;
+            publish();
+        }
+    };
+    private final BroadcastReceiver radios = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { publish(); }
+    };
     private final LocalSocket bound = new LocalSocket();
     private final LocalServerSocket server;
     private volatile boolean closing;
 
     HostNetwork(Context context, File work, Map<String, String> env) throws Exception {
+        this.context = context.getApplicationContext();
         manager = context.getSystemService(ConnectivityManager.class);
+        wifi = context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI)
+                ? this.context.getSystemService(WifiManager.class) : null;
+        state = Files.createDirectory(work.toPath().resolve("connectivity")).resolve("network");
         var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         trust.init((KeyStore)null);
         var ca = new File(work, "ca.pem");
@@ -51,7 +91,55 @@ final class HostNetwork implements AutoCloseable {
             throw e;
         }
         env.put("SFOS_RESOLVER", path);
-        new Thread(this::serve, "SailfishDNS").start();
+        monitor.start();
+        try {
+            var handler = new Handler(monitor.getLooper());
+            snapshot();
+            manager.registerDefaultNetworkCallback(changes, handler);
+            handler.post(this::snapshot); // Cover a loss between the initial read and callback registration.
+            var filter = new IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION);
+            filter.addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED);
+            if (android.os.Build.VERSION.SDK_INT >= 33)
+                this.context.registerReceiver(radios, filter, null, handler, Context.RECEIVER_NOT_EXPORTED);
+            else this.context.registerReceiver(radios, filter, null, handler);
+            new Thread(this::serve, "SailfishDNS").start();
+        } catch (RuntimeException e) { close(); throw e; }
+    }
+
+    private void snapshot() {
+        active = manager.getActiveNetwork();
+        capabilities = active == null ? null : manager.getNetworkCapabilities(active);
+        publish();
+    }
+
+    // Only publish the default route, radio flags and optional signal strength. Never persist SSIDs or addresses.
+    private void publish() {
+        if (closing) return;
+        var caps = capabilities;
+        int type = 0, flags = 0, strength = 255;
+        if (caps != null) {
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) type = 4;
+            else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) type = 1;
+            else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) type = 2;
+            else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) type = 3;
+            else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) type = 5;
+            else type = 6;
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)) flags |= 1;
+            int dbm = caps.getSignalStrength();
+            if (type == 1 && dbm >= -127 && dbm < 0) strength = Math.min(100, Math.max(0, 2 * (dbm + 100)));
+        }
+        if (wifi != null) flags |= wifi.isWifiEnabled() ? 6 : 2;
+        if (Settings.Global.getInt(context.getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0) != 0) flags |= 8;
+        byte[] next = {(byte)type, (byte)flags, (byte)strength};
+        if (Arrays.equals(next, published)) return;
+        try {
+            var pending = state.resolveSibling("pending");
+            Files.write(pending, next);
+            Files.move(pending, state, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            published = next;
+        } catch (IOException e) { if (!closing) Log.w(QuickActivity.TAG, "无法同步网络状态", e); }
     }
 
     private void serve() {
@@ -87,6 +175,9 @@ final class HostNetwork implements AutoCloseable {
 
     @Override public void close() {
         closing = true;
+        try { manager.unregisterNetworkCallback(changes); } catch (IllegalArgumentException ignored) { }
+        try { context.unregisterReceiver(radios); } catch (IllegalArgumentException ignored) { }
+        monitor.quitSafely();
         try { android.system.Os.shutdown(bound.getFileDescriptor(), android.system.OsConstants.SHUT_RDWR); }
         catch (android.system.ErrnoException ignored) { }
         try { server.close(); } catch (IOException ignored) { }

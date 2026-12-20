@@ -15,7 +15,8 @@ if [[ $(uname -m) != aarch64 ]]; then runner=("${QEMU_AARCH64:-qemu-aarch64}"); 
 "${cxx[@]}" -shared -Wl,-z,defs -I"$kit" "$source_dir/shm.cpp" "${common[@]}" -l:libGLESv2.so.2 -o "$kit/lib/libsfosshm.so"
 if [[ -f $kit/desktop.zip ]]; then
     "${cxx[@]}" -shared -Wl,-z,defs,-soname,libnss_sfos.so.2 "$source_dir/resolver.cpp" -o "$kit/lib/libnss_sfos.so.2"
-    "${cxx[@]}" -pie -I"$qt/QtNetwork" "$source_dir/networkcheck.cpp" -l:libQt5Network.so.5 -l:libQt5Core.so.5 -o "$kit/tools/networkcheck"
+    "${cxx[@]}" -pie -I"$qt/QtNetwork" "$source_dir/networkcheck.cpp" \
+        -l:libQt5Qml.so.5 -l:libQt5Network.so.5 -l:libQt5Core.so.5 -o "$kit/tools/networkcheck"
     media=(-I"$qt/QtMultimedia" -I"$qt/QtNetwork")
     "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
         "${includes[@]}" "${media[@]}" "$source_dir/camera.cpp" -o "$kit/camera.moc"

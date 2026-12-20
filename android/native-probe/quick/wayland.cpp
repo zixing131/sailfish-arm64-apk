@@ -93,6 +93,16 @@ void configureCommands() {
             androidApps.call("Open", [item.filePath.split('/').pop()]))qml");
     replace(home + "launcher/LauncherGrid.qml", "id: launcherIcon\n",
             "id: launcherIcon\n            size: Math.min(Theme.iconSizeLauncher, Math.floor(gridview.cellWidth * 0.7))\n");
+    // The current route is not a saved Sailfish credential. Show it instead of the empty-list connection hint.
+    const QString wlan = "usr/share/jolla-settings/pages/wlan/mainpage.qml";
+    replace(wlan, "id: mainPage", "id: mainPage\n    NetworkManager { id: androidNetwork }");
+    replace(wlan, "text: qsTrId(\"settings_network-ph-connect\")", R"qml(text: {
+                var route = androidNetwork.connectedWifi
+                if (!route) return qsTrId("settings_network-ph-connect")
+                var label = route.serviceState === NetworkService.OnlineState
+                        ? qsTrId("settings_network-la-connected_state") : qsTrId("settings_network-la-limited_state")
+                return label + "\n" + route.name
+            })qml");
     const auto wallpaper = QUrl::fromLocalFile(dir.absoluteFilePath("usr/share/ambience/sailfish5-2/images/ambience_sailfish5-2.jpg")).toEncoded();
     replace(home + "backgrounds/HomeWallpaperLoader.qml", "return Lipstick.compositor.wallpaper.ambience.wallpaperUrl",
             "return String(Lipstick.compositor.wallpaper.ambience.wallpaperUrl) || '" + wallpaper + "'");

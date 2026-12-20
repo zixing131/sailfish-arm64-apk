@@ -1,4 +1,5 @@
 #include "session.h"
+#include "connman.h"
 #include <QtCore/qdir.h>
 #include <QtCore/qfile.h>
 #include <QtCore/qvariant.h>
@@ -14,21 +15,6 @@
 #include <QtGui/qoffscreensurface.h>
 #include <cstdio>
 
-struct Modem { QDBusObjectPath path; QVariantMap properties; };
-Q_DECLARE_METATYPE(Modem)
-static QDBusArgument &operator<<(QDBusArgument &out, const Modem &m) {
-    out.beginStructure();
-    out << m.path << m.properties;
-    out.endStructure();
-    return out;
-}
-static const QDBusArgument &operator>>(const QDBusArgument &in, Modem &m) {
-    in.beginStructure();
-    in >> m.path >> m.properties;
-    in.endStructure();
-    return in;
-}
-
 namespace {
 const char name[] = "org.sailfishos.NativeQuick";
 
@@ -36,9 +22,7 @@ const char name[] = "org.sailfishos.NativeQuick";
 class Modems final : public QDBusVirtualObject {
 public:
     explicit Modems(QObject *parent) : QDBusVirtualObject(parent) {
-        qDBusRegisterMetaType<Modem>();
         qDBusRegisterMetaType<QList<bool>>();
-        qDBusRegisterMetaType<QList<QDBusObjectPath>>();
     }
     QString introspect(const QString &) const override {
         return QStringLiteral("<interface name=\"org.ofono.Manager\"><method name=\"GetModems\">"
@@ -47,7 +31,7 @@ public:
     bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override {
         if (message.interface() == "org.ofono.Manager" && message.member() == "GetModems") {
             QDBusArgument modems;
-            modems.beginArray(qMetaTypeId<Modem>());
+            modems.beginArray(qMetaTypeId<BusEntry>());
             modems.endArray();
             fprintf(stderr, "SFOS_MODEMS=0\n");
             return connection.send(message.createReply(QVariant::fromValue(modems)));
@@ -176,7 +160,7 @@ bool SessionBus::start() {
             "<allow own=\"com.jolla.clock\"/><allow own=\"com.jolla.gallery\"/><allow own=\"com.jolla.camera\"/>"
             "<allow own=\"com.jolla.PinQuery\"/><allow own=\"com.jolla.lipstick\"/><allow own=\"com.nokia.mce\"/>"
             "<allow own=\"org.sailfishos.lipstick\"/><allow own=\"org.nemomobile.lipstick.screenlock\"/>"
-            "<allow own=\"org.nemomobile.devicelock\"/><allow own=\"org.ofono\"/>"
+            "<allow own=\"org.nemomobile.devicelock\"/><allow own=\"org.ofono\"/><allow own=\"net.connman\"/>"
             "<allow send_destination=\"*\"/><allow receive_sender=\"*\"/></policy>");
     }
     if (!config.open(QIODevice::WriteOnly) || config.write(xml) != xml.size() || !config.flush()) return false;
@@ -207,7 +191,13 @@ bool SessionBus::start() {
             fprintf(stderr, "SFOS_KEYGUARD=unavailable\n");
             return false;
         }
+        qDBusRegisterMetaType<BusEntry>();
+        qDBusRegisterMetaType<QList<QDBusObjectPath>>();
         if (!device.registerVirtualObject("/", new Modems(&system)) || !device.registerService("org.ofono")) return false;
+        // Both managers use /, so they need separate bus connections.
+        auto network = QDBusConnection::connectToBus(QString::fromUtf8(qgetenv("DBUS_SYSTEM_BUS_ADDRESS")), "sfos-network");
+        auto connman = new Connman(network, &system);
+        if (!connman->start()) fprintf(stderr, "SFOS_CONNMAN=unavailable\n");
         auto display = new Display(device, &system);
         QObject::connect(&keyguard, &AndroidKeyguard::stateChanged, display, [display](uint state) {
             display->setVisible(state == 0);
