@@ -211,6 +211,7 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
     output.setMode({window->size(), 60000});
     output.setPhysicalSize({68, 136});
     setPrimaryOutput(&output);
+    desktop = qEnvironmentVariableIsSet("SFOS_DESKTOP");
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("WAYLAND_DISPLAY", "sfos-0");
 #ifdef SFOS_SESSION
@@ -219,12 +220,11 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
     env.insert("EGL_PLATFORM", "wayland");
     env.insert("LIBGL_ALWAYS_SOFTWARE", "1");
     env.insert("LIBGL_DRIVERS_PATH", QDir::currentPath());
-    env.insert("LP_NUM_THREADS", "2");
+    env.insert("LP_NUM_THREADS", desktop ? "4" : "2");
     env.insert("QSG_RENDER_LOOP", "basic");
 #else
     env.insert("QT_QPA_PLATFORM", "wayland");
 #endif
-    desktop = qEnvironmentVariableIsSet("SFOS_DESKTOP");
     if (desktop) {
         frames.setFileName("frames");
         if (!frames.open(QIODevice::ReadWrite) || frames.size() != 2 * frameBytes
@@ -241,6 +241,8 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
         };
         if (!QDBusConnection::sessionBus().registerVirtualObject("/apps", launcher)) qFatal("Could not register launcher");
 #endif
+        // Android already paces the outer compositor and dispatches Wayland callbacks on each display tick.
+        env.insert("vblank_mode", "0");
         env.insert("QT_QPA_GENERIC_PLUGINS", "sfosdata");
         env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "sfos-shm");
     }
@@ -269,7 +271,6 @@ void Session::launch(QProcess &process, const QString &binary) {
     auto env = client.processEnvironment();
     env.insert("WAYLAND_DISPLAY", "sfos-desktop");
     env.remove("QT_WAYLAND_HARDWARE_INTEGRATION");
-    env.insert("vblank_mode", "0");
     process.setProcessEnvironment(env);
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     auto command = commandFor(binary);

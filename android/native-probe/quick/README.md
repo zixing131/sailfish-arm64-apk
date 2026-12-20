@@ -91,7 +91,7 @@ python3 android/native-probe/quick/timings.py
 python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-timing --timings
 ```
 
-只在手动启动的测试包记录触摸按下时间和每次上传时的纹理内容校验值，不记录触点坐标或原始帧。脚本仅查询目标 `SurfaceView` 的 `dumpsys SurfaceFlinger --latency`，以请求时间匹配最近一次绘制，按实际显示时间计算相邻不同源图像的间隔。对每个手势单独计算，不拼接手势间等待，不剔除窗口内长间隔。缺少手势前参考帧、时间戳缺失或截断时判失败。输出 `timings.json` 以及每组的中位数、95 分位和最大值。
+只有正常打开测试包而未运行仪器自检时，才记录触摸按下时间和每次绘制的纹理校验值。重用缓存纹理时沿用其校验值；日志不含触点坐标或原始帧。脚本仅查询目标 `SurfaceView` 的 `dumpsys SurfaceFlinger --latency`，以请求时间匹配最近一次绘制，按实际显示时间计算相邻不同源图像的间隔。对每个手势单独计算，不拼接手势间等待，不剔除窗口内长间隔。缺少手势前参考帧、时间戳缺失或截断时判失败。输出 `timings.json` 以及每组的中位数、95 分位和最大值。
 
 此方法依赖一加 13 的图层命名和时间戳行为。源图像使用 CRC32 区分，可能有碰撞；匹配基于同一设备的单调时钟，不是硬件帧 ID。按下到下一次内容变化包含手势识别时间，不能证明因果或页面就绪。校验和日志有成本，比较优化前后应保持测试包、刷新率和工作负载一致，测完装回普通包。
 
