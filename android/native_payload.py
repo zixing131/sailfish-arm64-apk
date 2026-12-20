@@ -63,6 +63,12 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         files = ((p.name, p.read_bytes()) for p in sorted((quick / 'lib').iterdir()))
         apk.write(src / 'Main.qml', 'assets/Main.qml')
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
+        if (quick / 'desktop.zip').is_file():
+            for name in ('lipstick', 'jolla-settings', 'dbus-daemon', 'libsfosdata.so'):
+                if not (quick / 'lib' / name).is_file():
+                    raise ValueError(f'incomplete desktop kit: missing {name}')
+            apk.write(quick / 'sbj', 'assets/sbj')
+            apk.write(quick / 'desktop.zip', 'assets/desktop.zip', zipfile.ZIP_STORED)
         apk.write(quick / 'qmldir', 'assets/qmldir')
         apk.write(quick / 'LiberationSans-Regular.ttf', 'assets/LiberationSans-Regular.ttf')
         for path in sorted((quick / 'xkb').glob('*/*')):
@@ -77,6 +83,13 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.write(src / 'sfos_check.py', 'stdlib/sfos_check.py')
 
     def add(name, binary):
+        if name == 'libnemodevicelock.so.0' and quick and (quick / 'desktop.zip').is_file():
+            # Relocate only the peer socket: the app has no system /run. Android owns authentication.
+            old = 'unix:path=/run/nemo-devicelock/socket'.encode('utf-16-le')
+            new = 'unix:path=./rt/nemo-devicelock/socket'.encode('utf-16-le')
+            if len(old) != len(new) or binary.count(old) != 1:
+                raise ValueError('unexpected Nemo lock service socket')
+            binary = binary.replace(old, new)
         verify_elf(binary, name)
         apk.writestr('lib/arm64-v8a/libsf_' + name + '.so', binary, zipfile.ZIP_DEFLATED)
 

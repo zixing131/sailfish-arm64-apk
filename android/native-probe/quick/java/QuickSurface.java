@@ -17,6 +17,8 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     private int size, box, rgba, radius, raster;
     private final ByteBuffer layer = ByteBuffer.allocateDirect(QuickFrame.LAYER_WIDTH * QuickFrame.LAYER_HEIGHT * 4);
     private boolean visible, upload;
+    private ByteBuffer desktop;
+    private int textureHeight;
     private final long[] intervals = new long[600];
     private long last, draws;
     private int count;
@@ -38,6 +40,15 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             }
             size = frame.size;
             System.arraycopy(frame.words, 0, current, 0, size);
+        }
+        requestRender();
+    }
+
+    void publishDesktop(ByteBuffer pixels) {
+        // The writer only reuses the previous slot after this lock is released and we send the next request.
+        synchronized (current) {
+            desktop = pixels;
+            visible = upload = true;
         }
         requestRender();
     }
@@ -105,7 +116,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, QuickFrame.LAYER_WIDTH, QuickFrame.LAYER_HEIGHT);
+        textureHeight = 0;
         synchronized (current) { upload = visible; }
         glClearColor(0.024f, 0.11f, 0.17f, 1);
         glEnable(GL_BLEND);
@@ -125,7 +136,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     @Override public void onDrawFrame(GL10 gl) {
         glClear(GL_COLOR_BUFFER_BIT);
         synchronized (current) {
-            if (size == 0) return;
+            if (size == 0 && desktop == null) return;
             for (int i = 0; i < size; i += 6) {
                 int c = current[i+4];
                 glUniform4f(box, current[i], current[i+1], current[i+2], current[i+3]);
@@ -134,14 +145,18 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             }
             if (visible) {
+                int h = desktop == null ? QuickFrame.LAYER_HEIGHT : HEIGHT;
                 if (upload) {
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, QuickFrame.LAYER_WIDTH, QuickFrame.LAYER_HEIGHT,
-                        GL_RGBA, GL_UNSIGNED_BYTE, layer);
+                    if (textureHeight != h) {
+                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, WIDTH, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+                        textureHeight = h;
+                        Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD bytes=" + WIDTH * h * 4);
+                    }
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WIDTH, h, GL_RGBA, GL_UNSIGNED_BYTE, desktop == null ? layer : desktop);
                     upload = false;
-                    Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD bytes=" + layer.capacity());
                 }
                 glUniform1i(raster, 1);
-                glUniform4f(box, 0, 628, QuickFrame.LAYER_WIDTH, QuickFrame.LAYER_HEIGHT);
+                glUniform4f(box, 0, desktop == null ? 628 : 0, WIDTH, h);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
                 glUniform1i(raster, 0);
             }

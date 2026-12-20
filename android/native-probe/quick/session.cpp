@@ -5,13 +5,101 @@
 #include <QtDBus/qdbusconnection.h>
 #include <QtDBus/qdbusmessage.h>
 #include <QtDBus/qdbuserror.h>
+#include <QtDBus/qdbusmetatype.h>
+#include <QtDBus/qdbusvirtualobject.h>
+#include <QtDBus/qdbusservicewatcher.h>
+#include <QtDBus/qdbuspendingcall.h>
 #include <QtGui/qguiapplication.h>
 #include <QtGui/qopenglcontext.h>
 #include <QtGui/qoffscreensurface.h>
 #include <cstdio>
 
+struct Modem { QDBusObjectPath path; QVariantMap properties; };
+Q_DECLARE_METATYPE(Modem)
+static QDBusArgument &operator<<(QDBusArgument &out, const Modem &m) {
+    out.beginStructure();
+    out << m.path << m.properties;
+    out.endStructure();
+    return out;
+}
+static const QDBusArgument &operator>>(const QDBusArgument &in, Modem &m) {
+    in.beginStructure();
+    in >> m.path >> m.properties;
+    in.endStructure();
+    return in;
+}
+
 namespace {
 const char name[] = "org.sailfishos.NativeQuick";
+
+// There are no modems attached to this app. An absent manager leaves Lipstick waiting for enumeration.
+class Modems final : public QDBusVirtualObject {
+public:
+    explicit Modems(QObject *parent) : QDBusVirtualObject(parent) {
+        qDBusRegisterMetaType<Modem>();
+        qDBusRegisterMetaType<QList<bool>>();
+        qDBusRegisterMetaType<QList<QDBusObjectPath>>();
+    }
+    QString introspect(const QString &) const override {
+        return QStringLiteral("<interface name=\"org.ofono.Manager\"><method name=\"GetModems\">"
+                              "<arg type=\"a(oa{sv})\" direction=\"out\"/></method></interface>");
+    }
+    bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override {
+        if (message.interface() == "org.ofono.Manager" && message.member() == "GetModems") {
+            QDBusArgument modems;
+            modems.beginArray(qMetaTypeId<Modem>());
+            modems.endArray();
+            fprintf(stderr, "SFOS_MODEMS=0\n");
+            return connection.send(message.createReply(QVariant::fromValue(modems)));
+        }
+        if (message.interface() == "org.nemomobile.ofono.ModemManager") {
+            constexpr int version = 5; // First version with an explicit enumeration-complete field.
+            if (message.member() == "GetInterfaceVersion") return connection.send(message.createReply(QVariant(version)));
+            if (message.member() == "GetAll5") {
+                auto reply = message.createReply();
+                const QVariant paths = QVariant::fromValue(QList<QDBusObjectPath>());
+                reply << version << paths << paths << QString() << QString() << QString() << QString()
+                      << QVariant::fromValue(QList<bool>()) << QStringList() << QString() << QString() << true;
+                fprintf(stderr, "SFOS_MODEM_SLOTS=0\n");
+                return connection.send(reply);
+            }
+        }
+        return false;
+    }
+};
+
+// Only the display and input state of our Android window belong on this private device bus.
+class Display : public QDBusVirtualObject {
+    QDBusConnection bus;
+    QDBusServiceWatcher compositor;
+public:
+    Display(const QDBusConnection &connection, QObject *parent)
+        : QDBusVirtualObject(parent), bus(connection),
+          compositor("org.nemomobile.compositor", bus, QDBusServiceWatcher::WatchForRegistration) {
+        connect(&compositor, &QDBusServiceWatcher::serviceRegistered, this, [this](const QString &service) {
+            auto update = QDBusMessage::createMethodCall(service, "/", service, "setUpdatesEnabled");
+            update << true;
+            auto call = new QDBusPendingCallWatcher(bus.asyncCall(update, 5000), this);
+            connect(call, &QDBusPendingCallWatcher::finished, this, [](QDBusPendingCallWatcher *done) {
+                fprintf(stderr, "SFOS_DISPLAY_UPDATES=%s\n", done->isError() ? qPrintable(done->error().message()) : "on");
+                if (!done->isError()) {
+                    QFile marker("init-done");
+                    if (!marker.open(QIODevice::WriteOnly)) qFatal("Could not publish session initialization");
+                }
+                done->deleteLater();
+            });
+        });
+    }
+    QString introspect(const QString &) const override { return {}; }
+    bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override {
+        if (message.interface() != "com.nokia.mce.request") return false;
+        const auto method = message.member();
+        if (method == "get_display_status") return connection.send(message.createReply(QStringLiteral("on")));
+        if (method == "get_touch_input_policy" || method == "get_keypad_input_policy")
+            return connection.send(message.createReply(QStringLiteral("enabled")));
+        return false;
+    }
+};
 
 void checkGraphics() {
     QSurfaceFormat format;
@@ -55,14 +143,27 @@ bool SessionBus::start() {
         "<auth>EXTERNAL</auth><policy context=\"default\"><allow own=\"org.sailfishos.NativeQuick\"/>"
         "<allow send_destination=\"org.freedesktop.DBus\"/><allow receive_sender=\"org.freedesktop.DBus\"/>"
         "</policy></busconfig>";
+    if (qEnvironmentVariableIsSet("SFOS_DESKTOP")) {
+        xml.replace("</policy>", "<allow own=\"ca.desrt.dconf\"/><allow own=\"org.nemomobile.lipstick\"/><allow own=\"org.nemomobile.compositor\"/>"
+            "<allow own=\"org.freedesktop.Notifications\"/><allow own=\"com.jolla.settings\"/><allow own=\"ui.jolla.startupwizard\"/>"
+            "<allow own=\"com.jolla.PinQuery\"/><allow own=\"com.jolla.lipstick\"/><allow own=\"com.nokia.mce\"/>"
+            "<allow own=\"org.sailfishos.lipstick\"/><allow own=\"org.nemomobile.lipstick.screenlock\"/>"
+            "<allow own=\"org.nemomobile.devicelock\"/><allow own=\"org.ofono\"/>"
+            "<allow send_destination=\"*\"/><allow receive_sender=\"*\"/></policy>");
+    }
     if (!config.open(QIODevice::WriteOnly) || config.write(xml) != xml.size() || !config.flush()) return false;
     config.close();
-    daemon.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    daemon.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
-                 {"--inhibit-cache", dir.absoluteFilePath("dbus-daemon"), "--nofork", "--nopidfile",
-                  "--config-file=user-bus.conf", "--print-address=1"});
-    if (!daemon.waitForReadyRead(5000) || !daemon.readLine().startsWith(address)) return false;
-    qputenv("DBUS_SESSION_BUS_ADDRESS", address);
+    auto startBus = [&](QProcess &process, const char *variable, const QByteArray &endpoint) {
+        process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        process.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
+                      {"--inhibit-cache", dir.absoluteFilePath("dbus-daemon"), "--nofork", "--nopidfile",
+                       "--config-file=user-bus.conf", "--address=" + QString::fromUtf8(endpoint), "--print-address=1"});
+        if (!process.waitForReadyRead(5000) || !process.readLine().startsWith(endpoint)) return false;
+        return qputenv(variable, endpoint);
+    };
+    if (!startBus(daemon, "DBUS_SESSION_BUS_ADDRESS", address)) return false;
+    if (qEnvironmentVariableIsSet("SFOS_DESKTOP") && !startBus(system, "DBUS_SYSTEM_BUS_ADDRESS",
+            "unix:path=" + dir.absoluteFilePath("device-bus").toUtf8())) return false;
     auto bus = QDBusConnection::sessionBus();
     if (!bus.isConnected() || !bus.registerService(name)) {
         fprintf(stderr, "Session registration failed: %s\n", qPrintable(bus.lastError().message()));
@@ -70,6 +171,58 @@ bool SessionBus::start() {
     }
     fprintf(stderr, "SFOS_DBUS=private owner=%s\n", qPrintable(bus.baseService()));
     checkGraphics();
+    if (qEnvironmentVariableIsSet("SFOS_DESKTOP")) {
+        auto device = QDBusConnection::connectToBus(QString::fromUtf8(qgetenv("DBUS_SYSTEM_BUS_ADDRESS")), "sfos-display");
+        if (!keyguard.listen() || !device.registerObject("/devicelock", "org.nemomobile.lipstick.devicelock", &keyguard,
+                QDBusConnection::ExportScriptableSlots | QDBusConnection::ExportScriptableSignals)
+                || !device.registerService("org.nemomobile.devicelock")) {
+            fprintf(stderr, "SFOS_KEYGUARD=unavailable\n");
+            return false;
+        }
+        if (!device.registerVirtualObject("/", new Modems(&system)) || !device.registerService("org.ofono")) return false;
+        auto display = new Display(device, &system);
+        if (!device.registerVirtualObject("/com/nokia/mce/request", display) || !device.registerService("com.nokia.mce")) {
+            fprintf(stderr, "SFOS_DISPLAY_ERROR=%s\n", qPrintable(device.lastError().message()));
+            return false;
+        }
+        // 360 logical pixels, versus the source phone's 1.5x theme on a much wider display.
+        if (!dir.mkpath("display.d/locks")) return false;
+        QFile physical("display.d/locks/00-output");
+        const QByteArray keys = "/desktop/sailfish/silica/theme_pixel_ratio\n/desktop/sailfish/silica/theme_icon_subdir\n";
+        if (!physical.open(QIODevice::WriteOnly) || physical.write(keys) != keys.size() || !physical.flush()) return false;
+        physical.close();
+        QFile theme("display.d/00-native");
+        const QByteArray scale = "[desktop/sailfish/silica]\ntheme_pixel_ratio=0.75\ntheme_icon_subdir='z1.5'\n"
+                                 "[meegotouch/theme]\nname='sailfish-default'\n";
+        if (!theme.open(QIODevice::WriteOnly) || theme.write(scale) != scale.size() || !theme.flush()) return false;
+        theme.close();
+        QProcess setup;
+        setup.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        setup.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"), {"--inhibit-cache", dir.absoluteFilePath("dconf-cli"),
+            "compile", "display.db", "display.d"});
+        if (!setup.waitForFinished(3000) || setup.exitCode() != 0) return false;
+        dconf.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        dconf.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"), {"--inhibit-cache", dir.absoluteFilePath("dconf-service")});
+        if (!dconf.waitForStarted(3000)) return false;
+        auto request = QDBusMessage::createMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                                     "org.freedesktop.DBus", "NameHasOwner");
+        request << QStringLiteral("ca.desrt.dconf");
+        for (int i = 0; i < 60; ++i) {
+            const auto reply = bus.call(request, QDBus::Block, 500);
+            if (reply.type() == QDBusMessage::ReplyMessage && reply.arguments().value(0).toBool()) {
+                for (const auto *key : {"/desktop/sailfish/silica/theme_pixel_ratio", "/desktop/sailfish/silica/theme_icon_subdir", "/meegotouch/theme/name"}) {
+                    setup.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"), {"--inhibit-cache", dir.absoluteFilePath("dconf-cli"), "read", key});
+                    if (!setup.waitForFinished(1500) || setup.exitCode()) return false;
+                    fprintf(stderr, "SFOS_THEME %s=%s\n", key, setup.readAllStandardOutput().trimmed().constData());
+                }
+                fprintf(stderr, "SFOS_DCONF=ready\n");
+                return true;
+            }
+            if (dconf.waitForFinished(25)) break;
+        }
+        fprintf(stderr, "SFOS_DCONF=unavailable\n");
+        return false;
+    }
     return true;
 }
 
@@ -87,8 +240,9 @@ bool SessionBus::checkOwner() {
 }
 
 SessionBus::~SessionBus() {
-    if (daemon.state() != QProcess::NotRunning) {
-        daemon.terminate();
-        if (!daemon.waitForFinished(500)) { daemon.kill(); daemon.waitForFinished(500); }
+    for (auto *process : {&dconf, &system, &daemon}) {
+        if (process->state() == QProcess::NotRunning) continue;
+        process->terminate();
+        if (!process->waitForFinished(500)) { process->kill(); process->waitForFinished(500); }
     }
 }

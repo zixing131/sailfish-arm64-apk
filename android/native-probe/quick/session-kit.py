@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import io
+import posixpath
 from pathlib import Path, PurePosixPath
 import re
 import tarfile
@@ -40,6 +41,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('vince', type=Path)
     parser.add_argument('kit', type=Path)
+    parser.add_argument('--desktop', action='store_true', help='Stage the original Lipstick and Settings QML and plugins')
     args = parser.parse_args()
     lib = args.kit / 'lib'
     if not (lib / 'libQt5Compositor.so.5').is_file():
@@ -56,8 +58,23 @@ def main():
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(rpm.extractfile(member).read())
 
+    if args.desktop:
+        specs = fetch(ANDROID / '.probe-build/cache', 'https://releases.jolla.com/releases/5.2.0.22/jolla/aarch64/',
+                      'oss/aarch64/qt5-qmake-5.6.3+git60-1.19.6.jolla.aarch64.rpm',
+                      '7e92d5a3ee128693d4da7226f56e51869a0bd405525ca0cc17821906bcde1cf1')
+        with rpmfile.open(fileobj=io.BytesIO(specs)) as rpm:
+            for spec in ('linux-g++', 'common/c89', 'common/posix'):
+                target = args.kit / 'mkspecs' / spec / 'qplatformdefs.h'
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(rpm.extractfile(f'./usr/share/qt5/mkspecs/{spec}/qplatformdefs.h').read())
+
     # Resolve the dependency closure by SONAME, not by the order of files in the archive.
     providers = {}
+    programs = PROGRAMS + (('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/jolla-startupwizard',
+                            'usr/lib64/gio/modules/libdconfsettings.so') if args.desktop else ())
+    plugins = {}
+    aliases = {}
+    resources = {}
     with args.vince.open('rb') as source:
         digest = hashlib.sha256()
         for chunk in iter(lambda: source.read(1 << 20), b''):
@@ -69,7 +86,37 @@ def main():
                 tarfile.open(fileobj=stream, mode='r|bz2', bufsize=1 << 20) as archive:
             for member in archive:
                 path = member.name.removeprefix('./')
-                if not member.isfile() or (path not in PROGRAMS and not re.fullmatch(r'(usr/)?lib64/[^/]+\.so(\.[^/]+)?', path)):
+                if args.desktop and (member.issym() or member.islnk()) and path.startswith(('usr/lib64/qt5/qml/', 'usr/share/themes/')):
+                    base = posixpath.dirname(path) if member.issym() else ''
+                    target = posixpath.normpath(posixpath.join(base, member.linkname)).lstrip('/')
+                    if '..' in PurePosixPath(path).parts or '\\' in path or not target.startswith(('usr/lib64/qt5/qml/', 'usr/share/themes/')):
+                        raise ValueError(f'invalid desktop link {path}')
+                    aliases[path] = target
+                    continue
+                if not member.isfile():
+                    continue
+                plugin = False
+                if args.desktop and path.startswith(('usr/share/lipstick/', 'usr/share/lipstick-jolla-home-qt5/',
+                        'usr/share/jolla-settings/', 'usr/share/jolla-startupwizard/', 'usr/share/sailfish-tutorial/',
+                        'usr/share/themes/', 'usr/share/icons/hicolor/', 'usr/share/ambience/',
+                        'usr/share/translations/', 'usr/lib64/qt5/qml/', 'usr/lib64/qt5/plugins/imageformats/',
+                        'usr/lib64/qt5/plugins/sqldrivers/', 'usr/share/glib-2.0/schemas/')):
+                    if '..' in PurePosixPath(path).parts or '\\' in path:
+                        raise ValueError(path)
+                    if path.startswith(('usr/lib64/qt5/qml/Qt5Mozilla/', 'usr/lib64/qt5/qml/Sailfish/Web',
+                                        'usr/lib64/qt5/qml/QtQuick.2/')):
+                        continue
+                    if path.startswith('usr/share/translations/') and not path.endswith(('_zh_CN.qm', '_en.qm', '_en_US.qm', '_en_GB.qm')):
+                        continue
+                    plugin = bool(re.search(r'\.so(?:\.[0-9]+)*$', path))
+                    if not plugin:
+                        resources[path] = archive.extractfile(member).read()
+                        continue
+                elif args.desktop and path in ('usr/share/applications/jolla-settings.desktop',
+                                                'etc/dconf/db/vendor', 'etc/dconf/db/vendor-variant', 'etc/dconf/db/nemo'):
+                    resources[path] = archive.extractfile(member).read()
+                    continue
+                elif path not in programs and not re.fullmatch(r'(usr/)?lib64/(pulseaudio/)?[^/]+\.so(\.[^/]+)?', path):
                     continue
                 data = archive.extractfile(member).read()
                 if data[:6] != b'\x7fELF\x02\x01':
@@ -81,9 +128,12 @@ def main():
                 soname = next((tag.soname for tag in dynamic.iter_tags('DT_SONAME')), PurePosixPath(path).name)
                 if not re.fullmatch(r'[a-zA-Z0-9_+.-]+', soname) or soname in ('.', '..'):
                     raise ValueError(soname)
+                if plugin:
+                    soname = f'plugin{len(plugins)}'
+                    plugins[soname] = path
                 providers[soname] = (data, {tag.needed for tag in dynamic.iter_tags('DT_NEEDED')})
     resolved = {p.name for p in lib.iterdir()} | {'ld-linux-aarch64.so.1', 'libc.so.6', 'libm.so.6'}
-    needed = {PurePosixPath(p).name for p in PROGRAMS}
+    needed = {PurePosixPath(p).name for p in programs} | set(plugins)
     extra = {}
     while needed:
         name = needed.pop()
@@ -97,6 +147,24 @@ def main():
     for name, data in extra.items():
         (lib / name).write_bytes(data)
     mesa(lib)
+    if args.desktop:
+        for name in ('usr/share/lipstick-jolla-home-qt5/compositor.qml', 'usr/share/lipstick-jolla-home-qt5/main.qml',
+                     'usr/share/jolla-settings/settings.qml', 'usr/lib64/qt5/qml/Sailfish/Silica/qmldir'):
+            if name not in resources:
+                raise ValueError(f'missing resource {name}')
+        with zipfile.ZipFile(args.kit / 'desktop.zip', 'x', zipfile.ZIP_DEFLATED) as data:
+            for path, binary in resources.items():
+                data.writestr(path, binary)
+            ids = {path: name for name, path in plugins.items()}
+            for path, name in ids.items():
+                if path.endswith('.so'):
+                    data.writestr(path, name)
+            for path, target in aliases.items():
+                if path.endswith('.so'):
+                    data.writestr(path, ids[target])
+                elif target in resources:
+                    data.writestr(path, resources[target])
+        print('Qt assets:', len(resources), 'plugins:', len(plugins))
     print('Extra ARM64 executables and libraries:', len(extra))
 
 

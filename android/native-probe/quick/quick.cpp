@@ -89,14 +89,18 @@ int main(int argc, char **argv) {
     Session session(&window);
     QQmlEngine engine;
     engine.addImportPath(QDir::currentPath());
-    QQmlComponent component(&engine, QUrl::fromLocalFile(QDir::current().absoluteFilePath("Main.qml")));
-    std::unique_ptr<QObject> object(component.create());
-    auto *root = qobject_cast<QQuickItem *>(object.get());
-    if (!root || root->width() != width || root->height() != height) {
-        fprintf(stderr, "QML load failed: %s\n", qPrintable(component.errorString()));
-        return 1;
+    std::unique_ptr<QObject> object;
+    QQuickItem *root = nullptr;
+    if (!session.desktop) {
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QDir::current().absoluteFilePath("Main.qml")));
+        object.reset(component.create());
+        root = qobject_cast<QQuickItem *>(object.get());
+        if (!root || root->width() != width || root->height() != height) {
+            fprintf(stderr, "QML load failed: %s\n", qPrintable(component.errorString()));
+            return 1;
+        }
+        root->setParentItem(window.contentItem());
     }
-    root->setParentItem(window.contentItem());
     fprintf(stderr, "SFOS_QUICK qt=%s platform=%s uid=%d scene=360x720\n", qVersion(),
             qPrintable(app.platformName()), int(getuid()));
     QSocketNotifier input(STDIN_FILENO, QSocketNotifier::Read);
@@ -111,9 +115,24 @@ int main(int argc, char **argv) {
         if (used < sizeof(request)) return;
         used = 0;
         auto op = qFromBigEndian(request[0]);
+#ifdef SFOS_SESSION
+        if (session.desktop) {
+            bus.keyguard.update(op >> 8);
+            op &= 255;
+            if (bus.keyguard.state() != 0) op = 4;
+        }
+#endif
         auto x = qFromBigEndian(request[1]);
         auto y = qFromBigEndian(request[2]);
         if (op > 4 || x >= width || y >= height) return app.exit(3);
+        if (session.desktop) {
+            session.frameStarted();
+            const auto slot = qToBigEndian<qint32>(session.tick(op, QPointF(x, y)));
+            if (!sendBytes(&slot, sizeof(slot))) return app.exit(4);
+            session.sendFrameCallbacks(session.surfaces());
+            session.cleanupGraphicsResources();
+            return;
+        }
         if (op == 4) {
             if (window.mouseGrabberItem()) window.mouseGrabberItem()->ungrabMouse();
             down = false;

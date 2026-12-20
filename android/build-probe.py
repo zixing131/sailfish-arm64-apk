@@ -196,6 +196,13 @@ def main():
         '--min-api', MIN_API, '--output', '.', *sorted(classes.rglob('*.class')))
     manifest = src / 'AndroidManifest.xml'
     rename = []
+    desktop = args.quick and (args.quick / 'desktop.zip').is_file()
+    if desktop:
+        rename = ['--rename-manifest-package', 'org.sailfishos.nativedesktop']
+        xml = manifest.read_text(encoding='utf-8').replace('android:label="Sailfish Native Graphics"',
+                                                          'android:label="Sailfish Native"')
+        manifest = WORK / 'AndroidManifest.xml'
+        manifest.write_text(xml, encoding='utf-8')
     if args.test_from:
         base = Path(args.test_from[0]).resolve()
         run('java', '-jar', tools / 'lib/apksigner.jar', 'verify', base)
@@ -235,7 +242,7 @@ def main():
     run(tool('zipalign'), '-c', '16384', 'probe-signed.apk')
     output = 'sailfish-arm64.apk' if args.image else 'sailfish-arm64-probe.apk'
     if args.quick:
-        output = 'sailfish-native-quick.apk'
+        output = 'sailfish-native-desktop.apk' if desktop else 'sailfish-native-quick.apk'
     elif args.vince:
         output = 'sailfish-native-glibc.apk' if args.termux_glibc else 'sailfish-native-test.apk'
     elif args.test_from:

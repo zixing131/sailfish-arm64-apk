@@ -70,6 +70,9 @@ struct is_unsigned<T, true> : is_unsigned<__underlying_type(T)> {};''')
     with rpmfile.open(fileobj=io.BytesIO(keymap)) as rpm:
         for member in rpm.getmembers():
             path = PurePosixPath(member.name)
+            if path.as_posix() == 'usr/share/X11/xkb/symbols/jolla_vndr/sbj':
+                (args.out / 'sbj').write_bytes(rpm.extractfile(member).read())
+                continue
             if len(path.parts) != 6 or path.parts[:4] != ('usr', 'share', 'X11', 'xkb') or '..' in path.parts:
                 continue
             if path.parent.name in ('compat', 'types', 'keycodes') or path.name in (

@@ -27,6 +27,26 @@ python3 android/native-probe/quick/session-kit.py /path/to/sailfishos-vince-rele
 
 此选项改变了客户端的绘制方式。`build.sh` 检测到 `dbus-daemon` 后会编译会话代码。它在私有目录启动不支持自动激活服务的会话总线，父进程注册 `org.sailfishos.NativeQuick`，独立客户端查询注册者并确认不同于自身。检查 `SFOS_DBUS_CLIENT`、`SFOS_QT_GLES`、`SFOS_QSG_RENDERER`、`SFOS_WAYLAND_COMMIT` 和 `SFOS_WAYLAND_UPLOAD`。信息栏使用真实 `QQuickView`，经 Wayland EGL 和 Mesa llvmpipe 软件渲染，Android GLES 做最终合成。此构建的 `SFOS_ELF_LIST` 只检查原版 Lipstick、设置及 MCE 的动态依赖，不代表已经启动它们。桌面还依赖原生 Qt 图形接口、系统资源和服务。不要把软件渲染结果记作 Adreno 上的 Qt 场景图性能。
 
+## 原生桌面（实验版）
+
+使用新的输出目录。在 Linux 下使用 `CXX` 指定 ARM64 编译器，默认 `aarch64-linux-gnu-g++`。在 x86_64 上可用 `CXX=clang++ bash android/native-probe/quick/build.sh KIT --target=aarch64-linux-gnu --sysroot=... --gcc-toolchain=... -fuse-ld=lld` 指定已安装的交叉编译工具链。需要额外的 Python 库 `pyelftools`。
+
+```sh
+python3 android/native-probe/quick/prepare.py /path/to/sailfishos-vince-release-5.2.0.22-devel-20261030.zip android/.probe-build/desktop
+python3 android/native-probe/quick/session-kit.py --desktop /path/to/sailfishos-vince-release-5.2.0.22-devel-20261030.zip android/.probe-build/desktop
+bash android/native-probe/quick/build.sh android/.probe-build/desktop
+python3 android/build-probe.py --quick android/.probe-build/desktop
+adb install -r android/.probe-build/sailfish-native-desktop.apk
+adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
+```
+
+跨机构建时，还要取回 `lib/libsfosdata.so`。制备目录和 APK 含本地镜像的专有组件，仅供本机测试，不上传。`org.sailfishos.nativedesktop` 和图形测试、虚拟机使用不同的数据目录。桌面要求 Android 已设置安全锁屏并由宿主解锁；私有会话只读取锁屏状态，不处理或保存宿主密码，不提供修改凭据的接口。
+
+1. 监督进程启动私有用户及设备 D-Bus、dconf，提供显示与输入状态、只读 Android 锁屏状态和空的调制解调器列表。它不会启动手机硬件守护进程，不占用 Android 的 SIM 卡和系统总线。
+2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
+3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。首次使用约需要解包 80 MiB 数据。
+4. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，由 Android GPU 显示。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
+
 ## 绘制与验收
 
 1. Android 的显示节拍唤醒独立通信线程，最多保留一个待绘制请求。停止显示时暂停请求，恢复时取消旧的拖动。

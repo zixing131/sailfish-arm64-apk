@@ -13,9 +13,18 @@ if [[ $(uname -m) != aarch64 ]]; then runner=("${QEMU_AARCH64:-qemu-aarch64}"); 
 "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
     "${includes[@]}" "$source_dir/shm.cpp" -o "$kit/shm.moc"
 "${cxx[@]}" -shared -Wl,-z,defs -I"$kit" "$source_dir/shm.cpp" "${common[@]}" -l:libGLESv2.so.2 -o "$kit/lib/libsfosshm.so"
+if [[ -f $kit/desktop.zip ]]; then
+    paths=(-I"$kit/mkspecs/linux-g++" -I"$qt/QtCore/5.6.3" -I"$qt/QtCore/5.6.3/QtCore" -I"$qt/QtGui/5.6.3")
+    "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
+        "${includes[@]}" "${paths[@]}" "$source_dir/assets.cpp" -o "$kit/assets.moc"
+    "${cxx[@]}" -shared -Wl,-z,defs "${paths[@]}" -I"$kit" "$source_dir/assets.cpp" \
+        -l:liblipstick-qt5.so.0 -l:libQt5Quick.so.5 -l:libwayland-client.so.0 -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -o "$kit/lib/libsfosdata.so"
+fi
 session=()
 if [[ -f $kit/lib/dbus-daemon ]]; then
-    session=(-DSFOS_SESSION -I"$qt/QtDBus" "$source_dir/session.cpp" -l:libQt5DBus.so.5 -l:libGLESv2.so.2)
+    "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
+        "${includes[@]}" -I"$qt/QtDBus" "$source_dir/keyguard.h" -o "$kit/moc_keyguard.cpp"
+    session=(-DSFOS_SESSION -I"$qt/QtDBus" "$source_dir/session.cpp" "$source_dir/keyguard.cpp" "$kit/moc_keyguard.cpp" -l:libQt5DBus.so.5 -l:libGLESv2.so.2)
 fi
 "${cxx[@]}" -pie "$source_dir/quick.cpp" "$source_dir/wayland.cpp" "${session[@]}" "${common[@]}" \
     -l:libQt5Quick.so.5 -l:libQt5Qml.so.5 -o "$kit/lib/quick"

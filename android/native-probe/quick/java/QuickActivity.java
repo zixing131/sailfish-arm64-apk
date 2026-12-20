@@ -1,6 +1,8 @@
 package org.sailfishos.nativequick;
 
 import android.app.Activity;
+import android.app.KeyguardManager;
+import android.os.UserManager;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.system.Os;
@@ -34,6 +36,22 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private QuickSurface screen;
     private TextView status;
     private int finger = -1;
+    private boolean desktop;
+    private volatile int keyguard = 2;
+
+    private void checkKeyguard() {
+        if (!desktop) return;
+        var manager = getSystemService(KeyguardManager.class);
+        boolean secure = manager != null && manager.isDeviceSecure();
+        boolean locked = !secure || manager.isDeviceLocked() || manager.isKeyguardLocked()
+                || !getSystemService(UserManager.class).isUserUnlocked();
+        keyguard = (secure ? 1 : 0) | (locked ? 2 : 0);
+        if (locked) {
+            screen.setVisibility(android.view.View.INVISIBLE);
+            status.setText("请先在 Android 设置并解锁安全锁屏，再启动 Sailfish Native");
+            status.setVisibility(android.view.View.VISIBLE);
+        } else screen.setVisibility(android.view.View.VISIBLE);
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -52,11 +70,13 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         title.topMargin = Math.round(24 * getResources().getDisplayMetrics().density);
         layout.addView(status, title);
         setContentView(layout);
-        session.start();
+        desktop = getPackageName().equals("org.sailfishos.nativedesktop");
     }
 
     @Override public void onResume() {
         super.onResume();
+        checkKeyguard();
+        if ((!desktop || keyguard == 1) && session.getState() == Thread.State.NEW) session.start();
         screen.onResume();
         Choreographer.getInstance().postFrameCallback(this);
     }
@@ -73,6 +93,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             events.clear();
             events.add(new int[]{4, 0, 0});
             finger = -1;
+        }
+        if (desktop) {
+            keyguard |= 2;
+            ticks.release();
         }
         screen.onPause();
         super.onPause();
@@ -125,6 +149,13 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         File work = null;
         try {
             work = Files.createTempDirectory(getCacheDir().toPath(), "quick-").toFile();
+            File libraryDirectory = new File(getApplicationInfo().nativeLibraryDir);
+            if (desktop) {
+                DesktopFiles.unpack(getAssets().open("desktop.zip"), work.toPath(), libraryDirectory.toPath());
+                var symbols = Files.createDirectories(work.toPath().resolve("xkb/symbols/jolla_vndr"));
+                try (var input = getAssets().open("sbj")) { Files.copy(input, symbols.resolve("sbj")); }
+                runOnUiThread(() -> status.setText("正在启动 Sailfish Lipstick…"));
+            }
             File module = new File(work, "QtQuick.2");
             Files.createDirectory(module.toPath());
             for (String asset : new String[]{"Main.qml", "Panel.qml", "qmldir", "LiberationSans-Regular.ttf"}) {
@@ -143,20 +174,27 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 }
             }
             var config = new File(work, "fonts.conf");
-            Files.write(config.toPath(), ("<fontconfig><cachedir>" + work + "</cachedir></fontconfig>")
+            Files.write(config.toPath(), ("<fontconfig><dir>/system/fonts</dir><cachedir>" + getCacheDir() + "</cachedir></fontconfig>")
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8));
             File integration = new File(work, "wayland-graphics-integration-server");
             Files.createDirectory(integration.toPath());
             File clientPlugin = new File(work, "wayland-graphics-integration-client");
             Files.createDirectory(clientPlugin.toPath());
-            for (File file : new File(getApplicationInfo().nativeLibraryDir).listFiles()) {
+            File gio = new File(work, "gio");
+            Files.createDirectory(gio.toPath());
+            File generic = new File(work, "generic");
+            Files.createDirectory(generic.toPath());
+            for (File file : libraryDirectory.listFiles()) {
                 String name = file.getName();
                 if (!name.startsWith("libsf_") || !name.endsWith(".so")) continue;
                 String base = name.substring(6, name.length() - 3);
+                if (base.equals("dconf")) base = "dconf-cli"; // XDG_RUNTIME_DIR/dconf is the runtime directory.
                 File folder = switch (base) {
                     case "libqtquick2plugin.so" -> module;
                     case "libsfosshm.so" -> integration;
                     case "libwayland-egl.so" -> clientPlugin;
+                    case "libsfosdata.so" -> generic;
+                    case "libdconfsettings.so" -> gio;
                     default -> work;
                 };
                 Os.symlink(file.getPath(), new File(folder, base).getPath());
@@ -173,6 +211,33 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             env.put("QML_DISABLE_DISK_CACHE", "1");
             env.put("QT_PLUGIN_PATH", work.getPath());
             env.put("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "sfos-shm");
+            ByteBuffer[] buffers = null;
+            if (desktop) {
+                env.put("SFOS_DESKTOP", "1");
+                env.put("HOME", getFilesDir().getPath());
+                env.put("XDG_CONFIG_HOME", getFilesDir() + "/.config");
+                env.put("XDG_CACHE_HOME", getCacheDir().getPath());
+                env.put("GIO_EXTRA_MODULES", gio.getPath());
+                env.put("QT_LOGGING_TO_CONSOLE", "1");
+                var profile = new File(work, "profile");
+                String databases = "user-db:user\nfile-db:" + work + "/etc/dconf/db/vendor-variant\nfile-db:" + work
+                    + "/etc/dconf/db/vendor\nfile-db:" + work + "/etc/dconf/db/nemo\nfile-db:" + work + "/display.db\n";
+                Files.write(profile.toPath(), databases.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                env.put("DCONF_PROFILE", profile.getPath());
+                env.put("XDG_DATA_DIRS", work + "/usr/share");
+                env.put("GSETTINGS_SCHEMA_DIR", work + "/usr/share/glib-2.0/schemas");
+                env.put("QML2_IMPORT_PATH", work + "/usr/lib64/qt5/qml:" + work);
+                env.put("QT_PLUGIN_PATH", work + ":" + work + "/usr/lib64/qt5/plugins");
+                env.put("LANG", "C.UTF-8");
+                env.put("LANGUAGE", "zh_CN:en");
+                int length = QuickSurface.WIDTH * QuickSurface.HEIGHT * 4;
+                try (var file = new java.io.RandomAccessFile(new File(work, "frames"), "rw")) {
+                    file.setLength(2L * length);
+                    var channel = file.getChannel();
+                    var mode = java.nio.channels.FileChannel.MapMode.READ_ONLY;
+                    buffers = new ByteBuffer[]{channel.map(mode, 0, length), channel.map(mode, length, length)};
+                }
+            }
             Process process = child = pb.start();
             new Thread(() -> {
                 try (var reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
@@ -191,8 +256,21 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     request.clear();
                     if (event == null) request.putLong(0).putInt(0);
                     else for (int word : event) request.putInt(word);
+                    if (desktop) request.putInt(0, request.getInt(0) | keyguard << 8);
                     out.write(request.array());
                     out.flush();
+                    if (desktop) {
+                        int slot = in.readInt();
+                        if (slot == -1) continue;
+                        if (slot < 0 || slot >= buffers.length) throw new IOException("非法桌面缓冲槽");
+                        screen.publishDesktop(buffers[slot]);
+                        if (!started) {
+                            started = true;
+                            Log.i(TAG, "SFOS_NATIVE_DESKTOP_FRAME slot=" + slot);
+                            runOnUiThread(() -> status.setVisibility(android.view.View.GONE));
+                        }
+                        continue;
+                    }
                     frame.read(in);
                     screen.publish(frame);
                     if (!started) {

@@ -1,0 +1,50 @@
+package org.sailfishos.nativequick;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+public final class DesktopFilesTest {
+    private static ByteArrayInputStream bundle(String extra, String value) throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        try (var z = new ZipOutputStream(bytes)) {
+            z.putNextEntry(new ZipEntry(extra));
+            z.write(value.getBytes(StandardCharsets.UTF_8));
+            for (var name : new String[]{"jolla-startupwizard/main.qml", "jolla-settings/settings.qml",
+                    "lipstick-jolla-home-qt5/main.qml", "lipstick-jolla-home-qt5/compositor.qml"}) {
+                z.putNextEntry(new ZipEntry("usr/share/" + name));
+                String body = name.endsWith("compositor.qml") ? "FileWatcher { fileName: \"/run/systemd/boot-status/init-done\" }" : "Item {}";
+                z.write(("import QtQuick 2.0\n" + body).getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        return new ByteArrayInputStream(bytes.toByteArray());
+    }
+
+    public static void main(String[] args) throws IOException {
+        var base = Files.createTempDirectory("sfos-desktop-test");
+        try {
+            var root = Files.createDirectory(base.resolve("test folder"));
+            DesktopFiles.unpack(bundle("etc/dconf/db/vendor", "test"), root, base);
+            var compositor = root.resolve("usr/share/lipstick-jolla-home-qt5/compositor.qml");
+            assert Files.readString(compositor).contains(root.resolve("init-done").toString());
+            assert !Files.exists(root.resolve("init-done"));
+            var file = root.resolve("usr/share/jolla-startupwizard/main.qml");
+            assert Files.readString(file).startsWith("import \"" + file.getParent().toUri().toASCIIString() + "\"\nimport QtQuick");
+            for (String path : new String[]{"usr/share/../../../escape", "/absolute", "usr/lib64/qt5/qml/a.so"}) {
+                try {
+                    DesktopFiles.unpack(bundle(path, "../outside"), Files.createTempDirectory(base, "bad"), base);
+                    throw new AssertionError(path);
+                } catch (IOException expected) { }
+            }
+            assert !Files.exists(base.resolve("escape"));
+        } finally {
+            try (var tree = Files.walk(base)) {
+                for (var p : tree.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p);
+            }
+        }
+    }
+}
