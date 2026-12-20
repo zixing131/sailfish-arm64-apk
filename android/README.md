@@ -73,6 +73,18 @@ adb logcat -s SailfishVm
 
 VirGL 启用时 QEMU 11.1.4 使用 `virtio-gpu-gl-pci` 和 Android 原生 EGL/GLES，virglrenderer 在 QEMU 进程中翻译客体命令。已有 5.2.0.22 桌面磁盘通过临时挂载使用 Mesa 24.1.3。验收时检查 `SFOS_HOST_GL` 为手机 GPU、`SAILFISH_GL_RENDERER` 为 virgl、`SAILFISH_VIRGL_TRIANGLE=passed`、`SAILFISH_VIRGL_LIPSTICK=loaded` 并确认桌面可交互。若自检失败会保留原系统库；关机后也可在控制面板关闭 VirGL。
 
+## 从本地完整 APK 并排构建测试版
+
+若上游已下架固定版本的 Alpine 或 Termux 包，用已核对的本项目 0.5 完整 VirGL APK 作为离线构建输入。将 `BASE.apk` 和 `SHA256` 换成该 APK 的路径和可信的整包摘要。构建器校验签名和摘要，只复用清单内的原生库、内核、启动文件与初始镜像，重新编译 Java、生成清单并签名。**不会重新编译 QEMU、Mesa 或生成新的系统盘**；修改内核、启动脚本或原生库时请使用上面的常规构建。
+
+```sh
+python android/build-probe.py --test-from BASE.apk SHA256
+adb install -r android/.probe-build/sailfish-vm-test.apk
+adb shell am start -W -n org.sailfishos.vmtest/org.sailfishos.vmprobe.SailfishActivity
+```
+
+测试版名为 Sailfish VM Test，包名 `org.sailfishos.vmtest`。它不会读取 `org.sailfishos.vmprobe` 的私有数据，首次运行会额外展开一份可写磁盘。同一测试版更新前仍需在控制面板正常关机。不要将 APK、镜像或本地签名文件提交到仓库。
+
 ## 使用说明
 
 APK 0.5 需要 ARM64、Android 11+ 和 OpenGL ES 3.0。默认全屏，按 Android 返回键或做返回手势打开控制面板，再按一次收起。启动期间也可点提示条。需要退出虚拟机时请点「关机」等待正常关机。客体显示以 540 像素宽度按手机比例选择高度，保持画面与触控等比。

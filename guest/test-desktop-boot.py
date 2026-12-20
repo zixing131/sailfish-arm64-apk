@@ -31,21 +31,30 @@ def snapshot(path, screenshot):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
+    parser.add_argument('--phone-overlay', type=Path, help='附加 APK 的 phone-overlay.cpio.gz，验证旧磁盘的手机竖屏配置')
     args = parser.parse_args()
     output = args.directory.resolve()
     with tempfile.TemporaryDirectory(prefix='sfos-qmp-') as temp, (output / 'serial.log').open('wb') as log:
         monitor = Path(temp) / 'monitor'
-        command = ['qemu-system-aarch64', '-machine', 'virt,gic-version=2', '-cpu', 'max', '-accel', 'tcg',
+        initrd = output / 'initramfs.cpio.gz'
+        init = '/init'
+        if args.phone_overlay:
+            base = initrd.read_bytes()
+            initrd = Path(temp) / 'phone.cpio.gz'
+            initrd.write_bytes(base + args.phone_overlay.read_bytes())
+            init = '/sfos-phone-init'
+        command = ['qemu-system-aarch64', '-machine', 'virt,gic-version=2', '-cpu', 'max,sve=off,sme=off', '-accel', 'tcg',
                    '-smp', '4', '-m', '3072', '-nodefaults', '-display', 'none', '-qmp', f'unix:{monitor},server=on,wait=off',
                    '-serial', 'stdio', '-nic', 'none', '-no-reboot', '-device', 'virtio-gpu-pci,xres=540,yres=960',
-                   '-device', 'virtio-multitouch-pci', '-kernel', 'Image', '-initrd', 'initramfs.cpio.gz', '-snapshot',
+                   '-device', 'virtio-multitouch-pci', '-kernel', 'Image', '-initrd', str(initrd), '-snapshot',
                    '-drive', 'file=rootfs.ext4,format=raw,if=none,id=rootdisk', '-device', 'virtio-blk-pci,drive=rootdisk',
-                   '-append', 'console=ttyAMA0 rdinit=/init systemd.unified_cgroup_hierarchy=1']
+                   '-append', f'console=ttyAMA0 rdinit={init} systemd.unified_cgroup_hierarchy=1']
         with subprocess.Popen(command, cwd=output, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT) as vm:
             try:
                 deadline = time.monotonic() + 300
                 while vm.poll() is None and time.monotonic() < deadline:
-                    if 'SAILFISH_DESKTOP_READY' in (output / 'serial.log').read_text(errors='replace'):
+                    serial = (output / 'serial.log').read_text(errors='replace')
+                    if 'SAILFISH_DESKTOP_READY' in serial and (not args.phone_overlay or 'SAILFISH_PHONE_CONFIG=active' in serial):
                         break
                     time.sleep(2)
                 else:

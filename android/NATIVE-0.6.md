@@ -19,7 +19,7 @@ adb logcat -d -s SailfishNative
 
 2026-12-20，一加 13 PKX110，Android 15，Linux 6.6.66，4 KiB 页，SELinux Enforcing，普通应用 UID 10451。最终版本三次冷启动：`ld.so --version` 返回 glibc 2.41，Python ELF 的 `--verify` 通过；对 Python 和 `libQt5Qml.so.5` 分别执行 `--list` 均退出 159。退出状态与 SIGSYS 相符，日志未证实具体系统调用。APK 内 35 个 ARM64 ELF 的直接依赖名静态检查齐全，不能据此推断动态加载一定成功。未进入性能测试或图形会话。
 
-下一步：在 ARM64 Linux 对同一批 ELF 做 `--list` 对照，区分镜像依赖与 Android 应用环境差异；再验证面向 Android 支持接口构建的运行时。保持两套 C 库分进程，先测 Qt Quick 单窗口，再接 Wayland 与 Lipstick。已核对 Jolla 5.3.0.27 `jolla/aarch64` 索引也提供 glibc 2.41、Qt 5.6.3 和 Lipstick；不要混用两个发行版的包。当前构建仍锁定 5.2.0.22。
+Ubuntu x86_64 对照：使用 QEMU 用户模式 10.2.1 和同一 APK 的 ELF，动态加载器的两次 `--list` 均通过。镜像 Python 3.11.17 可以导入线程、socket、zlib 和 ctypes；加载 `libQt5Qml.so.5` 后调用 `qVersion()` 返回 5.6.3。此对照使用了指令翻译，不能当成 Android 原生运行的证据。下一步验证面向 Android 支持接口构建的运行时。保持两套 C 库分进程，先测 Qt Quick 单窗口，再接 Wayland 与 Lipstick。已核对 Jolla 5.3.0.27 `jolla/aarch64` 索引也提供 glibc 2.41、Qt 5.6.3 和 Lipstick；不要混用两个发行版的包。当前构建仍锁定 5.2.0.22。
 
 ## 1. 基线与问题
 

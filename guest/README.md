@@ -33,6 +33,16 @@ python3 guest/pack-image.py guest-work sailfish-5.2.0.22-arm64.zip
 
 `--desktop` 加入 Lipstick、软件 Mesa、Qt EGLFS 和虚拟触摸屏驱动。桌面使用 QEMU 的 540×960 首选显示模式，不连接鼠标。串口关机通道只响应固定指令，不提供登录 shell。启动检查使用临时磁盘差分，确认 Lipstick 进程和 Wayland 套接字存在、显卡输出有像素内容，随后从客体正常关机。
 
+## 复测 APK 内置的旧桌面盘
+
+部分旧磁盘的默认输出是 800×600，Android 会在启动时临时挂载竖屏配置。将可信的完整 APK 中 `assets/sailfish.zip` 解到新的 `guest-work` 目录，并取出同一 APK 中的 `assets/phone-overlay.cpio.gz`。在 Linux 上运行：
+
+```sh
+python3 guest/test-desktop-boot.py --phone-overlay phone-overlay.cpio.gz guest-work
+```
+
+此模式和 Android 一样拼接两个启动归档并执行 `/sfos-phone-init`，额外要求出现 `SAILFISH_PHONE_CONFIG=active`。仍用 `-snapshot`，严格检查 540×960 非黑画面与正常关机。这里测试的是软件渲染，不代替手机上的 VirGL 测试。
+
 ## 当前验证范围
 
 [ARM64 CI 串口](https://github.com/zixing131/sailfish-arm64-apk/actions/runs/48799729073)和 [此前的横屏 Lipstick 显示及关机](https://github.com/zixing131/sailfish-arm64-apk/actions/runs/48813278317)均已通过；新竖屏桌面和触摸事件已在一加 13 的 APK 中实测。Lipstick 仍报告旧 cgroup v1 路径和可选组件的警告；输出有画面不等于设置应用、触控和磁盘持久化已经验收。

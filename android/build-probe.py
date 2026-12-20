@@ -2,6 +2,7 @@
 """使用 Android SDK 和 JDK 构建仅供本地测试的 ARM64 启动探针 APK。"""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -72,6 +73,32 @@ def runtime_libraries(mirror):
     return files
 
 
+def reuse_vm(apk, base, expected):
+    # Only reuse the explicitly pinned runtime, never an old manifest, DEX or signing metadata.
+    with base.open('rb') as source:
+        digest = hashlib.sha256()
+        for data in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(data)
+        if digest.hexdigest() != expected.lower():
+            raise ValueError('base APK SHA-256 mismatch')
+        source.seek(0)
+        with zipfile.ZipFile(source) as old:
+            files = [ARM64_LIB, 'lib/arm64-v8a/libqemu_virgl.so', 'lib/arm64-v8a/libsfos_gpu.so',
+                     'qemu-libs/libepoxy.so', 'qemu-libs/libvirglrenderer.so', 'assets/Image',
+                     'assets/probe.cpio.gz', 'assets/phone-overlay.cpio.gz', 'assets/virgl.cpio.gz', 'assets/sailfish.zip']
+            for row in (ROOT / 'probe-packages.lock').read_text(encoding='utf-8').splitlines():
+                if row and not row.startswith('#'):
+                    files.extend('qemu-libs/' + Path(name).name for name in row.split()[2:] if name.startswith('lib/'))
+            for name in files:
+                if name.startswith('assets/'):
+                    with old.open(name) as src, apk.open(name, 'w') as dst:
+                        shutil.copyfileobj(src, dst, 1024 * 1024)
+                else:
+                    data = old.read(name)
+                    verify_elf(data, name)
+                    apk.writestr(name, data, zipfile.ZIP_DEFLATED if name.startswith('lib/') else zipfile.ZIP_STORED)
+
+
 def add_vm(apk, args):
     kernel, initrd = guest_files(WORK / 'cache', args.alpine_mirror, ROOT / 'probe-init.sh',
                                  ('evdev.ko.gz', 'virtio_input.ko.gz', 'virtio-gpu.ko.gz'), 'sys')
@@ -113,9 +140,12 @@ def main():
     parser.add_argument('--virgl', type=Path, help='解压后的 VirGL 组件目录，包含 host 和 guest 子目录')
     parser.add_argument('--image', type=Path, help='内置的 ARM64 桌面镜像 ZIP，首次启动自动展开')
     parser.add_argument('--vince', type=Path, help='仅构建独立的 5.2.0.22 原生测试 APK，输入 Vince ZIP')
+    parser.add_argument('--test-from', nargs=2, metavar=('APK', 'SHA256'), help='复用已核对的完整 VirGL APK 运行库和镜像，编译并排测试版')
     parser.add_argument('--termux-mirror', default=TERMUX)
     parser.add_argument('--alpine-mirror', default=ALPINE)
     args = parser.parse_args()
+    if args.test_from and (args.vince or args.image or args.virgl):
+        parser.error('--test-from cannot be combined with --vince, --image or --virgl')
     if args.vince and (args.image or args.virgl):
         parser.error('--vince is independent of --image and --virgl')
     if not args.sdk:
@@ -150,13 +180,23 @@ def main():
         *sorted((src / 'java').rglob('*.java')))
     run('java', '-cp', tools / 'lib/d8.jar', 'com.android.tools.r8.D8', '--lib', platform,
         '--min-api', MIN_API, '--output', '.', *sorted(classes.rglob('*.class')))
-    run(tool('aapt2'), 'link', '-I', platform, '--manifest', src / 'AndroidManifest.xml',
+    manifest = src / 'AndroidManifest.xml'
+    if args.test_from:
+        base = Path(args.test_from[0]).resolve()
+        run('java', '-jar', tools / 'lib/apksigner.jar', 'verify', base)
+        xml = manifest.read_text(encoding='utf-8').replace('android:label="Sailfish VM"', 'android:label="Sailfish VM Test"')
+        manifest = WORK / 'AndroidManifest.xml'
+        manifest.write_text(xml, encoding='utf-8')
+    run(tool('aapt2'), 'link', '-I', platform, '--manifest', manifest,
+        *(['--rename-manifest-package', 'org.sailfishos.vmtest'] if args.test_from else []),
         '--min-sdk-version', MIN_API, '--target-sdk-version', '36', '-o', 'probe-unsigned.apk')
     with zipfile.ZipFile(WORK / 'probe-unsigned.apk', 'a') as apk:
         apk.write(WORK / 'classes.dex', 'classes.dex', zipfile.ZIP_DEFLATED)
         if args.vince:
             from native_payload import add_native
             add_native(apk, args.vince, src, verify_elf)
+        elif args.test_from:
+            reuse_vm(apk, base, args.test_from[1])
         else:
             add_vm(apk, args)
     run(tool('zipalign'), '-f', '16384', 'probe-unsigned.apk', 'probe-aligned.apk')
@@ -173,6 +213,8 @@ def main():
     output = 'sailfish-arm64.apk' if args.image else 'sailfish-arm64-probe.apk'
     if args.vince:
         output = 'sailfish-native-test.apk'
+    elif args.test_from:
+        output = 'sailfish-vm-test.apk'
     print((WORK / 'probe-signed.apk').replace(WORK / output))
 
 
