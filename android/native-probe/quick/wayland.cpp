@@ -85,6 +85,22 @@ void configureCommands() {
             qFatal("Could not configure %s", qPrintable(path));
     };
     const QString home = "usr/share/lipstick-jolla-home-qt5/";
+    // The original fade stops at the gesture threshold. Only the visual follows the rest of the drag.
+    const QString lock = home + "lockscreen/LockItem.qml";
+    replace(lock, "property real peekOffset: clock.followPeekPosition", R"qml(
+            readonly property real dragProgress: lockScreen.panning && clock.followPeekPosition
+                ? 1 - Math.pow(1 - Math.min(1, Math.abs(lockScreen.absoluteProgress) / Math.max(1, lockScreen.width)), 2)
+                : lockScreen.progress
+            property real peekOffset: clock.followPeekPosition)qml");
+    replace(lock, "? lockScreen.progress * (lockItem.contentTopMargin", "? dragProgress * (lockItem.contentTopMargin");
+    replace(lock, ": lockScreen.progress)", ": dragProgress)");
+    // Respect Settings > Gestures for the timed hint as well as the existing first-use hints.
+    replace(home + "main.qml", "id: hintTimer", R"qml(id: hintTimer
+            property ConfigurationValue showHints: ConfigurationValue {
+                key: "/desktop/sailfish/silica/hints_enabled"
+                defaultValue: true
+            })qml");
+    replace(home + "main.qml", "hintTimer.start()", "if (hintTimer.showHints.value) hintTimer.start()");
     // Lipstick matches the first executable, not the arguments following the glibc loader.
     auto bind = [&dir](const QString &binary) {
         const auto command = commandFor(binary);
