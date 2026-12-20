@@ -1,0 +1,23 @@
+package org.sailfishos.nativequick;
+
+import java.io.DataInputStream;
+import java.io.IOException;
+
+final class QuickFrame {
+    static final int MAX_WORDS = 64 * 6;
+    final int[] words = new int[MAX_WORDS];
+    int size;
+
+    void read(DataInputStream in) throws IOException {
+        int count = in.readInt();
+        if (count <= 0 || count > MAX_WORDS / 6) throw new IOException("图元数量无效");
+        for (int i = 0; i < count * 6; i += 6) {
+            for (int j = 0; j < 6; j++) words[i+j] = in.readInt();
+            int w = words[i+2], h = words[i+3], r = words[i+5];
+            if (Math.abs((long)words[i]) > 4096 || Math.abs((long)words[i+1]) > 4096
+                    || w < 0 || w > 4096 || h < 0 || h > 4096 || r < 0 || r > Math.min(w, h) / 2)
+                throw new IOException("图元范围无效");
+        }
+        size = count * 6;
+    }
+}

@@ -9,19 +9,15 @@ ROOTFS = 'sailfishos-vince-release-5.2.0.22-devel-20261030.tar.bz2'
 PYTHON = 'usr/lib64/python3.11/'
 
 
-def add_native(apk, path, src, verify_elf, runtime=None):
+def common_libraries():
     # Use the original SONAMEs for glibc, even though Android requires lib*.so filenames.
     libraries = {
         'lib/ld-linux-aarch64.so.1': 'ld-linux-aarch64.so.1',
-        'usr/bin/python3.11': 'python3.11',
         'lib64/libc.so.6': 'libc.so.6', 'lib64/libm.so.6': 'libm.so.6',
         'lib64/libgcc_s-13.4.0.so.1': 'libgcc_s.so.1',
-        'usr/lib64/libpython3.11.so.1.0': 'libpython3.11.so.1.0',
         'usr/lib64/libcrypto.so.1.1.1w+git1': 'libcrypto.so.1.1',
         'usr/lib64/libssl.so.1.1.1w+git1': 'libssl.so.1.1',
     }
-    for name in ('array', 'math', 'select', 'zlib', '_socket', '_ctypes', '_struct'):
-        libraries[PYTHON + 'lib-dynload/' + name + '.cpython-311-aarch64-linux-gnu.so'] = name + '.so'
     for name in '''libffi.so.8.1.4 libz.so.1.3.1
             libQt5Core.so.5.6.3 libQt5Qml.so.5.6.3 libQt5Network.so.5.6.3 libstdc++.so.6.0.32
             libproxy.so.1.0.0 libdbus-1.so.3.38.3
@@ -31,15 +27,10 @@ def add_native(apk, path, src, verify_elf, runtime=None):
         base, version = name.split('.so.')
         libraries['usr/lib64/' + name] = base + '.so.' + version.split('.')[0]
 
-    if runtime:
-        # These three objects share GLIBC_PRIVATE symbols and must come from one build.
-        with runtime as package:
-            for key in ('lib/ld-linux-aarch64.so.1', 'lib64/libc.so.6', 'lib64/libm.so.6'):
-                name = libraries.pop(key)
-                binary = package.extractfile('./data/data/com.termux/files/usr/glibc/lib/' + name).read()
-                verify_elf(binary, name)
-                apk.writestr('lib/arm64-v8a/libsf_' + name + '.so', binary, zipfile.ZIP_DEFLATED)
+    return libraries
 
+
+def vince_files(path, libraries, python=False):
     with path.open('rb') as source:
         digest = hashlib.sha256()
         for chunk in iter(lambda: source.read(1 << 20), b''):
@@ -54,14 +45,46 @@ def add_native(apk, path, src, verify_elf, runtime=None):
                 if not member.isfile():
                     continue
                 if name in libraries:
-                    binary = archive.extractfile(member).read()
-                    verify_elf(binary, name)
-                    target = 'lib/arm64-v8a/libsf_' + libraries.pop(name) + '.so'
-                    apk.writestr(target, binary, zipfile.ZIP_DEFLATED)
-                elif name.startswith(PYTHON) and name.endswith('.py'):
+                    yield libraries.pop(name), archive.extractfile(member).read()
+                elif python and name.startswith(PYTHON) and name.endswith('.py'):
                     module = PurePosixPath(name[len(PYTHON):])
                     if len(module.parts) == 1 or module.parts[0] in ('encodings', 'ctypes', 'collections', 're', 'importlib'):
-                        apk.writestr('stdlib/' + str(module), archive.extractfile(member).read())
+                        yield 'stdlib/' + str(module), archive.extractfile(member).read()
     if libraries:
         raise ValueError(f'missing runtime files: {sorted(libraries)}')
-    apk.write(src / 'sfos_check.py', 'stdlib/sfos_check.py')
+
+
+def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
+    if quick:
+        for name in ('quick', 'libQt5Quick.so.5', 'libqtquick2plugin.so', 'libqoffscreen.so'):
+            if not (quick / 'lib' / name).is_file():
+                raise ValueError(f'incomplete Qt kit: missing {name}')
+        files = ((p.name, p.read_bytes()) for p in sorted((quick / 'lib').iterdir()))
+        apk.write(src / 'Main.qml', 'assets/Main.qml')
+        apk.write(quick / 'qmldir', 'assets/qmldir')
+    else:
+        libraries = common_libraries()
+        libraries['usr/bin/python3.11'] = 'python3.11'
+        libraries['usr/lib64/libpython3.11.so.1.0'] = 'libpython3.11.so.1.0'
+        for name in ('array', 'math', 'select', 'zlib', '_socket', '_ctypes', '_struct'):
+            libraries[PYTHON + 'lib-dynload/' + name + '.cpython-311-aarch64-linux-gnu.so'] = name + '.so'
+        files = vince_files(path, libraries, python=True)
+        apk.write(src / 'sfos_check.py', 'stdlib/sfos_check.py')
+
+    def add(name, binary):
+        verify_elf(binary, name)
+        apk.writestr('lib/arm64-v8a/libsf_' + name + '.so', binary, zipfile.ZIP_DEFLATED)
+
+    if runtime:
+        # These three objects share GLIBC_PRIVATE symbols and must come from one build.
+        with runtime as package:
+            for key in ('lib/ld-linux-aarch64.so.1', 'lib64/libc.so.6', 'lib64/libm.so.6'):
+                if not quick:
+                    libraries.pop(key)
+                name = PurePosixPath(key).name
+                add(name, package.extractfile('./data/data/com.termux/files/usr/glibc/lib/' + name).read())
+    for name, binary in files:
+        if name.startswith('stdlib/'):
+            apk.writestr(name, binary)
+        else:
+            add(name, binary)

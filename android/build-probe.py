@@ -148,9 +148,12 @@ def main():
     parser.add_argument('--vince', type=Path, help='仅构建独立的 5.2.0.22 原生测试 APK，输入 Vince ZIP')
     parser.add_argument('--test-from', nargs=2, metavar=('APK', 'SHA256'), help='复用已核对的完整 VirGL APK 运行库和镜像，编译并排测试版')
     parser.add_argument('--termux-glibc', action='store_true', help='仅供 --vince 使用，改用 Termux ARM64 glibc 做对照')
+    parser.add_argument('--quick', type=Path, help='构建独立原生 Qt Quick 窗口，传入已编译的 Qt 目录')
     parser.add_argument('--termux-mirror', default=TERMUX)
     parser.add_argument('--alpine-mirror', default=ALPINE)
     args = parser.parse_args()
+    if args.quick and (args.vince or args.image or args.virgl or args.test_from):
+        parser.error('--quick is a separate native build')
     if args.termux_glibc and not args.vince:
         parser.error('--termux-glibc requires --vince')
     if args.test_from and (args.vince or args.virgl):
@@ -184,7 +187,9 @@ def main():
     if classes.exists():
         shutil.rmtree(classes)
     classes.mkdir()
-    src = ROOT / ('native-probe' if args.vince else 'src/main')
+    src = ROOT / ('native-probe' if args.vince or args.quick else 'src/main')
+    if args.quick:
+        src = src / 'quick'
     run('javac', '-encoding', 'UTF-8', '--release', '17', '-cp', platform, '-d', 'classes',
         *sorted((src / 'java').rglob('*.java')))
     run('java', '-cp', tools / 'lib/d8.jar', 'com.android.tools.r8.D8', '--lib', platform,
@@ -205,14 +210,14 @@ def main():
         '--min-sdk-version', MIN_API, '--target-sdk-version', '36', '-o', 'probe-unsigned.apk')
     with zipfile.ZipFile(WORK / 'probe-unsigned.apk', 'a') as apk:
         apk.write(WORK / 'classes.dex', 'classes.dex', zipfile.ZIP_DEFLATED)
-        if args.vince:
+        if args.vince or args.quick:
             from native_payload import add_native
             runtime = None
-            if args.termux_glibc:
+            if args.termux_glibc or args.quick:
                 runtime = fetch(WORK / 'cache', 'https://packages.termux.dev/apt/termux-glibc/',
                                 'pool/stable/g/glibc/glibc_2.44_aarch64.deb',
                                 '5392d254e84c436e96783bcb6ffffe429d6b24c7ad00490f23f06f66c4769fb6')
-            add_native(apk, args.vince, src, verify_elf, deb_payload(runtime) if runtime else None)
+            add_native(apk, args.vince, src, verify_elf, deb_payload(runtime) if runtime else None, args.quick)
         elif args.test_from:
             reuse_vm(apk, base, args.test_from[1], args.image)
         else:
@@ -229,7 +234,9 @@ def main():
     run(*signing, 'verify', 'probe-signed.apk')
     run(tool('zipalign'), '-c', '16384', 'probe-signed.apk')
     output = 'sailfish-arm64.apk' if args.image else 'sailfish-arm64-probe.apk'
-    if args.vince:
+    if args.quick:
+        output = 'sailfish-native-quick.apk'
+    elif args.vince:
         output = 'sailfish-native-glibc.apk' if args.termux_glibc else 'sailfish-native-test.apk'
     elif args.test_from:
         output = 'sailfish-vm-apps.apk' if args.image else 'sailfish-vm-test.apk'
