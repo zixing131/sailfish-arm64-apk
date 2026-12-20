@@ -22,7 +22,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial')
     parser.add_argument('output', type=Path)
-    parser.add_argument('--timings', action='store_true', help='Measure changed frames with the device-test APK and SurfaceFlinger')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--timings', action='store_true', help='Measure changed frames with the device-test APK and SurfaceFlinger')
+    mode.add_argument('--soak', action='store_true', help='Scroll Settings for 30 minutes in the last round of the normal APK')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
 
@@ -46,6 +48,9 @@ def main():
         if 'nativequick.SessionChecks' not in shell('pm', 'list', 'instrumentation', APP):
             raise RuntimeError('install the --device-tests APK for timing runs')
 
+    if args.soak and 'nativequick.SessionChecks' in shell('pm', 'list', 'instrumentation', APP):
+        raise RuntimeError('use the normal desktop APK for the sustained test')
+
     def capture(stage, delay):
         time.sleep(delay)
         check_focus()
@@ -57,7 +62,8 @@ def main():
         if image.size != (1216, 2640):
             raise ValueError('unrecognized display geometry')
         image.thumbnail((430, 940))
-        image.save(args.output / f'{iteration}-{stage}.png')
+        if stage is not None:
+            image.save(args.output / f'{iteration}-{stage}.png')
         return image
 
     def processes():
@@ -98,6 +104,9 @@ def main():
         drawer = capture('drawer', 1.5)
         settings = open_app(drawer, 'settings')
         assert count(settings, display, blue) > 190000 and count(settings, display, white) > 1200, 'Settings did not render'
+        if args.soak and iteration == 5:
+            import soak
+            soak.run(APP, shell, gesture, capture, settings, args.output / 'soak.jsonl')
         gesture('swipe', 1203, 1372, 188, 1372, 395)
         cover = capture('cover', 1.5)
         assert count(cover, display, pink) > 20000 and count(cover, (18, 106, 206, 405), blue) > 19000, 'Settings cover missing'

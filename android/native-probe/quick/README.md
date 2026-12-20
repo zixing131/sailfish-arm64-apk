@@ -82,6 +82,10 @@ adb install -r android/.probe-build/sailfish-native-desktop.apk
 python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/rounds
 ```
 
+### 连续交互与资源采样
+
+在普通桌面包上运行 `python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-soak --soak`。在第五轮设置页面上下滚动 30 分钟，每次滚动后检查画面变化，至少 600 次。约每分钟检查进程集合、累计 CPU 时间、总 PSS（按比例分摊的内存）、电量、电池温度和热状态，结果保存在 `soak.jsonl`。失去前台、画面不响应、进程改变、过热或低电时停止。采样使用 Android `ps`、`dumpsys meminfo`、`battery` 和 `thermalservice` 的本机输出格式，不等于逐帧监测；外接电源时不能做续航判断。
+
 ### 原生桌面显示计时
 
 用 `--device-tests` 构建并安装测试包，退出已有会话后运行：
