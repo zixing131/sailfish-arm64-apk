@@ -2,6 +2,7 @@ package org.sailfishos.vmprobe;
 
 import android.hardware.HardwareBuffer;
 import android.net.LocalSocket;
+import android.opengl.GLES30;
 import android.os.ParcelFileDescriptor;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -20,15 +21,27 @@ final class GuestDisplay implements DisplayBus.Listener {
     private int width, height, stride, format;
     private GuestScreen screen;
     private HardwareBuffer hardware;
+    private GpuFrames.Fence fence;
+    private boolean synchronous, reported;
     private LocalSocket transport;
     private int slot;
     private boolean shared;
 
     synchronized void attach(GuestScreen target) {
+        // A fence cannot survive eglTerminate when the last Surface is paused.
+        if (screen != null && screen != target && fence != null) screen.queueEvent(this::drain);
         screen = target;
         if (target != null) {
             damage.reset(width, height);
             target.requestRender();
+        }
+    }
+
+    private synchronized void drain() {
+        if (fence != null) {
+            GLES30.glFinish();
+            fence.destroy();
+            fence = null;
         }
     }
 
@@ -98,21 +111,41 @@ final class GuestDisplay implements DisplayBus.Listener {
         if (screen != null) screen.frameAvailable();
     }
 
-    synchronized void hardware(LocalSocket socket, int index, HardwareBuffer frame) {
+    synchronized GpuFrames.Fence hardware(LocalSocket socket, int index, HardwareBuffer frame) {
+        var previous = fence;
+        fence = null;
         transport = socket;
         slot = index;
         hardware = frame;
         if (screen != null) screen.frameAvailable();
+        return previous;
     }
 
     synchronized void draw(GuestScreen target) {
         if (screen != target) return;
         if (hardware != null) {
-            if (!target.sample(slot, hardware)) {
-                Log.w("SailfishVm", "GPU 纹理导入失败，回退到 Display1");
+            // Surface recreation can request a second draw of the same slot.
+            var previous = fence;
+            fence = null;
+            if ((previous != null && !previous.await()) || !target.sample(slot, hardware)) {
+                Log.w("SailfishVm", "GPU 同步或纹理导入失败，回退到 Display1");
                 try { transport.shutdownInput(); transport.shutdownOutput(); } catch (IOException ignored) {}
                 hardware = null;
+                return;
             }
+            if (!synchronous) {
+                var next = new GpuFrames.Fence();
+                if (next.valid()) {
+                    fence = next;
+                    GLES30.glFlush();
+                    if (!reported) Log.i("SailfishVm", "SFOS_AHB_RELEASE=egl-fence");
+                    reported = true;
+                } else {
+                    synchronous = true;
+                    Log.w("SailfishVm", "SFOS_AHB_RELEASE=glFinish");
+                }
+            }
+            if (synchronous) GLES30.glFinish();
         } else if (pixels != null) {
             target.blit(pixels, width, height, stride, (format >>> 16 & 255) == 2, damage);
             damage.reset(0, 0);

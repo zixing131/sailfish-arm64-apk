@@ -3,6 +3,10 @@ package org.sailfishos.vmprobe;
 import android.hardware.HardwareBuffer;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
+import android.opengl.EGL14;
+import android.opengl.EGL15;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSync;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
@@ -14,6 +18,25 @@ final class GpuFrames {
     private static final int NEW_HANDLE = 16;
     private static native HardwareBuffer receive(int fd);
     static native boolean bind(HardwareBuffer buffer);
+
+    // The next slot may be drawn while the socket thread waits to release the previous one.
+    static final class Fence {
+        private static final long[] ATTRIBUTES = {EGL14.EGL_NONE};
+        private final EGLDisplay display = EGL14.eglGetCurrentDisplay();
+        private final EGLSync sync = EGL15.eglCreateSync(display, EGL15.EGL_SYNC_FENCE, ATTRIBUTES, 0);
+
+        boolean valid() { return sync != null && !sync.equals(EGL15.EGL_NO_SYNC); }
+
+        void destroy() { EGL15.eglDestroySync(display, sync); }
+
+        boolean await() {
+            try {
+                return EGL15.eglClientWaitSync(display, sync, 0, 500_000_000L) == EGL15.EGL_CONDITION_SATISFIED;
+            } finally {
+                destroy();
+            }
+        }
+    }
 
     static void listen(File path, Process process, GuestDisplay display) {
         HardwareBuffer[] buffers = new HardwareBuffer[SLOTS];
@@ -41,8 +64,8 @@ final class GpuFrames {
                         continue;
                     }
                     if (buffers[slot] == null) throw new IOException("缺少硬件缓冲句柄");
-                    display.hardware(socket, slot, buffers[slot]);
-                    // draw 和 hardware 持同一把锁，正在采样的槽只能在绘制完成后交还。
+                    Fence previous = display.hardware(socket, slot, buffers[slot]);
+                    if (previous != null && !previous.await()) throw new IOException("GPU 缓冲释放等待失败");
                     if (current >= 0) out.write(current);
                     current = slot;
                 }
@@ -50,8 +73,9 @@ final class GpuFrames {
         } catch (IOException | InterruptedException | RuntimeException | UnsatisfiedLinkError e) {
             if (process.isAlive()) Log.w("SailfishVm", "共享 GPU 缓冲不可用，回退到 Display1", e);
         } finally {
-            display.hardware(null, -1, null);
-            for (var b : buffers) if (b != null) b.close();
+            Fence last = display.hardware(null, -1, null);
+            try { if (last != null) last.await(); }
+            finally { for (var b : buffers) if (b != null) b.close(); }
         }
     }
 }

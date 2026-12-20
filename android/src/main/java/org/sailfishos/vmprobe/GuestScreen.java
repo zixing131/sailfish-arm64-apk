@@ -30,6 +30,7 @@ final class GuestScreen extends GLSurfaceView implements GLSurfaceView.Renderer 
     GuestScreen(Context context) {
         super(context);
         setEGLContextClientVersion(3);
+        setPreserveEGLContextOnPause(true);
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
         setContentDescription("Sailfish 客体画面");
@@ -119,8 +120,6 @@ final class GuestScreen extends GLSurfaceView implements GLSurfaceView.Renderer 
         } else glBindTexture(GL_TEXTURE_2D, textures[slot]);
         viewport(buffer.getWidth(), buffer.getHeight());
         draw(false);
-        // The producer must not overwrite the slot while GLES still samples it.
-        glFinish();
         if (glGetError() != GL_NO_ERROR) {
             textureWidth = 0; // Reallocate the fallback texture even if scanout dimensions match.
             return false;
