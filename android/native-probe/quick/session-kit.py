@@ -38,7 +38,7 @@ PROGRAMS = ('usr/bin/lipstick', 'usr/bin/jolla-settings', 'usr/bin/dbus-daemon',
 APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts')
 
 
-def screen_icon(path, binary):
+def write_resource(archive, path, binary):
     # The pinned phone image has 1.5x artwork. Match the 0.75x virtual output without per-frame scaling.
     if path.startswith('usr/share/themes/sailfish-default/silica/z1.5/') and path.endswith('.png'):
         from PIL import Image
@@ -46,8 +46,10 @@ def screen_icon(path, binary):
             image = source.convert('RGBA').resize((max(1, source.width // 2), max(1, source.height // 2)), Image.Resampling.LANCZOS)
             out = io.BytesIO()
             image.save(out, format='PNG')
-        return path.replace('/z1.5/', '/z0.75/'), out.getvalue()
-    return path, binary
+        path, binary = path.replace('/z1.5/', '/z0.75/'), out.getvalue()
+    # These images are already compressed; don't deflate and then inflate them on every desktop start.
+    method = zipfile.ZIP_STORED if path.endswith(('.jpg', '.png')) else zipfile.ZIP_DEFLATED
+    archive.writestr(path, binary, compress_type=method)
 
 
 def sdk_headers(kit, directory, package, digest):
@@ -197,7 +199,7 @@ def main():
             raise ValueError(f'missing desktop entries: {sorted(launchers - resources.keys())}')
         with zipfile.ZipFile(args.kit / 'desktop.zip', 'x', zipfile.ZIP_DEFLATED) as data:
             for path, binary in resources.items():
-                data.writestr(*screen_icon(path, binary))
+                write_resource(data, path, binary)
             ids = {path: name for name, path in plugins.items()}
             for path, name in ids.items():
                 if path.endswith('.so'):
@@ -206,7 +208,7 @@ def main():
                 if path.endswith('.so'):
                     data.writestr(path, ids[target])
                 elif target in resources:
-                    data.writestr(*screen_icon(path, resources[target]))
+                    write_resource(data, path, resources[target])
         print('Qt assets:', len(resources), 'plugins:', len(plugins))
     print('Extra ARM64 executables and libraries:', len(extra))
 
