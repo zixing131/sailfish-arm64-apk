@@ -31,6 +31,7 @@ private:
     QFile frames;
     uchar *pixels = nullptr;
     int writing = 0, packing = 0;
+    int radioRequest = 0;
     unsigned pressed = 0;
     std::unique_ptr<QWaylandSurfaceView> focus;
 };

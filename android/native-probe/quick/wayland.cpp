@@ -14,6 +14,8 @@
 #ifdef SFOS_SESSION
 #include <QtQml/qqmlengine.h>
 #include <QtDBus/qdbusconnection.h>
+#include <QtDBus/qdbusconnectioninterface.h>
+#include <QtDBus/qdbusreply.h>
 #include <QtDBus/qdbusvirtualobject.h>
 #include <QtDBus/qdbusmessage.h>
 #include <functional>
@@ -45,13 +47,21 @@ class Launcher final : public QDBusVirtualObject {
 public:
     explicit Launcher(QObject *parent) : QDBusVirtualObject(parent) {}
     std::function<bool(const QString &)> open;
+    std::function<bool(uint, int)> radio;
     QString introspect(const QString &) const override {
         return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"Open\">"
-                              "<arg type=\"s\" direction=\"in\"/></method></interface>");
+                              "<arg type=\"s\" direction=\"in\"/></method><method name=\"Wifi\"/>"
+                              "<method name=\"Bluetooth\"/></interface>");
     }
     bool handleMessage(const QDBusMessage &message, const QDBusConnection &bus) override {
-        if (message.interface() != "org.sailfishos.NativeQuick" || message.member() != "Open"
-                || message.signature() != "s" || !open(message.arguments().first().toString())) return false;
+        if (message.interface() != "org.sailfishos.NativeQuick") return false;
+        const auto method = message.member();
+        if (method == "Open" && message.signature() == "s") {
+            if (!open(message.arguments().first().toString())) return false;
+        } else if ((method == "Wifi" || method == "Bluetooth") && message.arguments().isEmpty()) {
+            const auto pid = bus.interface()->servicePid(message.service());
+            if (!pid.isValid() || !radio(pid.value(), method == "Wifi" ? -2 : -3)) return false;
+        } else return false;
         return !message.isReplyRequired() || bus.send(message.createReply());
     }
 };
@@ -94,8 +104,22 @@ void configureCommands() {
     replace(home + "launcher/LauncherGrid.qml", "id: launcherIcon\n",
             "id: launcherIcon\n            size: Math.min(Theme.iconSizeLauncher, Math.floor(gridview.cellWidth * 0.7))\n");
     // The current route is not a saved Sailfish credential. Show it instead of the empty-list connection hint.
+    const QByteArray hostRadio = R"qml(
+    DBusInterface {
+        id: hostRadio
+        service: "org.sailfishos.NativeQuick"
+        path: "/apps"
+        iface: "org.sailfishos.NativeQuick"
+    })qml";
+    const QString bluetooth = "usr/share/jolla-settings/pages/bluetooth/bluetoothSettings.qml";
+    replace(bluetooth, "id: root", "id: root" + hostRadio);
+    replace(bluetooth, "id: bluetoothSwitch", R"qml(id: bluetoothSwitch
+                description: root._bluetoothManager.adapters.length ? "Managed by Android" : "Tap to allow Nearby devices in Android")qml");
+    replace(bluetooth, "btTech.powered = !btTech.powered\n                    busy = true", "hostRadio.call('Bluetooth', [])");
     const QString wlan = "usr/share/jolla-settings/pages/wlan/mainpage.qml";
-    replace(wlan, "id: mainPage", "id: mainPage\n    NetworkManager { id: androidNetwork }");
+    replace(wlan, "id: mainPage", "id: mainPage\n    NetworkManager { id: androidNetwork }" + hostRadio);
+    replace(wlan, "wifiTechnology.powered = !wifiTechnology.powered", "hostRadio.call('Wifi', [])");
+    replace(wlan, "call('openConnectionNow', 'wifi')", "hostRadio.call('Wifi', [])");
     replace(wlan, "text: qsTrId(\"settings_network-ph-connect\")", R"qml(text: {
                 var route = androidNetwork.connectedWifi
                 if (!route) return qsTrId("settings_network-ph-connect")
@@ -209,6 +233,12 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
 #ifdef SFOS_SESSION
         auto *launcher = new Launcher(&client);
         launcher->open = [this](const QString &entry) { return openApplication(entry); };
+        launcher->radio = [this](uint pid, int action) {
+            auto it = applications.find("jolla-settings.desktop");
+            if (!pid || it == applications.end() || it->second.processId() != pid || !focus) return false;
+            radioRequest = action;
+            return true;
+        };
         if (!QDBusConnection::sessionBus().registerVirtualObject("/apps", launcher)) qFatal("Could not register launcher");
 #endif
         env.insert("QT_QPA_GENERIC_PLUGINS", "sfosdata");
@@ -347,6 +377,12 @@ int Session::tick(unsigned op, const quint32 *points) {
     }
     if (op && qEnvironmentVariableIsSet("SFOS_DEVICE_TESTS"))
         fprintf(stderr, "SFOS_TOUCH_MASK=%u\n", pressed);
+    if (op == 4) radioRequest = 0;
+    if (radioRequest) {
+        const int request = radioRequest;
+        radioRequest = 0;
+        return request;
+    }
     if (!changed) return -1;
     int slot = writing | (packing << 1);
     writing ^= 1;

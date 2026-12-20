@@ -23,7 +23,13 @@ int main(int argc, char **argv) {
     probe.setData(R"qml(
         import QtQml 2.2
         import Connman 0.2
+        import org.kde.bluezqt 1.0 as BluezQt
         NetworkManager {
+            property NetworkTechnology bluetooth: NetworkTechnology { path: Connman.bluetoothTechnologyPath }
+            readonly property QtObject bluez: BluezQt.Manager
+            readonly property int adapters: BluezQt.Manager.adapters.length
+            readonly property int btState: !bluetooth.available ? 0 : !adapters ? 1 : bluetooth.powered ? 3 : 2
+            readonly property bool btMatches: !adapters || (adapters === 1 && BluezQt.Manager.adapters[0].powered === bluetooth.powered)
             readonly property string routeType: defaultRoute ? defaultRoute.type : ""
             property NetworkTechnology radio: NetworkTechnology { path: Connman.wifiTechnologyPath }
             readonly property bool wifiActive: radio.available && radio.powered && radio.connected
@@ -43,6 +49,10 @@ int main(int argc, char **argv) {
     if (!manager->property("valid").toBool() || !manager->property("connected").toBool()
             || (state != "online" && state != "ready") || route.isEmpty()
             || (route == "wifi" && !manager->property("wifiActive").toBool())) return 6;
+    fprintf(stderr, "SFOS_BLUETOOTH_STATE=%d adapters=%d\n", manager->property("btState").toInt(), manager->property("adapters").toInt());
+    auto *bluez = manager->property("bluez").value<QObject *>();
+    if (!bluez || !bluez->property("initialized").toBool() || !bluez->property("operational").toBool()
+            || !manager->property("btMatches").toBool()) return 7;
     auto host = QHostInfo::fromName("releases.jolla.com");
     if (host.addresses().isEmpty()) {
         fprintf(stderr, "DNS: %s\n", qPrintable(host.errorString()));

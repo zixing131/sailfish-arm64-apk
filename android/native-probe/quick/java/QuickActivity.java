@@ -2,6 +2,9 @@ package org.sailfishos.nativequick;
 
 import android.app.Activity;
 import android.app.KeyguardManager;
+import android.content.Intent;
+import android.provider.Settings;
+import android.os.SystemClock;
 import android.os.UserManager;
 import android.graphics.Color;
 import android.os.Bundle;
@@ -39,6 +42,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     final StringBuffer checkTouches = new StringBuffer();
     volatile NativeAudio audio;
     volatile HostCamera camera;
+    private volatile HostNetwork network;
+    private long lastRelease;
     private volatile boolean resumed;
     private boolean askedCamera;
     private volatile boolean focused;
@@ -92,6 +97,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         checkKeyguard();
         resumed = !desktop || keyguard == 1;
         if (audio != null) audio.setResumed(resumed);
+        if (network != null) network.refreshRadios();
         if ((!desktop || keyguard == 1) && session.getState() == Thread.State.NEW) session.start();
         screen.onResume();
         Choreographer.getInstance().postFrameCallback(this);
@@ -109,10 +115,33 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         });
     }
 
+    private void openRadio(int message, boolean testPackage) {
+        if (!resumed || !focused || keyguard != 1 || closing || lastRelease == 0
+                || SystemClock.uptimeMillis() - lastRelease > 1500) return;
+        lastRelease = 0;
+        if (deviceChecks || testPackage) {
+            Log.i(TAG, "SFOS_RADIO_TEST_BLOCKED=" + message);
+            return;
+        }
+        try {
+            if (message == -2) startActivity(new Intent(Settings.Panel.ACTION_WIFI));
+            else if (android.os.Build.VERSION.SDK_INT >= 31 && HostNetwork.bluetooth(this) == 1)
+                requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 2);
+            else startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            android.widget.Toast.makeText(this, "请在 Android 系统设置中管理无线连接", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        if (request != 1) return;
         boolean allowed = results.length == 1 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (request == 2) {
+            if (network != null) network.refreshRadios();
+            if (!allowed) android.widget.Toast.makeText(this, "未授权附近设备，无法读取蓝牙状态", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (request != 1) return;
         android.widget.Toast.makeText(this, allowed ? "已授权，请返回旗鱼相机" : "未授权相机，可在 Android 应用设置中开启",
                 android.widget.Toast.LENGTH_SHORT).show();
     }
@@ -132,6 +161,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     @Override public void onPause() {
         Choreographer.getInstance().removeFrameCallback(this);
         resumed = false;
+        lastRelease = 0;
         if (camera != null) camera.pause();
         if (audio != null) audio.setResumed(false);
         touch.cancel();
@@ -173,6 +203,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             touch.set(point, (e.getX(i) - rect.left) / rect.width(), (e.getY(i) - rect.top) / rect.height(), down && point == id);
         }
         touch.finish(down ? id : -1, up ? id : -1);
+        if (action == MotionEvent.ACTION_UP) lastRelease = e.getEventTime();
         // Send new touches immediately instead of waiting an extra display period.
         if (ticks.availablePermits() == 0) ticks.release();
         return true;
@@ -191,7 +222,6 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
 
     private void runSession() {
         File work = null;
-        HostNetwork network = null;
         try {
             work = Files.createTempDirectory(getCacheDir().toPath(), "quick-").toFile();
             File libraryDirectory = new File(getApplicationInfo().nativeLibraryDir);
@@ -316,6 +346,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     }
                 } catch (IOException e) { if (!closing) Log.w(TAG, "Qt 日志中断", e); }
             }, "QuickLog").start();
+            boolean testPackage = new File(work, "networkcheck").isFile();
             var frame = new QuickFrame();
             var request = ByteBuffer.allocate(NativeTouch.BYTES);
             boolean started = false;
@@ -329,6 +360,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     if (desktop) {
                         int message = in.readInt();
                         if (message == -1) continue;
+                        if (message == -2 || message == -3) {
+                            runOnUiThread(() -> openRadio(message, testPackage));
+                            continue;
+                        }
                         int slot = QuickFrame.desktopSlot(message);
                         screen.publishDesktop(buffers[slot], message >> 1);
                         if (!started) {

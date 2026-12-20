@@ -160,7 +160,7 @@ bool SessionBus::start() {
             "<allow own=\"com.jolla.clock\"/><allow own=\"com.jolla.gallery\"/><allow own=\"com.jolla.camera\"/>"
             "<allow own=\"com.jolla.PinQuery\"/><allow own=\"com.jolla.lipstick\"/><allow own=\"com.nokia.mce\"/>"
             "<allow own=\"org.sailfishos.lipstick\"/><allow own=\"org.nemomobile.lipstick.screenlock\"/>"
-            "<allow own=\"org.nemomobile.devicelock\"/><allow own=\"org.ofono\"/><allow own=\"net.connman\"/>"
+            "<allow own=\"org.nemomobile.devicelock\"/><allow own=\"org.ofono\"/><allow own=\"net.connman\"/><allow own=\"org.bluez\"/>"
             "<allow send_destination=\"*\"/><allow receive_sender=\"*\"/></policy>");
     }
     if (!config.open(QIODevice::WriteOnly) || config.write(xml) != xml.size() || !config.flush()) return false;

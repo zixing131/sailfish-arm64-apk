@@ -147,6 +147,16 @@ public final class SessionChecks extends Instrumentation {
             if (!network.contains("SFOS_NETWORK_STATE=" + state + " type=" + transport + "\n"))
                 throw new AssertionError("ConnMan and Android disagree: " + network);
             report.putString("ConnMan", transport + " " + state + " verified by Sailfish QML");
+            int bluetooth = HostNetwork.bluetooth(activity);
+            String expected = "SFOS_BLUETOOTH_STATE=" + bluetooth + " adapters=" + (bluetooth >= 2 ? 1 : 0);
+            if (!network.contains(expected + "\n")) throw new AssertionError("BluezQt and Android disagree: " + network);
+            report.putString("Bluetooth", switch (bluetooth) {
+                case 0 -> "no adapter";
+                case 1 -> "hardware present, permission not granted, no adapter exposed";
+                case 2 -> "adapter off";
+                case 3 -> "adapter on";
+                default -> throw new AssertionError("invalid adapter state");
+            });
             report.putString("HTTPS", "Sailfish Qt: DNS, peer certificate, HTTP 200, repository digest verified");
             result = Activity.RESULT_OK;
         } catch (Throwable failure) {

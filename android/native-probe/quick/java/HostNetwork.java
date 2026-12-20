@@ -1,5 +1,7 @@
 package org.sailfishos.nativequick;
 
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -38,6 +40,7 @@ final class HostNetwork implements AutoCloseable {
     private final ConnectivityManager manager;
     private final WifiManager wifi;
     private final HandlerThread monitor = new HandlerThread("SailfishNetwork");
+    private final Handler handler;
     private final Path state;
     private Network active;
     private NetworkCapabilities capabilities;
@@ -93,17 +96,35 @@ final class HostNetwork implements AutoCloseable {
         env.put("SFOS_RESOLVER", path);
         monitor.start();
         try {
-            var handler = new Handler(monitor.getLooper());
+            handler = new Handler(monitor.getLooper());
             snapshot();
             manager.registerDefaultNetworkCallback(changes, handler);
             handler.post(this::snapshot); // Cover a loss between the initial read and callback registration.
             var filter = new IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION);
             filter.addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED);
+            filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
             if (android.os.Build.VERSION.SDK_INT >= 33)
-                this.context.registerReceiver(radios, filter, null, handler, Context.RECEIVER_NOT_EXPORTED);
+                // Bluetooth broadcasts originate in a separate privileged app. Ignore all broadcast extras.
+                this.context.registerReceiver(radios, filter, null, handler, Context.RECEIVER_EXPORTED);
             else this.context.registerReceiver(radios, filter, null, handler);
             new Thread(this::serve, "SailfishDNS").start();
         } catch (RuntimeException e) { close(); throw e; }
+    }
+
+    void refreshRadios() {
+        if (!closing) handler.post(this::publish);
+    }
+
+    // 0: no hardware, 1: present but not authorized, 2: off, 3: on.
+    static int bluetooth(Context context) {
+        if (!context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)) return 0;
+        if (android.os.Build.VERSION.SDK_INT >= 31 && context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) return 1;
+        try {
+            var manager = context.getSystemService(BluetoothManager.class);
+            var adapter = manager == null ? null : manager.getAdapter();
+            return adapter == null ? 0 : adapter.isEnabled() ? 3 : 2;
+        } catch (SecurityException e) { return 1; }
     }
 
     private void snapshot() {
@@ -132,7 +153,7 @@ final class HostNetwork implements AutoCloseable {
         }
         if (wifi != null) flags |= wifi.isWifiEnabled() ? 6 : 2;
         if (Settings.Global.getInt(context.getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0) != 0) flags |= 8;
-        byte[] next = {(byte)type, (byte)flags, (byte)strength};
+        byte[] next = {(byte)type, (byte)flags, (byte)strength, (byte)bluetooth(context)};
         if (Arrays.equals(next, published)) return;
         try {
             var pending = state.resolveSibling("pending");

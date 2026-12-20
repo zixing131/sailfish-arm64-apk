@@ -1,4 +1,5 @@
 #pragma once
+#include "bluez.h"
 #include <QtCore/qfile.h>
 #include <QtCore/qfilesystemwatcher.h>
 #include <QtDBus/qdbusconnection.h>
@@ -27,6 +28,7 @@ inline const QDBusArgument &operator>>(const QDBusArgument &in, BusEntry &item) 
 class Connman final : public QDBusVirtualObject {
     using Entries = QMap<QString, QVariantMap>;
     QDBusConnection bus;
+    Bluez bluez;
     QFileSystemWatcher watcher;
     QVariantMap manager;
     Entries technologies, services;
@@ -50,10 +52,11 @@ class Connman final : public QDBusVirtualObject {
     void update() {
         QFile file("connectivity/network");
         if (!file.open(QIODevice::ReadOnly)) return;
-        const auto bytes = file.read(4);
-        if (bytes.size() != 3) return;
-        const uchar kind = bytes.at(0), flags = bytes.at(1), strength = bytes.at(2);
-        if (kind > 6 || flags > 15 || (strength > 100 && strength != 255)) return;
+        const auto bytes = file.read(5);
+        if (bytes.size() != 4) return;
+        const uchar kind = bytes.at(0), flags = bytes.at(1), strength = bytes.at(2), bluetooth = bytes.at(3);
+        if (kind > 6 || flags > 15 || (strength > 100 && strength != 255) || bluetooth > 3) return;
+        bluez.update(bluetooth);
         const char *types[] = {"", "wifi", "cellular", "ethernet", "vpn", "bluetooth", "unknown"};
         const char *names[] = {"", "Wi-Fi", "Mobile data", "Ethernet", "VPN", "Bluetooth", "Network"};
         const QString type = types[kind];
@@ -65,7 +68,12 @@ class Connman final : public QDBusVirtualObject {
             tech["/net/connman/technology/wifi"] = {{"Type", "wifi"}, {"Name", "Wi-Fi"},
                 {"Powered", bool(flags & 4) || type == "wifi"}, {"Connected", type == "wifi"}};
         }
-        if (type == "cellular" || type == "ethernet" || type == "bluetooth")
+        if (bluetooth) {
+            auto &radio = tech["/net/connman/technology/bluetooth"];
+            radio = {{"Type", "bluetooth"}, {"Name", "Bluetooth"}, {"Connected", type == "bluetooth"}};
+            if (bluetooth >= 2) radio["Powered"] = bluetooth == 3;
+        }
+        if (type == "cellular" || type == "ethernet")
             tech["/net/connman/technology/" + type] = {{"Type", type}, {"Name", names[kind]}, {"Connected", true}, {"Powered", true}};
         if (kind) {
             routes[path] = {{"Type", type}, {"Name", QString("Android %1").arg(names[kind])}, {"State", state},
@@ -107,6 +115,7 @@ public:
         connect(&watcher, &QFileSystemWatcher::directoryChanged, this, [this] { update(); });
     }
     bool start() {
+        if (!bluez.start()) fprintf(stderr, "SFOS_BLUEZ=unavailable\n");
         if (!watcher.addPath("connectivity")) return false;
         update();
         return !manager.isEmpty() && bus.registerVirtualObject("/", this, QDBusConnection::SubPath) && bus.registerService("net.connman");
