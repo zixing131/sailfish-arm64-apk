@@ -40,7 +40,7 @@ final class HostNetwork implements AutoCloseable {
     private final ConnectivityManager manager;
     private final WifiManager wifi;
     private final HandlerThread monitor = new HandlerThread("SailfishNetwork");
-    private final Handler handler;
+    final Handler handler;
     private final Path state;
     private Network active;
     private NetworkCapabilities capabilities;

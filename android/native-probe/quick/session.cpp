@@ -2,6 +2,7 @@
 #include "connman.h"
 #include <QtCore/qdir.h>
 #include <QtCore/qfile.h>
+#include <QtCore/qfilesystemwatcher.h>
 #include <QtCore/qvariant.h>
 #include <QtDBus/qdbusconnection.h>
 #include <QtDBus/qdbusmessage.h>
@@ -52,11 +53,36 @@ public:
     }
 };
 
-// Only the display and input state of our Android window belong on this private device bus.
+// Only Android can change the device's charging and power-saving policies.
 class Display : public QDBusVirtualObject {
     QDBusConnection bus;
     QDBusServiceWatcher compositor;
     bool visible = true;
+    QFileSystemWatcher powerWatcher;
+    QVariantMap power;
+    void updatePower() {
+        QFile file("power/state");
+        if (!file.open(QIODevice::ReadOnly)) return;
+        const auto data = file.read(5);
+        if (data.size() != 4) return;
+        const int level = qint8(data.at(0)), status = uchar(data.at(1)), plugged = qint8(data.at(2)), flags = uchar(data.at(3));
+        if (level < -1 || level > 100 || status < 1 || status > 5 || plugged < -1 || plugged > 15 || flags > 3) return;
+        const char *states[] = {"unknown", "unknown", "charging", "discharging", "not_charging", "full"};
+        const QString charge = level < 0 ? "unknown" : status == 5 ? "full" : !level ? "empty" : flags & 1 ? "low" : "ok";
+        const QString source = plugged == 2 ? "usb" : plugged == 4 ? "wireless" : plugged > 0 ? "other" : "none";
+        QVariantMap next{{"battery_level", level}, {"battery_state", states[status]}, {"battery_status", charge},
+                         {"charger_state", plugged < 0 ? "unknown" : plugged ? "on" : "off"},
+                         {"charger_type", source}, {"psm_state", bool(flags & 2)}};
+        if (!power.isEmpty()) {
+            for (auto it = next.cbegin(); it != next.cend(); ++it) {
+                if (power.value(it.key()) == it.value()) continue;
+                auto signal = QDBusMessage::createSignal("/com/nokia/mce/signal", "com.nokia.mce.signal", it.key() + "_ind");
+                signal << it.value();
+                bus.send(signal);
+            }
+        }
+        power.swap(next);
+    }
     void showLockScreen() {
         auto show = QDBusMessage::createMethodCall("org.nemomobile.lipstick", "/screenlock",
                                                    "org.nemomobile.lipstick.screenlock", "tklock_open");
@@ -81,6 +107,9 @@ public:
     Display(const QDBusConnection &connection, QObject *parent)
         : QDBusVirtualObject(parent), bus(connection),
           compositor("org.nemomobile.compositor", bus, QDBusServiceWatcher::WatchForRegistration) {
+        connect(&powerWatcher, &QFileSystemWatcher::directoryChanged, this, [this] { updatePower(); });
+        if (!powerWatcher.addPath("power")) fprintf(stderr, "SFOS_BATTERY_WATCH=unavailable\n");
+        updatePower();
         connect(&compositor, &QDBusServiceWatcher::serviceRegistered, this, [this](const QString &service) {
             auto update = QDBusMessage::createMethodCall(service, "/", service, "setUpdatesEnabled");
             update << true;
@@ -100,6 +129,13 @@ public:
     bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override {
         if (message.interface() != "com.nokia.mce.request") return false;
         const auto method = message.member();
+        if (method.startsWith("get_") && message.arguments().isEmpty()) {
+            auto value = power.constFind(method.mid(4));
+            if (value != power.cend()) return connection.send(message.createReply(value.value()));
+            if (method == "get_charging_suspendable") return connection.send(message.createReply(QVariant(false)));
+            if (method == "get_forced_charging" || method == "get_charging_state")
+                return connection.send(message.createReply(QStringLiteral("unknown")));
+        }
         if (method == "get_display_status") return connection.send(message.createReply(visible ? QStringLiteral("on") : QStringLiteral("off")));
         if (method == "tklock_callback") return !message.isReplyRequired() || connection.send(message.createReply());
         if (method == "req_display_state_off") {

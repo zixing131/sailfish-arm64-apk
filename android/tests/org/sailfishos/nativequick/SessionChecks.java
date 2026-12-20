@@ -4,11 +4,14 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
+import android.os.BatteryManager;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -157,6 +160,22 @@ public final class SessionChecks extends Instrumentation {
                 case 3 -> "adapter on";
                 default -> throw new AssertionError("invalid adapter state");
             });
+            if (HostPower.percent(1, 3) != 33 || HostPower.percent(3, 8) != 38 || HostPower.percent(0, 100) != 0
+                    || HostPower.percent(1, 0) != -1 || HostPower.percent(101, 100) != -1 || HostPower.percent(-1, 100) != -1)
+                throw new AssertionError("battery percentage conversion");
+            var battery = activity.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            int percent = activity.getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+            int power = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1) - 1;
+            int source = switch (battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)) {
+                case 0 -> 0;
+                case BatteryManager.BATTERY_PLUGGED_USB -> 1;
+                case BatteryManager.BATTERY_PLUGGED_WIRELESS -> 5;
+                default -> 6;
+            };
+            boolean saving = activity.getSystemService(PowerManager.class).isPowerSaveMode();
+            String powerState = percent + ":" + power + ":" + source + ":" + saving;
+            if (!network.contains("SFOS_POWER=" + powerState + "\n")) throw new AssertionError("battery mismatch: " + network);
+            report.putString("power", "Sailfish and Android agree: percent:state:source:saver=" + powerState);
             report.putString("HTTPS", "Sailfish Qt: DNS, peer certificate, HTTP 200, repository digest verified");
             result = Activity.RESULT_OK;
         } catch (Throwable failure) {

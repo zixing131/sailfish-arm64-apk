@@ -225,6 +225,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
 
     private void runSession() {
         File work = null;
+        HostPower power = null;
         try {
             work = Files.createTempDirectory(getCacheDir().toPath(), "quick-").toFile();
             File libraryDirectory = new File(getApplicationInfo().nativeLibraryDir);
@@ -301,6 +302,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 env.put("SFOS_DESKTOP", "1");
                 if (deviceChecks) env.put("SFOS_DEVICE_TESTS", "1");
                 network = new HostNetwork(this, work, env);
+                try { power = new HostPower(this, work, network.handler); }
+                catch (IOException | SecurityException e) { Log.w(TAG, "电池状态不可用", e); }
                 try { camera = new HostCamera(this, work); }
                 catch (IOException | RuntimeException e) { Log.w(TAG, "相机服务不可用", e); }
                 env.put("HOME", getFilesDir().getPath());
@@ -402,6 +405,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             }
             if (camera != null) camera.close();
             if (audio != null) audio.close();
+            if (power != null) power.close();
             if (network != null) network.close();
             if (work != null) {
                 try (var paths = Files.walk(work.toPath())) {

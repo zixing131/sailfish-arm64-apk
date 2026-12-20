@@ -24,7 +24,19 @@ int main(int argc, char **argv) {
         import QtQml 2.2
         import Connman 0.2
         import org.kde.bluezqt 1.0 as BluezQt
+        import org.nemomobile.systemsettings 1.0
+        import Nemo.Mce 1.0
         NetworkManager {
+            property BatteryStatus battery: BatteryStatus {}
+            property MceBatteryLevel gauge: MceBatteryLevel {}
+            property MceBatteryState power: MceBatteryState {}
+            property MceChargerState cable: MceChargerState {}
+            property MceChargerType charger: MceChargerType {}
+            property McePowerSaveMode saving: McePowerSaveMode {}
+            readonly property bool powerReady: gauge.valid && power.valid && cable.valid && charger.valid && saving.valid
+                                               && gauge.percent === battery.chargePercentage
+                                               && (battery.chargerStatus === BatteryStatus.Connected) === cable.charging
+            readonly property string powerState: [gauge.percent, power.value, charger.type, saving.active].join(":")
             property NetworkTechnology bluetooth: NetworkTechnology { path: Connman.bluetoothTechnologyPath }
             readonly property QtObject bluez: BluezQt.Manager
             readonly property int adapters: BluezQt.Manager.adapters.length
@@ -53,6 +65,8 @@ int main(int argc, char **argv) {
     auto *bluez = manager->property("bluez").value<QObject *>();
     if (!bluez || !bluez->property("initialized").toBool() || !bluez->property("operational").toBool()
             || !manager->property("btMatches").toBool()) return 7;
+    fprintf(stderr, "SFOS_POWER=%s\n", qPrintable(manager->property("powerState").toString()));
+    if (!manager->property("powerReady").toBool()) return 8;
     auto host = QHostInfo::fromName("releases.jolla.com");
     if (host.addresses().isEmpty()) {
         fprintf(stderr, "DNS: %s\n", qPrintable(host.errorString()));
