@@ -23,7 +23,7 @@ public:
     bool changed = false;
 private:
     QWaylandOutput output;
-    Child client, wizard;
+    Child client, wizard, keyboard;
     std::map<QString, Child> applications;
     void startWizard();
     void launch(QProcess &process, const QString &binary);

@@ -11,6 +11,7 @@ import java.util.regex.Pattern;
 import java.util.zip.ZipInputStream;
 
 final class DesktopFiles {
+    private static final String KEYBOARD = "usr/share/maliit/plugins/com/";
     private static final Pattern LOCAL_IMPORT = Pattern.compile("(?m)^import \"([a-zA-Z0-9_./-]+)\"");
     private DesktopFiles() {}
 
@@ -20,7 +21,8 @@ final class DesktopFiles {
         try (var zip = new ZipInputStream(new BufferedInputStream(stream))) {
             for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                 String name = entry.getName();
-                if (!(name.startsWith("usr/share/") || name.startsWith("usr/lib64/qt5/") || name.startsWith("etc/dconf/db/"))
+                if (!(name.startsWith("usr/share/") || name.startsWith("usr/lib64/qt5/") || name.startsWith("etc/dconf/db/")
+                        || name.equals("usr/lib64/maliit/plugins/jolla-keyboard.qml"))
                         || name.contains("..") || name.contains("\\") || entry.isDirectory())
                     throw new IOException("非法资源路径: " + name);
                 Path file = root.resolve(name);
@@ -36,11 +38,11 @@ final class DesktopFiles {
                 } else {
                     try (var out = Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE_NEW)) {
                         // Qt 5.6 probes sibling QML types with POSIX stat, outside the Qt file engine.
-                        if (name.endsWith(".qml") && (name.startsWith("usr/share/jolla-")
-                                || name.startsWith("usr/share/lipstick-jolla-home-qt5/eventsview/weather/"))) {
+                        boolean relocate = name.startsWith("usr/share/jolla-") || name.startsWith(KEYBOARD);
+                        if (name.endsWith(".qml") && (relocate || name.startsWith("usr/share/lipstick-jolla-home-qt5/eventsview/weather/"))) {
                             String dir = file.getParent().toUri().toASCIIString();
                             out.write(("import \"" + dir + "\"\n").getBytes(StandardCharsets.UTF_8));
-                            if (name.startsWith("usr/share/jolla-")) {
+                            if (relocate) {
                                 var bytes = new java.io.ByteArrayOutputStream();
                                 for (int n; (n = zip.read(chunk)) != -1;) {
                                     budget -= n;
@@ -50,7 +52,8 @@ final class DesktopFiles {
                                 String qml = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
                                 var imports = LOCAL_IMPORT.matcher(qml);
                                 var relocated = new StringBuffer();
-                                Path app = root.resolve(root.relativize(file).subpath(0, 3));
+                                Path app = name.startsWith(KEYBOARD) ? root.resolve(KEYBOARD)
+                                        : root.resolve(root.relativize(file).subpath(0, 3));
                                 while (imports.find()) {
                                     Path path = file.getParent().resolve(imports.group(1)).normalize();
                                     if (!path.startsWith(app)) throw new IOException("QML 导入越界: " + name);

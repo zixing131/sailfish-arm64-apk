@@ -15,6 +15,7 @@ if [[ $(uname -m) != aarch64 ]]; then runner=("${QEMU_AARCH64:-qemu-aarch64}"); 
 "${cxx[@]}" -shared -Wl,-z,defs -I"$kit" "$source_dir/shm.cpp" "${common[@]}" -l:libGLESv2.so.2 -o "$kit/lib/libsfosshm.so"
 if [[ -f $kit/desktop.zip ]]; then
     "${cxx[@]}" -shared -Wl,-z,defs,-soname,libnss_sfos.so.2 "$source_dir/resolver.cpp" -o "$kit/lib/libnss_sfos.so.2"
+    "${cxx[@]}" -shared -Wl,-z,defs -pthread "$source_dir/contacts-ipc.cpp" -o "$kit/lib/libsfoscontacts.so"
     "${cxx[@]}" -pie -I"$qt/QtNetwork" "$source_dir/networkcheck.cpp" \
         -l:libQt5Qml.so.5 -l:libQt5Network.so.5 -l:libQt5Core.so.5 -o "$kit/tools/networkcheck"
     media=(-I"$qt/QtMultimedia" -I"$qt/QtNetwork")
@@ -26,8 +27,10 @@ if [[ -f $kit/desktop.zip ]]; then
     "${cxx[@]}" -pie -DQT_NO_KEYWORDS -I"$kit/include/glib-2.0" -I"$kit/include/tinysparql-3.0" "$source_dir/pictures.cpp" \
         -l:libtinysparql-3.0.so.0 -l:libgio-2.0.so.0 -l:libgobject-2.0.so.0 -l:libglib-2.0.so.0 \
         -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -o "$kit/lib/pictures"
-    "${cxx[@]}" -pie -I"$qt/QtNetwork" "$source_dir/gallerycheck.cpp" \
-        -l:libQt5Qml.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -o "$kit/tools/gallerycheck"
+    for check in gallerycheck contactscheck; do
+        "${cxx[@]}" -pie -I"$qt/QtNetwork" "$source_dir/$check.cpp" \
+            -l:libQt5Qml.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -o "$kit/tools/$check"
+    done
     paths=(-I"$qt/QtNetwork" -I"$kit/mkspecs/linux-g++" -I"$qt/QtCore/5.6.3" -I"$qt/QtCore/5.6.3/QtCore" -I"$qt/QtGui/5.6.3")
     "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
         "${includes[@]}" "${paths[@]}" "$source_dir/assets.cpp" -o "$kit/assets.moc"

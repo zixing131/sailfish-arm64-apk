@@ -45,7 +45,20 @@ public final class DesktopFilesTest {
                 DesktopFiles.unpack(bundle(page, "import \"../../../other\""), Files.createTempDirectory(base, "bad"), base);
                 throw new AssertionError("cross-application import");
             } catch (IOException expected) { }
-            for (String path : new String[]{"usr/share/../../../escape", "/absolute", "usr/lib64/qt5/qml/a.so"}) {
+            var keyboard = Files.createDirectory(base.resolve("keyboard"));
+            String plugin = "usr/lib64/maliit/plugins/jolla-keyboard.qml";
+            DesktopFiles.unpack(bundle(plugin, "Item {}"), keyboard, base);
+            assert Files.readString(keyboard.resolve(plugin)).equals("Item {}");
+            var layout = Files.createDirectory(base.resolve("layout"));
+            String row = "usr/share/maliit/plugins/com/jolla/SpacebarRowDeadKey.qml";
+            DesktopFiles.unpack(bundle(row, "import \"..\"\nItem {}"), layout, base);
+            assert Files.readString(layout.resolve(row)).contains(layout.resolve("usr/share/maliit/plugins/com").toUri().toASCIIString());
+            try {
+                DesktopFiles.unpack(bundle(row, "import \"../..\""), Files.createTempDirectory(base, "bad"), base);
+                throw new AssertionError("keyboard import outside its tree");
+            } catch (IOException expected) { }
+            for (String path : new String[]{"usr/share/../../../escape", "/absolute", "usr/lib64/qt5/qml/a.so",
+                    "usr/lib64/maliit/plugins/untrusted.qml"}) {
                 try {
                     DesktopFiles.unpack(bundle(path, "../outside"), Files.createTempDirectory(base, "bad"), base);
                     throw new AssertionError(path);

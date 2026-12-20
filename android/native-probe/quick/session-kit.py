@@ -35,7 +35,7 @@ def mesa(lib):
             (lib / dest).write_bytes(rpm.extractfile('./usr/lib64/' + member).read())
 
 PROGRAMS = ('usr/bin/lipstick', 'usr/bin/jolla-settings', 'usr/bin/dbus-daemon', 'usr/sbin/mce')
-APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera')
+APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts')
 
 
 def screen_icon(path, binary):
@@ -97,7 +97,7 @@ def main():
     modules = ('libprotocol-native.so', 'module-native-protocol-unix.so', 'module-pipe-sink.so', 'module-suspend-on-idle.so')
     programs = PROGRAMS
     if args.desktop:
-        programs += ('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/jolla-startupwizard',
+        programs += ('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/jolla-startupwizard', 'usr/bin/maliit-server',
                      'usr/lib64/tinysparql-3.0/libtracker-parser-libicu.so',
                      'usr/lib64/gio/modules/libdconfsettings.so', 'usr/bin/pulseaudio', 'usr/bin/pacat', 'usr/bin/curl')
         programs += tuple('usr/lib64/pulse-17.0/modules/' + name for name in modules)
@@ -129,7 +129,9 @@ def main():
                     continue
                 plugin = False
                 if args.desktop and path.startswith(app_dirs + ('usr/share/lipstick/', 'usr/share/lipstick-jolla-home-qt5/',
-                        'usr/share/jolla-startupwizard/', 'usr/share/sailfish-tutorial/',
+                        'usr/share/jolla-startupwizard/', 'usr/share/sailfish-tutorial/', 'usr/share/maliit/plugins/com/jolla/',
+                        'usr/lib64/maliit/plugins/jolla-keyboard.qml', 'usr/lib64/qt5/plugins/contacts/',
+                        'usr/lib64/qt5/plugins/platforminputcontexts/libmaliitplatforminputcontextplugin.so',
                         'usr/share/themes/', 'usr/share/icons/hicolor/', 'usr/share/ambience/',
                         'usr/share/translations/', 'usr/lib64/qt5/qml/', 'usr/lib64/qt5/plugins/imageformats/',
                         'usr/lib64/qt5/plugins/sqldrivers/', 'usr/share/glib-2.0/schemas/')):
@@ -181,10 +183,14 @@ def main():
     if args.desktop:
         for name in ('usr/share/lipstick-jolla-home-qt5/compositor.qml', 'usr/share/lipstick-jolla-home-qt5/main.qml',
                      'usr/share/jolla-settings/settings.qml', 'usr/share/jolla-clock/clock.qml',
-                     'usr/share/jolla-gallery/gallery.qml', 'usr/share/jolla-camera/camera.qml',
+                     'usr/share/jolla-gallery/gallery.qml', 'usr/share/jolla-camera/camera.qml', 'usr/share/jolla-contacts/contacts.qml',
+                     'usr/lib64/maliit/plugins/jolla-keyboard.qml', 'usr/share/maliit/plugins/com/jolla/layouts/en.qml',
                      'usr/lib64/qt5/qml/Sailfish/Silica/qmldir'):
             if name not in resources:
                 raise ValueError(f'missing resource {name}')
+        for name in ('contacts/libqtcontacts_sqlite.so', 'platforminputcontexts/libmaliitplatforminputcontextplugin.so'):
+            if 'usr/lib64/qt5/plugins/' + name not in plugins.values():
+                raise ValueError(f'missing desktop plugin {name}')
         if launchers - resources.keys():
             raise ValueError(f'missing desktop entries: {sorted(launchers - resources.keys())}')
         with zipfile.ZipFile(args.kit / 'desktop.zip', 'x', zipfile.ZIP_DEFLATED) as data:

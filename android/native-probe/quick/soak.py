@@ -21,8 +21,8 @@ def processes(app, listing):
 
 def sample(app, shell):
     cpu = processes(app, shell('ps', '-A', '-o', 'PID,TIME,ARGS'))
-    if len(cpu) != 8:
-        raise RuntimeError('expected Android activity, six desktop children and Settings')
+    if len(cpu) != 9:
+        raise RuntimeError('expected Android activity, six desktop children, keyboard and Settings')
     pss = 0
     for pid in cpu:
         info = shell('dumpsys', 'meminfo', str(pid))

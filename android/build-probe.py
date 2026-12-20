@@ -248,7 +248,7 @@ def main():
                                 '5392d254e84c436e96783bcb6ffffe429d6b24c7ad00490f23f06f66c4769fb6')
             add_native(apk, args.vince, src, verify_elf, deb_payload(runtime) if runtime else None, args.quick)
             if args.device_tests:
-                for check in ('networkcheck', 'cameracheck', 'gallerycheck'):
+                for check in ('networkcheck', 'cameracheck', 'gallerycheck', 'contactscheck'):
                     binary = (args.quick / 'tools' / check).read_bytes()
                     verify_elf(binary, check)
                     apk.writestr('lib/arm64-v8a/libsf_' + check + '.so', binary, zipfile.ZIP_DEFLATED)

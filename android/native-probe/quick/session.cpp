@@ -136,6 +136,7 @@ public:
             if (method == "get_forced_charging" || method == "get_charging_state")
                 return connection.send(message.createReply(QStringLiteral("unknown")));
         }
+        if (method == "keyboard_available_state_req") return connection.send(message.createReply(QStringLiteral("not-available")));
         if (method == "get_display_status") return connection.send(message.createReply(visible ? QStringLiteral("on") : QStringLiteral("off")));
         if (method == "tklock_callback") return !message.isReplyRequired() || connection.send(message.createReply());
         if (method == "req_display_state_off") {
@@ -194,7 +195,9 @@ bool SessionBus::start() {
         xml.replace("</policy>", "<allow own=\"ca.desrt.dconf\"/><allow own=\"org.nemomobile.lipstick\"/><allow own=\"org.nemomobile.compositor\"/>"
             "<allow own=\"org.freedesktop.Notifications\"/><allow own=\"com.jolla.settings\"/><allow own=\"ui.jolla.startupwizard\"/>"
             "<allow own=\"com.jolla.clock\"/><allow own=\"com.jolla.gallery\"/><allow own=\"com.jolla.camera\"/>"
-            "<allow own=\"org.freedesktop.Tracker3.Miner.Files\"/>"
+            "<allow own=\"org.freedesktop.Tracker3.Miner.Files\"/><allow own=\"com.jolla.contacts.ui\"/>"
+            "<allow own=\"org.maliit.server\"/><allow own=\"com.jolla.keyboard\"/>"
+            "<allow own_prefix=\"com.nokia.commhistory\"/><allow own_prefix=\"org.nemomobile.contacts.sqlite\"/>"
             "<allow own=\"com.jolla.PinQuery\"/><allow own=\"com.jolla.lipstick\"/><allow own=\"com.nokia.mce\"/>"
             "<allow own=\"org.sailfishos.lipstick\"/><allow own=\"org.nemomobile.lipstick.screenlock\"/>"
             "<allow own=\"org.nemomobile.devicelock\"/><allow own=\"org.ofono\"/><allow own=\"net.connman\"/><allow own=\"org.bluez\"/>"

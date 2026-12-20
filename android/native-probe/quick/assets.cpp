@@ -83,7 +83,7 @@ public:
         // Load fallback catalogs from their real path so qtTrId does not show untranslated keys.
         const auto app = QFileInfo(QCoreApplication::arguments().first()).fileName();
         if (app == "jolla-gallery" && !index.start()) fprintf(stderr, "SFOS_PICTURES=unavailable\n");
-        if (app == "jolla-clock" || app == "jolla-gallery" || app == "jolla-camera") {
+        if (app == "jolla-clock" || app == "jolla-gallery" || app == "jolla-camera" || app == "jolla-contacts") {
             const auto catalog = app == "jolla-camera" ? app : app.mid(6);
             auto *translator = new QTranslator(this);
             if (translator->load(root + "/usr/share/translations/" + catalog + "_eng_en.qm"))
@@ -118,7 +118,8 @@ public:
     QAbstractFileEngine *create(const QString &file) const override {
         if (!file.startsWith("/usr/")) return nullptr;
         const auto path = QDir::cleanPath(file);
-        if (!path.startsWith("/usr/share/") && !path.startsWith("/usr/lib64/qt5/")) return nullptr;
+        if (!path.startsWith("/usr/share/") && !path.startsWith("/usr/lib64/qt5/")
+                && !path.startsWith("/usr/lib64/maliit/")) return nullptr;
         return new ResourceDirectory(root + path);
     }
 };

@@ -63,13 +63,19 @@ public final class SessionChecks extends Instrumentation {
         var session = activity.checkRuntime;
         var cmd = new ArrayList<>(session.command());
         cmd.set(2, new File(session.directory(), program).getPath());
+        if (program.equals("contactscheck"))
+            cmd.addAll(2, java.util.List.of("--preload", new File(session.directory(), "libsfoscontacts.so").getPath()));
         cmd.addAll(java.util.List.of(options));
         var builder = new ProcessBuilder(cmd).directory(session.directory()).redirectErrorStream(true);
         builder.environment().clear();
         builder.environment().putAll(session.environment());
-        if (program.equals("gallerycheck")) {
-            builder.environment().put("HOME", new File(session.directory(), "gallery-test").getPath());
+        if (program.equals("gallerycheck") || program.equals("contactscheck")) {
+            String folder = program.equals("gallerycheck") ? "gallery-test" : "contacts-test";
+            var root = new File(session.directory(), folder).getPath();
+            for (String name : new String[]{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"})
+                builder.environment().put(name, root);
             builder.environment().put("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + new File(session.directory(), "user-bus"));
+            builder.environment().put("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + new File(session.directory(), "device-bus"));
         }
         var process = builder.start();
         try {
@@ -145,6 +151,11 @@ public final class SessionChecks extends Instrumentation {
             report.putString("jpegStorage", "8x6 generated bitmap saved and decoded, no sensor access");
             if (!runChild("gallerycheck", null).contains("SFOS_GALLERY=verified")) throw new AssertionError("gallery readback");
             report.putString("gallery", "QtDocGallery: metadata, JPEG, removal and reappearance verified");
+            Files.createDirectory(activity.checkRuntime.directory().toPath().resolve("contacts-test"));
+            if (!runChild("contactscheck", null, "write").contains("SFOS_CONTACT_WRITTEN")
+                    || !runChild("contactscheck", null, "read").contains("SFOS_CONTACT_READ"))
+                throw new AssertionError("contacts database did not persist");
+            report.putString("contacts", "PeopleModel persisted a private fixture across two processes");
             String network = runChild("networkcheck", null);
             if (!network.contains("SFOS_DNS_TLS=verified")) throw new AssertionError("HTTPS not verified");
             var manager = activity.getSystemService(ConnectivityManager.class);

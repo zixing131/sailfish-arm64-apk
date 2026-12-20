@@ -40,13 +40,26 @@ adb install -r android/.probe-build/sailfish-native-desktop.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 ```
 
-跨机构建时，还要取回 `lib/libsfosdata.so`、`lib/libsfoscamera.so`、`lib/libnss_sfos.so.2`、`lib/pictures` 和测试用的 `tools/networkcheck`、`tools/cameracheck`、`tools/gallerycheck`。制备目录和 APK 含本地镜像的专有组件，仅供本机测试，不上传。`org.sailfishos.nativedesktop` 和图形测试、虚拟机使用不同的数据目录。桌面要求 Android 已设置安全锁屏并由宿主解锁；私有会话只读取锁屏状态，不处理或保存宿主密码，不提供修改凭据的接口。
+跨机构建时，还要取回 `lib/libsfosdata.so`、`lib/libsfoscamera.so`、`lib/libsfoscontacts.so`、`lib/libnss_sfos.so.2`、`lib/pictures` 和测试用的 `tools/networkcheck`、`tools/cameracheck`、`tools/gallerycheck`、`tools/contactscheck`。制备目录和 APK 含本地镜像的专有组件，仅供本机测试，不上传。`org.sailfishos.nativedesktop` 和图形测试、虚拟机使用不同的数据目录。桌面要求 Android 已设置安全锁屏并由宿主解锁；私有会话只读取锁屏状态，不处理或保存宿主密码，不提供修改凭据的接口。
 
 1. 监督进程启动私有用户及设备 D-Bus、dconf，提供显示与输入状态、只读 Android 锁屏状态和空的调制解调器列表。电池电量、充电连接与电源类型、充放电和省电模式来自 Android，按 MCE 设备服务接口发布初值与变更。测不到电量时隐藏图标，不推断充电阈值或允许应用更改充电策略。它不会启动手机硬件守护进程，不占用 Android 的 SIM 卡和系统总线。
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
 3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。首次使用约需要解包 80 MiB 数据。
-4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery` 和 `jolla-camera`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
+4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera` 和 `jolla-contacts`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
 5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
+
+### 屏幕键盘与联系人
+
+首个内层应用或向导启动时，监督进程在会话私有路径启动一个 `maliit-server`，运行镜像中的原版 Jolla 键盘。应用通过 Maliit 输入上下文接收按键，未接入 Android 剪贴板、实体键盘或系统输入法。当前只验证了英文布局。
+
+People 使用原版 QtContacts SQLite 引擎，数据在 APK 私有目录内，不要求手机通讯录权限。Android 不提供所需的 System V 进程间通信接口。只有联系人进程使用 `libsfoscontacts.so`，为数据库的同步和异步线程提供进程内信号量、临时内存和附加计数。它不提供跨进程共享；在接入消息或其他并发联系人写入方之前必须扩展此实现。仪器测试在临时目录分两次启动 `contactscheck`，验证同一个测试联系人在退出和重开后仍可读取。
+
+在 Linux 构建机上可独立检查信号量、超时和临时映射：
+
+```sh
+c++ -std=c++14 -pthread android/native-probe/quick/contacts-ipc.cpp android/native-probe/quick/contacts-ipc-test.cpp -o android/.probe-build/contacts-ipc-test
+android/.probe-build/contacts-ipc-test
+```
 
 ### 相机（实验性）
 
@@ -80,7 +93,7 @@ adb install -r android/.probe-build/sailfish-native-desktop.apk
 
 ### 桌面真机回归
 
-先完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认应用顺序、空白图库和时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本会检查四个图标，第一轮还会启动时钟和图库、恢复原设置进程，五轮均检查退出清理。它不打开相机；测试截图只放在新的本地目录，不要上传。
+先完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认应用顺序、空白的私有联系人和图库、时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本会检查五个图标，第一轮还会启动时钟、图库和联系人，使用原版键盘输入 `Test`、退格并取消编辑，再恢复原设置进程。五轮均检查退出清理。它不打开相机；测试截图只放在新的本地目录，不要上传。
 
 ```sh
 python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/rounds

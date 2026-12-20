@@ -31,7 +31,10 @@ constexpr int desktopHeight = 720, frameBytes = width * desktopHeight * 4;
 
 QStringList commandFor(const QString &binary) {
     const auto dir = QDir::current();
-    return {dir.absoluteFilePath("launch-" + binary), "--inhibit-cache", dir.absoluteFilePath(binary)};
+    QStringList command{dir.absoluteFilePath("launch-" + binary), "--inhibit-cache"};
+    if (binary == "jolla-contacts") command << "--preload" << dir.absoluteFilePath("libsfoscontacts.so");
+    command << dir.absoluteFilePath(binary);
+    return command;
 }
 
 // The original Exec lines identify this image. Never execute a command supplied by a desktop file or caller.
@@ -40,6 +43,7 @@ const struct { const char *binary; const char *original; } bundled[] = {
     {"jolla-clock", "/usr/bin/sailjail -p jolla-clock.desktop /usr/bin/jolla-clock"},
     {"jolla-gallery", "/usr/bin/sailjail -p jolla-gallery.desktop /usr/bin/jolla-gallery"},
     {"jolla-camera", "/usr/bin/invoker --type=silica-media,silica-qt5 -A -- /usr/bin/jolla-camera"},
+    {"jolla-contacts", "/usr/bin/sailjail -p jolla-contacts.desktop /usr/bin/jolla-contacts"},
 };
 
 #ifdef SFOS_SESSION
@@ -103,6 +107,13 @@ void configureCommands() {
             androidApps.call("Open", [item.filePath.split('/').pop()]))qml");
     replace(home + "launcher/LauncherGrid.qml", "id: launcherIcon\n",
             "id: launcherIcon\n            size: Math.min(Theme.iconSizeLauncher, Math.floor(gridview.cellWidth * 0.7))\n");
+    // Silica resolves dotted page names to system paths. Qt probes their sibling types outside the file engine.
+    const auto rootUrl = QUrl::fromLocalFile(dir.absolutePath()).toEncoded();
+    replace("usr/lib64/qt5/qml/Sailfish/Silica/PageStack.qml", "source = root.resolveImportPage(source)",
+            "source = root.resolveImportPage(source)\n"
+            "var pageUrl = String(source), base = '/usr/lib64/qt5/qml/'\n"
+            "if (pageUrl.indexOf('file://' + base) === 0 || pageUrl.indexOf(base) === 0)\n"
+            "    source = '" + rootUrl + "' + pageUrl.slice(pageUrl.indexOf(base))");
     // The Android device has no Sailfish hardware profile. Let the real battery reading determine visibility.
     replace("usr/lib64/qt5/qml/Sailfish/Lipstick/BatteryStatusIndicator.qml",
             "visible: deviceInfo.hasFeature(DeviceInfo.FeatureBattery)", "visible: batteryStatus.chargePercentage >= 0");
@@ -274,6 +285,18 @@ void Session::launch(QProcess &process, const QString &binary) {
     auto env = client.processEnvironment();
     env.insert("WAYLAND_DISPLAY", "sfos-desktop");
     env.remove("QT_WAYLAND_HARDWARE_INTEGRATION");
+    const auto dir = QDir::current();
+    const auto address = "unix:path=" + dir.absoluteFilePath("text-input");
+    if (keyboard.state() == QProcess::NotRunning) {
+        auto input = env;
+        input.insert("QML2_IMPORT_PATH", dir.absoluteFilePath("usr/share/maliit/plugins") + ":" + env.value("QML2_IMPORT_PATH"));
+        keyboard.setProcessEnvironment(input);
+        keyboard.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        keyboard.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
+                       {"--inhibit-cache", dir.absoluteFilePath("maliit-server"), "-override-address", address});
+    }
+    env.insert("QT_IM_MODULE", "Maliit");
+    env.insert("MALIIT_SERVER_ADDRESS", address);
     process.setProcessEnvironment(env);
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     auto command = commandFor(binary);
@@ -322,6 +345,7 @@ Session::~Session() {
     };
     for (auto &app : applications) stop(app.second);
     stop(wizard);
+    stop(keyboard);
     stop(client);
     focus.reset();
 }

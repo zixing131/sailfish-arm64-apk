@@ -71,19 +71,44 @@ def main():
                 if f'/{APP}/' in line and ' --inhibit-cache ' in line]
 
     def open_app(drawer, app, stage=None):
-        # Check all four calibrated icons: clock, gallery and settings all contain orange.
+        # Check the full layout: clock, gallery and settings all contain orange.
         icons = {
-            'camera': (63, lambda r, g, b: r < 54 and g < 105 and b > 117, 300),
-            'clock': (164, lambda r, g, b: min(r, g) > 221 and 140 < b < 215, 1400),
-            'gallery': (266, lambda r, g, b: r > 190 and 35 < g < 108 and b < 106, 1200),
-            'settings': (367, lambda r, g, b: r > 220 and 116 < g < 218 and b < 88, 1600),
+            'camera': (63, 114, lambda r, g, b: r < 54 and g < 105 and b > 117, 300),
+            'clock': (164, 114, lambda r, g, b: min(r, g) > 221 and 140 < b < 215, 1400),
+            'gallery': (266, 114, lambda r, g, b: r > 190 and 35 < g < 108 and b < 106, 1200),
+            'contacts': (367, 114, lambda r, g, b: r > 180 and g < 65 and 40 < b < 110, 2500),
+            'settings': (63, 255, lambda r, g, b: r > 220 and 116 < g < 218 and b < 88, 1600),
         }
-        for name, (x, color, minimum) in icons.items():
-            assert count(drawer, (x - 35, 79, x + 35, 149), color) > minimum, f'{name} icon missing'
-        gesture('tap', round(icons[app][0] * 1216 / 430), 320)
-        image = capture(stage or app, 2.5)
+        for name, (x, y, color, minimum) in icons.items():
+            assert count(drawer, (x - 35, y - 35, x + 35, y + 35), color) > minimum, f'{name} icon missing'
+        x, y = icons[app][:2]
+        gesture('tap', round(x * 1216 / drawer.width), round(y * 2640 / drawer.height))
+        image = capture(None if app == 'contacts' else stage or app, 2.5)
         assert sum(row.endswith('/jolla-' + app) for row in processes()) == 1, f'{app} did not start exactly once'
         return image
+
+    def check_keyboard(people):
+        empty = lambda im: count(im, (88, 305, 350, 375), lambda r, g, b: 25 < r < 160 and g > 120 and b > 140) > 1400
+        assert empty(people), 'use an empty private People database'
+        gesture('swipe', 594, 784, 595, 1612, 700)
+        menu = capture(None, 1.5)
+        assert count(menu, (116, 115, 316, 213), white) > 350, 'Add contact menu missing'
+        gesture('tap', 605, 430)
+        editor = capture(None, 2)
+        assert count(editor, (15, 600, 415, 878), white) > 1600, 'Jolla keyboard missing'
+        assert count(editor, (8, 73, 145, 131), white) > 220 and count(editor, (289, 75, 408, 137), white) < 50
+        for x, y in ((545, 1864), (304, 1864), (243, 2071), (545, 1864)):  # Test
+            gesture('tap', x, y)
+            time.sleep(.25)
+        typed = capture(None, .35)
+        ink = lambda r, g, b: r > 70 and g > 155 and b > 170
+        assert count(typed, (289, 75, 408, 137), white) > 220 and count(typed, (208, 162, 216, 197), ink) > 40
+        gesture('tap', 1124, 2266)  # Backspace
+        erased = capture(None, .7)
+        assert count(erased, (160, 162, 202, 197), ink) > 170 and count(erased, (208, 162, 216, 197), ink) < 8
+        assert count(erased, (8, 73, 145, 131), white) > 220, 'Cancel missing'
+        gesture('tap', 158, 273)
+        assert empty(capture(None, 1.5)), 'contact editor did not cancel cleanly'
 
     pink = lambda r, g, b: r > 190 and b > 85 and g < 95
     white = lambda r, g, b: min(r, g, b) > 222
@@ -112,7 +137,7 @@ def main():
         assert count(cover, display, pink) > 20000 and count(cover, (18, 106, 206, 405), blue) > 19000, 'Settings cover missing'
         if iteration == 1:
             original = next(row for row in processes() if row.endswith('/jolla-settings'))
-            for app in ('clock', 'gallery', 'settings'):
+            for app in ('clock', 'gallery', 'contacts', 'settings'):
                 gesture('swipe', 605, 2510, 600, 440, 350)
                 image = open_app(capture('before-' + app, 1.5), app, 'switch-' + app)
                 if app == 'clock':
@@ -120,17 +145,20 @@ def main():
                     assert count(image, (20, 155, 402, 312), cyan) > 3500, 'clock did not render'
                 elif app == 'gallery':
                     assert count(image, (120, 295, 245, 415), white) > 1000, 'gallery categories missing'
+                elif app == 'contacts':
+                    check_keyboard(image)
                 else:
                     assert count(image, display, blue) > 190000 and count(image, display, white) > 1200, 'wrong app reactivated'
                 gesture('swipe', 1203, 1372, 188, 1372, 395)
                 time.sleep(1.5)
             active = processes()
             assert original in active, 'Settings was restarted instead of reactivated'
-            for app in ('clock', 'gallery', 'settings'):
+            for app in ('clock', 'gallery', 'contacts', 'settings'):
                 assert sum(row.endswith('/jolla-' + app) for row in active) == 1, f'{app} not retained'
+            assert sum('/maliit-server -override-address unix:path=' in row for row in active) == 1, 'missing or duplicate keyboard'
             gallery = next(row.split()[0] for row in active if row.endswith('/jolla-gallery'))
             assert [row.split()[1] for row in active if row.endswith('/pictures')] == [gallery], 'missing or detached picture index'
-            print('clock, gallery, private picture index and settings reactivation: OK', flush=True)
+            print('clock, gallery, picture index, People, keyboard and settings reactivation: OK', flush=True)
         print(f'{iteration}/5 lock, home, drawer, settings, cover: OK; {time.monotonic() - start:.1f}s including waits', flush=True)
         gesture('keyevent', '4')
         time.sleep(3)
