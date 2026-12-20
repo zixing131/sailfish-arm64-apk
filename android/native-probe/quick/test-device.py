@@ -22,6 +22,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial')
     parser.add_argument('output', type=Path)
+    parser.add_argument('--timings', action='store_true', help='Measure changed frames with the device-test APK and SurfaceFlinger')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
 
@@ -39,9 +40,18 @@ def main():
         check_focus()
         shell('input', *map(str, command))
 
+    measured = {key: [] for key in ('home', 'drawer', 'settings', 'cover')}
+    if args.timings:
+        import timings
+        if 'nativequick.SessionChecks' not in shell('pm', 'list', 'instrumentation', APP):
+            raise RuntimeError('install the --device-tests APK for timing runs')
+
     def capture(stage, delay):
         time.sleep(delay)
         check_focus()
+        if args.timings and stage in measured:
+            measured[stage].append(timings.sample(shell, COMPONENT))
+            check_focus()
         image = Image.open(io.BytesIO(adb('exec-out', 'screencap', '-p'))).convert('RGB')
         check_focus()
         if image.size != (1216, 2640):
@@ -114,6 +124,8 @@ def main():
         gesture('keyevent', '4')
         time.sleep(3)
         assert not processes(), 'native children survived exit'
+    if args.timings:
+        timings.report(measured, args.output / 'timings.json')
 
 
 if __name__ == '__main__':

@@ -50,7 +50,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private volatile boolean closing;
     private QuickSurface screen;
     private TextView status;
-    private boolean desktop;
+    private boolean desktop, testPackage;
     private volatile int keyguard = 2;
 
     private void checkKeyguard() {
@@ -75,7 +75,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         var layout = new FrameLayout(this);
         layout.setFitsSystemWindows(true);
-        screen = new QuickSurface(this);
+        testPackage = new File(getApplicationInfo().nativeLibraryDir, "libsf_networkcheck.so").isFile();
+        screen = new QuickSurface(this, testPackage && !deviceChecks);
         screen.setOnTouchListener((v, event) -> touch(event));
         layout.addView(screen, new FrameLayout.LayoutParams(-1, -1));
         status = new TextView(this);
@@ -115,7 +116,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         });
     }
 
-    private void openRadio(int message, boolean testPackage) {
+    private void openRadio(int message) {
         if (!resumed || !focused || keyguard != 1 || closing || lastRelease == 0
                 || SystemClock.uptimeMillis() - lastRelease > 1500) return;
         lastRelease = 0;
@@ -194,6 +195,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN && !rect.contains(e.getX(), e.getY())) return false;
+        if (action == MotionEvent.ACTION_DOWN && testPackage && !deviceChecks)
+            Log.i(TAG, "SFOS_DOWN=" + e.getEventTime() * 1000000L);
         int id = e.getPointerId(e.getActionIndex());
         boolean down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN;
         boolean up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP;
@@ -346,7 +349,6 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     }
                 } catch (IOException e) { if (!closing) Log.w(TAG, "Qt 日志中断", e); }
             }, "QuickLog").start();
-            boolean testPackage = new File(work, "networkcheck").isFile();
             var frame = new QuickFrame();
             var request = ByteBuffer.allocate(NativeTouch.BYTES);
             boolean started = false;
@@ -361,7 +363,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                         int message = in.readInt();
                         if (message == -1) continue;
                         if (message == -2 || message == -3) {
-                            runOnUiThread(() -> openRadio(message, testPackage));
+                            runOnUiThread(() -> openRadio(message));
                             continue;
                         }
                         int slot = QuickFrame.desktopSlot(message);
