@@ -48,7 +48,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private boolean askedCamera;
     private volatile boolean focused;
     private volatile boolean closing;
-    private QuickSurface screen;
+    QuickSurface screen;
     private TextView status;
     private boolean desktop, testPackage;
     private volatile int keyguard = 2;

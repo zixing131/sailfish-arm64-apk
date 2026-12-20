@@ -1,0 +1,120 @@
+package org.sailfishos.nativequick;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.PixelCopy;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+
+/** Uses only this app's SurfaceView. Measurements begin in an already running instrumentation process. */
+public final class StartupChecks extends Instrumentation {
+    private QuickActivity activity;
+    private final int[] pixels = new int[360 * 720];
+    private final Bitmap frame = Bitmap.createBitmap(360, 720, Bitmap.Config.ARGB_8888);
+    private final Bundle report = new Bundle();
+    private long start;
+
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        QuickActivity.deviceChecks = true;
+        start();
+    }
+
+    private interface Color { boolean matches(int r, int g, int b); }
+    private static final Color WHITE = (r, g, b) -> Math.min(r, Math.min(g, b)) > 215;
+    private static final Color CYAN = (r, g, b) -> r < 171 && g > 174 && b > 194;
+    private static final Color PINK = (r, g, b) -> r > 190 && b > 85 && g < 95;
+
+    private int count(int left, int top, int right, int bottom, Color color) {
+        int total = 0;
+        for (int y = top; y < bottom; y++) for (int x = left; x < right; x++) {
+            int pixel = pixels[y * 360 + x];
+            if (color.matches((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255)) total++;
+        }
+        return total;
+    }
+
+    private void await(String stage, BooleanSupplier matches) throws Exception {
+        var screen = activity.screen;
+        var handler = new Handler(Looper.getMainLooper());
+        long deadline = SystemClock.elapsedRealtime() + 12000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (activity.checkRuntime != null && !screen.bounds.isEmpty()) {
+                var rect = new Rect();
+                screen.bounds.round(rect);
+                var result = new CompletableFuture<Integer>();
+                PixelCopy.request(screen, rect, frame, result::complete, handler);
+                int status = result.get(2, TimeUnit.SECONDS);
+                if (status == PixelCopy.SUCCESS) {
+                    frame.getPixels(pixels, 0, 360, 0, 0, 360, 720);
+                    if (matches.getAsBoolean()) {
+                        report.putLong(stage, SystemClock.elapsedRealtime() - start);
+                        return;
+                    }
+                } else if (status != PixelCopy.ERROR_SOURCE_NO_DATA) throw new AssertionError("PixelCopy: " + status);
+            }
+            SystemClock.sleep(20);
+        }
+        throw new AssertionError("screen did not reach " + stage);
+    }
+
+    private void gesture(int x, int y, int endX, int endY, int duration) {
+        long down = SystemClock.uptimeMillis();
+        int steps = Math.max(1, duration / 16);
+        for (int i = 0; i <= steps; i++) {
+            int action = i == 0 ? MotionEvent.ACTION_DOWN : i == steps ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+            float fraction = (float)i / steps;
+            SystemClock.sleep(Math.max(0, down + Math.round(duration * fraction) - SystemClock.uptimeMillis()));
+            runOnMainSync(() -> {
+                var screen = activity.screen;
+                if (!screen.hasWindowFocus() || !screen.isShown()) throw new AssertionError("lost native window");
+                var bounds = screen.bounds;
+                float px = bounds.left + (x + (endX - x) * fraction) * bounds.width() / 360;
+                float py = bounds.top + (y + (endY - y) * fraction) * bounds.height() / 720;
+                var touch = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, px, py, 0);
+                touch.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                try { if (!screen.dispatchTouchEvent(touch)) throw new AssertionError("input not handled"); }
+                finally { touch.recycle(); }
+            });
+        }
+    }
+
+    @Override public void onStart() {
+        int result = Activity.RESULT_CANCELED;
+        try {
+            var launch = new Intent().setComponent(new ComponentName(getTargetContext().getPackageName(),
+                    QuickActivity.class.getName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            start = SystemClock.elapsedRealtime();
+            activity = (QuickActivity)startActivitySync(launch);
+            await("lockMs", () -> count(20, 88, 340, 230, WHITE) > 2900 && count(0, 75, 360, 718, PINK) > 3500);
+            gesture(311, 330, 29, 330, 360);
+            await("homeMs", () -> count(0, 75, 360, 718, PINK) > 25000 && count(20, 88, 340, 230, WHITE) < 2400);
+            gesture(180, 707, 180, 90, 350);
+            await("drawerMs", () -> count(24, 143, 82, 199, (r, g, b) -> r > 220 && g > 116 && g < 218 && b < 88) > 1050
+                    && count(278, 24, 337, 82, (r, g, b) -> r > 180 && g < 65 && b > 40 && b < 110) > 1650);
+            gesture(53, 171, 53, 171, 55);
+            await("settingsMs", () -> count(0, 70, 360, 715, (r, g, b) -> r < 46 && g > 20 && g < 82 && b > g && b < 106) > 180000
+                    && count(0, 70, 360, 715, WHITE) > 1800 && count(211, 100, 344, 149, CYAN) > 260);
+            gesture(118, 653, 118, 653, 55);
+            await("wlanMs", () -> count(241, 12, 352, 68, CYAN) > 300 && count(0, 70, 360, 715, WHITE) < 1100);
+            result = Activity.RESULT_OK;
+        } catch (Throwable e) {
+            report.putString("failure", e.toString());
+        } finally {
+            if (activity != null) runOnMainSync(activity::finish);
+            SystemClock.sleep(2500);
+            finish(result, report);
+        }
+    }
+}

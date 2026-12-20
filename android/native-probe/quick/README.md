@@ -101,6 +101,16 @@ adb install -r android/.probe-build/sailfish-native-desktop.apk
 python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/rounds
 ```
 
+### 启动至可交互的计时
+
+使用测试包，在上述默认布局和空闲设备上单独运行：
+
+```sh
+adb shell am instrument -w org.sailfishos.nativedesktop/org.sailfishos.nativequick.StartupChecks
+```
+
+从测试进程发起 Activity 启动时开始，按 Android 单调时钟记录累计毫秒。测试只向自己的 `SurfaceView` 发送手势，通过 `PixelCopy` 识别锁屏、解锁后主屏、应用列表、设置和 WLAN 页，读回像素不写盘。不点击 WLAN 开关。它包含手势、应用加载和像素采样时间，不含 Android 创建测试进程的时间。要求 `INSTRUMENTATION_CODE: -1`，计时包与正常包按自检说明切换。
+
 ### 连续交互与资源采样
 
 在普通桌面包上运行 `python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-soak --soak`。在第五轮设置页面上下滚动 30 分钟，每次滚动后检查画面变化，至少 600 次。约每分钟检查进程集合、累计 CPU 时间、总 PSS（按比例分摊的内存）、电量、电池温度和热状态，结果保存在 `soak.jsonl`。失去前台、画面不响应、进程改变、过热或低电时停止。采样使用 Android `ps`、`dumpsys meminfo`、`battery` 和 `thermalservice` 的本机输出格式，不等于逐帧监测；外接电源时不能做续航判断。

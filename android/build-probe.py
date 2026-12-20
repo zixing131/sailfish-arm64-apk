@@ -199,7 +199,7 @@ def main():
         for shared in ('TouchSlots.java', 'PcmOutput.java'):
             sources.append(ROOT / 'src/main/java/org/sailfishos/vmprobe' / shared)
     if args.device_tests:
-        sources.append(ROOT / 'tests/org/sailfishos/nativequick/SessionChecks.java')
+        sources += [ROOT / 'tests/org/sailfishos/nativequick' / f'{name}.java' for name in ('SessionChecks', 'StartupChecks')]
     run('javac', '-encoding', 'UTF-8', '--release', '17', '-cp', platform, '-d', 'classes', *sources)
     run('java', '-cp', tools / 'lib/d8.jar', 'com.android.tools.r8.D8', '--lib', platform,
         '--min-api', MIN_API, '--output', '.', *sorted(classes.rglob('*.class')))
@@ -223,8 +223,9 @@ def main():
         if args.device_tests:
             xml = xml.replace('</application>', '<activity android:name="org.sailfishos.nativequick.SessionChecks$PauseCover" '
                               'android:exported="false"/></application>')
-            xml = xml.replace('</manifest>', '<instrumentation android:name="org.sailfishos.nativequick.SessionChecks" '
-                              'android:targetPackage="org.sailfishos.nativedesktop"/></manifest>')
+            for name in ('SessionChecks', 'StartupChecks'):
+                xml = xml.replace('</manifest>', f'<instrumentation android:name="org.sailfishos.nativequick.{name}" '
+                                  'android:targetPackage="org.sailfishos.nativedesktop"/></manifest>')
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text(xml, encoding='utf-8')
     if args.test_from:
