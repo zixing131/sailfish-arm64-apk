@@ -194,9 +194,11 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             touch.cancel();
             return true;
         }
-        if (action == MotionEvent.ACTION_DOWN && !rect.contains(e.getX(), e.getY())) return false;
-        if (action == MotionEvent.ACTION_DOWN && testPackage && !deviceChecks)
-            Log.i(TAG, "SFOS_DOWN=" + e.getEventTime() * 1000000L);
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (!rect.contains(e.getX(), e.getY())) return false;
+            if (desktop) screen.requestUnbufferedDispatch(e);
+            if (testPackage && !deviceChecks) Log.i(TAG, "SFOS_DOWN=" + e.getEventTime() * 1000000L);
+        }
         int id = e.getPointerId(e.getActionIndex());
         boolean down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN;
         boolean up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP;
@@ -300,6 +302,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             ByteBuffer[] buffers = null;
             if (desktop) {
                 env.put("SFOS_DESKTOP", "1");
+                // NativeTouch already coalesces moves before Wayland delivery.
+                env.put("QML_NO_TOUCH_COMPRESSION", "1");
                 if (deviceChecks) env.put("SFOS_DEVICE_TESTS", "1");
                 network = new HostNetwork(this, work, env);
                 try { power = new HostPower(this, work, network.handler); }

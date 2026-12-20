@@ -15,7 +15,7 @@ def measure(rows, draws, down):
     if not rows or rows[0][0] >= down or not draws or draws[0][0] >= down:
         raise ValueError('missing pre-gesture reference (frame history or log truncated)')
     stamps = [draw[0] for draw in draws]
-    previous = previous_body = None
+    previous = previous_body = previous_center = None
     presented = []
     changes = []
     long_gaps = []
@@ -36,9 +36,10 @@ def measure(rows, draws, down):
                     if changes and actual - changes[-1] >= 100_000_000:
                         long_gaps.append({'start_ms': (changes[-1] - down) / 1e6,
                                           'gap_ms': (actual - changes[-1]) / 1e6,
-                                          'body_changed': draws[i][2] != previous_body})
+                                          'body_changed': draws[i][2] != previous_body,
+                                          'center_changed': draws[i][3] != previous_center})
                     changes.append(actual)
-                    previous_body = draws[i][2]
+                    previous_body, previous_center = draws[i][2:]
             previous = draws[i][1]
         previous_request = request
     if len(changes) < 2 or changes[0] < down:
@@ -78,7 +79,7 @@ def sample(shell, component):
     touches = re.findall(r'SFOS_DOWN=(\d+)', log)
     if not touches:
         raise ValueError('no input marker; install --device-tests and launch normally')
-    draws = [tuple(map(int, row)) for row in re.findall(r'SFOS_DRAW=(\d+) content=(\d+) body=(\d+)', log)]
+    draws = [tuple(map(int, row)) for row in re.findall(r'SFOS_DRAW=(\d+) content=(\d+) body=(\d+) center=(\d+)', log)]
     result = measure(rows, draws, int(touches[-1]))
     result['period_ms'] = int(raw.splitlines()[0]) / 1e6
     return result
@@ -100,13 +101,14 @@ def report(results, output):
 if __name__ == '__main__':
     assert presentations('11111111\r\n0\t0\t0\r\n10\t15\t12\r\nOPlusFrameTracker\r\n') == [(10, 15)]
     rows = [(10, 15), (20, 25), (30, 35), (40, 45), (50, 55)]
-    draws = [(9, 1, 0), (19, 1, 0), (29, 2, 1), (39, 2, 1), (49, 1, 0)]
+    draws = [(9, 1, 0, 0), (19, 1, 0, 0), (29, 2, 1, 1), (39, 2, 1, 1), (49, 1, 0, 0)]
     assert measure(rows, draws, 18) == {'presented': 4, 'changed': 2, 'first_ms': 17 / 1e6,
                                        'intervals_ms': [20 / 1e6], 'long_gaps': []}
-    late = measure(rows + [(150000060, 150000065), (300000070, 300000075)],
-                   draws + [(150000059, 3, 0), (300000069, 4, 5)], 18)
-    assert [gap['body_changed'] for gap in late['long_gaps']] == [False, True]
-    assert late['intervals_ms'] == [20 / 1e6, 150000010 / 1e6, 150000010 / 1e6]
+    late = measure(rows + [(150000060, 150000065), (300000070, 300000075), (400000070, 400000075)],
+                   draws + [(150000059, 3, 0, 0), (300000069, 4, 5, 0), (400000069, 5, 6, 1)], 18)
+    assert [gap['body_changed'] for gap in late['long_gaps']] == [False, True, True]
+    assert [gap['center_changed'] for gap in late['long_gaps']] == [False, False, True]
+    assert late['intervals_ms'] == [20 / 1e6, 150000010 / 1e6, 150000010 / 1e6, 100.0]
     assert percentile(range(1, 21), .95) == 19
     for invalid in (rows[1:], rows[:-1] + [(50, 2**63 - 1)], rows[:2] + [(21, 26)] + rows[2:]):
         try:

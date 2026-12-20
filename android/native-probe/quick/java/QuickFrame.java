@@ -2,6 +2,8 @@ package org.sailfishos.nativequick;
 
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.zip.CRC32;
 
 final class QuickFrame {
     static final int MAX_WORDS = 64 * 6;
@@ -14,6 +16,33 @@ final class QuickFrame {
     static int desktopSlot(int message) throws IOException {
         if (message < 0 || message > 5) throw new IOException("非法桌面缓冲槽或像素格式");
         return message & 1;
+    }
+
+    // Additional regions diagnose clock and scrollbar updates. The full texture always drives frame timing.
+    static final class Trace {
+        private final CRC32 crc = new CRC32();
+        long full, body, center;
+
+        void sample(ByteBuffer pixels, int format, int width, int height) {
+            int bpp = format == 2 ? 2 : 4;
+            int stride = width * bpp;
+            var source = pixels.duplicate().limit(stride * height);
+            crc.reset();
+            crc.update(format);
+            crc.update(source.rewind());
+            full = crc.getValue();
+            crc.reset();
+            crc.update(format);
+            crc.update(source.position(48 * stride));
+            body = crc.getValue();
+            crc.reset();
+            crc.update(format);
+            for (int y = 48; y < height; y++) {
+                source.limit((y + 1) * stride - 6 * bpp);
+                crc.update(source.position(y * stride));
+            }
+            center = crc.getValue();
+        }
     }
 
     void read(DataInputStream in) throws IOException {

@@ -23,12 +23,11 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     private long last, draws;
     private int count;
 
-    private final java.util.zip.CRC32 trace;
-    private long bodyChecksum;
+    private final QuickFrame.Trace trace;
 
     QuickSurface(Context context, boolean measure) {
         super(context);
-        trace = measure ? new java.util.zip.CRC32() : null;
+        trace = measure ? new QuickFrame.Trace() : null;
         setEGLContextClientVersion(3);
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
@@ -168,18 +167,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                         uploadType = type;
                         Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD format=" + packing + " bytes=" + WIDTH * h * (rgb565 ? 2 : 4));
                     }
-                    if (trace != null && desktop != null) {
-                        int stride = WIDTH * (rgb565 ? 2 : 4);
-                        var source = desktop.duplicate().limit(stride * h);
-                        // Record changes below the status bar separately, but always measure the entire image.
-                        trace.reset();
-                        trace.update(packing);
-                        trace.update(source.position(48 * stride));
-                        bodyChecksum = trace.getValue();
-                        trace.reset();
-                        trace.update(packing);
-                        trace.update(source.rewind());
-                    }
+                    if (trace != null && desktop != null) trace.sample(desktop, packing, WIDTH, h);
                     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WIDTH, h, format, type, desktop == null ? layer : desktop);
                     upload = false;
                 }
@@ -191,7 +179,8 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         }
         long now = System.nanoTime();
         // GLSurfaceView can redraw a cached texture without a new Wayland upload.
-        if (trace != null) Log.i(QuickActivity.TAG, "SFOS_DRAW=" + now + " content=" + trace.getValue() + " body=" + bodyChecksum);
+        if (trace != null) Log.i(QuickActivity.TAG, "SFOS_DRAW=" + now + " content=" + trace.full
+                + " body=" + trace.body + " center=" + trace.center);
         if (last != 0) intervals[count++] = now - last;
         last = now;
         draws++;

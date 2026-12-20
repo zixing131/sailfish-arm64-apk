@@ -14,7 +14,33 @@ public final class QuickFrameTest {
         return frame;
     }
 
+    private static void checkRegions(int format) {
+        var raw = ByteBuffer.allocateDirect(360 * 720 * 4);
+        var input = raw.asReadOnlyBuffer();
+        var trace = new QuickFrame.Trace();
+        int bytes = format == 2 ? 2 : 4;
+        trace.sample(input, format, 360, 720);
+        long all = trace.full, body = trace.body, center = trace.center;
+        raw.put(47 * 360 * bytes, (byte)1);
+        trace.sample(input, format, 360, 720);
+        assert trace.full != all && trace.body == body && trace.center == center;
+        all = trace.full;
+        raw.put((48 * 360 + 354) * bytes, (byte)2);
+        trace.sample(input, format, 360, 720);
+        assert trace.full != all && trace.body != body && trace.center == center;
+        raw.put((719 * 360 + 353) * bytes, (byte)3);
+        trace.sample(input, format, 360, 720);
+        assert trace.center != center && input.position() == 0 && input.limit() == raw.capacity();
+        if (bytes == 2) {
+            all = trace.full;
+            raw.put(360 * 720 * bytes, (byte)4);
+            trace.sample(input, format, 360, 720);
+            assert trace.full == all;
+        }
+    }
+
     public static void main(String[] args) throws IOException {
+        for (int format = 0; format < 3; format++) checkRegions(format);
         for (int message = 0; message <= 5; message++) assert QuickFrame.desktopSlot(message) == message % 2;
         for (int message : new int[]{-2, -1, 6, Integer.MAX_VALUE}) {
             try {

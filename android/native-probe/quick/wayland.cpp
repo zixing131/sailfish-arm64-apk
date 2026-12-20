@@ -119,8 +119,13 @@ void configureCommands() {
         iface: "org.sailfishos.NativeQuick"
     }
     function launch(item, arguments) {
-        if (item && (!arguments || !arguments.length))
-            androidApps.call("Open", [item.filePath.split('/').pop()]))qml");
+        if (item && (!arguments || !arguments.length)) {
+            androidApps.call("Open", [item.filePath.split('/').pop()], function() {
+                if (!item || item.isLaunching || !Desktop.instance) return
+                item.isLaunching = true
+                Desktop.instance.switcher.activateWindowFor(item)
+            })
+        })qml");
     replace(home + "launcher/LauncherGrid.qml", "id: launcherIcon\n",
             "id: launcherIcon\n            size: Math.min(Theme.iconSizeLauncher, Math.floor(gridview.cellWidth * 0.7))\n");
     // Silica resolves dotted page names to system paths. Qt probes their sibling types outside the file engine.
