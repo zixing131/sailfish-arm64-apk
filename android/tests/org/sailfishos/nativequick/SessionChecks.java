@@ -1,0 +1,113 @@
+package org.sailfishos.nativequick;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import java.io.File;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.concurrent.TimeUnit;
+
+/** Opt-in instrumentation. Only dispatches touch to our own Activity; the test AudioTrack is muted. */
+public final class SessionChecks extends Instrumentation {
+    private QuickActivity activity;
+
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        QuickActivity.deviceChecks = true;
+        start();
+    }
+
+    private void event(long start, int action, int... points) {
+        runOnMainSync(() -> {
+            int count = points.length / 2;
+            var ids = new MotionEvent.PointerProperties[count];
+            var coords = new MotionEvent.PointerCoords[count];
+            var view = activity.getWindow().getDecorView();
+            for (int i = 0; i < count; i++) {
+                ids[i] = new MotionEvent.PointerProperties();
+                ids[i].id = count == 1 && action != MotionEvent.ACTION_DOWN ? 5 : i == 0 ? 17 : 5;
+                ids[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+                coords[i] = new MotionEvent.PointerCoords();
+                coords[i].x = view.getWidth() * points[i * 2] / 100f;
+                coords[i].y = view.getHeight() * points[i * 2 + 1] / 100f;
+                coords[i].pressure = 1;
+                coords[i].size = .1f;
+            }
+            var e = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, count, ids, coords,
+                0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+            try { if (!view.dispatchTouchEvent(e)) throw new AssertionError("unhandled touch"); }
+            finally { e.recycle(); }
+        });
+        SystemClock.sleep(75);
+    }
+
+    private String runChild(String program, byte[] input, String... options) throws Exception {
+        var session = activity.checkRuntime;
+        var cmd = new ArrayList<>(session.command());
+        cmd.set(2, new File(session.directory(), program).getPath());
+        cmd.addAll(java.util.List.of(options));
+        var builder = new ProcessBuilder(cmd).directory(session.directory()).redirectErrorStream(true);
+        builder.environment().clear();
+        builder.environment().putAll(session.environment());
+        var process = builder.start();
+        try {
+            try (var stdin = process.getOutputStream()) { if (input != null) stdin.write(input); }
+            if (!process.waitFor(28, TimeUnit.SECONDS)) throw new IOException(program + " timeout");
+            var bytes = new byte[2048];
+            int n = process.getInputStream().read(bytes);
+            var result = new String(bytes, 0, Math.max(0, n), StandardCharsets.UTF_8);
+            if (process.exitValue() != 0) throw new IOException(program + " exit=" + process.exitValue() + " " + result);
+            return result;
+        } finally { if (process.isAlive()) process.destroyForcibly(); }
+    }
+
+    @Override public void onStart() {
+        var report = new Bundle();
+        int result = Activity.RESULT_CANCELED;
+        try {
+            activity = (QuickActivity)startActivitySync(new Intent().setComponent(new ComponentName(
+                    getTargetContext().getPackageName(), QuickActivity.class.getName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            for (int i = 0; i < 120 && activity.checkRuntime == null; i++) SystemClock.sleep(100);
+            if (activity.checkRuntime == null) throw new AssertionError("no native desktop frame");
+            long start = SystemClock.uptimeMillis();
+            event(start, MotionEvent.ACTION_DOWN, 43, 63);
+            event(start, MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), 43, 63, 57, 65);
+            event(start, MotionEvent.ACTION_MOVE, 55, 63, 45, 65);
+            event(start, MotionEvent.ACTION_POINTER_UP, 55, 63, 45, 65);
+            event(start, MotionEvent.ACTION_MOVE, 41, 66);
+            event(start, MotionEvent.ACTION_UP, 41, 66);
+            SystemClock.sleep(250);
+            String masks = activity.checkTouches.toString();
+            if (!masks.contains("1,3,3,2,2,0,")) throw new AssertionError("Wayland contact masks: " + masks);
+            report.putString("touch", "Wayland slots crossed and released independently: " + masks);
+            var pcm = ByteBuffer.allocate(48000 * 4 / 2).order(ByteOrder.LITTLE_ENDIAN);
+            for (int i = 0; i < 24000; ++i) {
+                short sample = (short)(Math.sin(i * Math.PI * 2 * 440 / 48000) * 512);
+                pcm.putShort(sample).putShort(sample);
+            }
+            runChild("pacat", pcm.array(), "--playback", "--raw", "--format=s16le", "--rate=48000", "--channels=2");
+            SystemClock.sleep(350);
+            var audio = activity.audio;
+            if (audio == null || audio.playedFrames < 12000) throw new AssertionError("insufficient PCM playback");
+            report.putInt("mutedPlaybackFrames", audio.playedFrames);
+            if (!runChild("networkcheck", null).contains("SFOS_DNS_TLS=verified")) throw new AssertionError("HTTPS not verified");
+            report.putString("HTTPS", "Sailfish Qt: DNS, peer certificate, HTTP 200, repository digest verified");
+            result = Activity.RESULT_OK;
+        } catch (Throwable failure) {
+            report.putString("failure", failure.toString());
+        } finally {
+            if (activity != null) runOnMainSync(activity::finish);
+            SystemClock.sleep(2500);
+            finish(result, report);
+        }
+    }
+}

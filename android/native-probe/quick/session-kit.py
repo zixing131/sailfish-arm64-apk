@@ -82,8 +82,12 @@ def main():
 
     # Resolve the dependency closure by SONAME, not by the order of files in the archive.
     providers = {}
-    programs = PROGRAMS + (('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/jolla-startupwizard',
-                            'usr/lib64/gio/modules/libdconfsettings.so') if args.desktop else ())
+    modules = ('libprotocol-native.so', 'module-native-protocol-unix.so', 'module-pipe-sink.so', 'module-suspend-on-idle.so')
+    programs = PROGRAMS
+    if args.desktop:
+        programs += ('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/jolla-startupwizard',
+                     'usr/lib64/gio/modules/libdconfsettings.so', 'usr/bin/pulseaudio', 'usr/bin/pacat', 'usr/bin/curl')
+        programs += tuple('usr/lib64/pulse-17.0/modules/' + name for name in modules)
     plugins = {}
     aliases = {}
     resources = {}

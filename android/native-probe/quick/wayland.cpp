@@ -286,17 +286,31 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
     changed = true;
 }
 
-int Session::tick(unsigned op, const QPointF &point) {
+int Session::tick(unsigned op, const quint32 *points) {
     if (op && focus) {
         auto *seat = defaultInputDevice();
-        if (op == 4) seat->sendTouchCancelEvent();
-        else {
-            if (op == 1) seat->setMouseFocus(focus.get(), point, point);
-            seat->sendTouchPointEvent(0, point.x(), point.y(), op == 1 ? Qt::TouchPointPressed :
-                op == 2 ? Qt::TouchPointMoved : Qt::TouchPointReleased);
-            seat->sendTouchFrameEvent();
+        if (op == 4) {
+            if (pressed) seat->sendTouchCancelEvent();
+            pressed = 0;
+        } else {
+            bool sent = false;
+            for (int id = 0; id < contacts; ++id) {
+                const quint32 word = points[id];
+                const unsigned phase = word >> 30, bit = 1u << id;
+                if (!phase || (phase != 1 && !(pressed & bit))) continue;
+                const QPointF point((word >> 16) & 0x3fff, word & 0xffff);
+                if (phase == 1 && !pressed) seat->setMouseFocus(focus.get(), point, point);
+                if (phase == 1) pressed |= bit;
+                if (phase == 3) pressed &= ~bit;
+                seat->sendTouchPointEvent(id, point.x(), point.y(), phase == 1 ? Qt::TouchPointPressed :
+                    phase == 2 ? Qt::TouchPointMoved : Qt::TouchPointReleased);
+                sent = true;
+            }
+            if (sent) seat->sendTouchFrameEvent();
         }
     }
+    if (op && qEnvironmentVariableIsSet("SFOS_DEVICE_TESTS"))
+        fprintf(stderr, "SFOS_TOUCH_MASK=%u\n", pressed);
     if (!changed) return -1;
     int slot = writing | (packing << 1);
     writing ^= 1;

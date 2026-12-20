@@ -104,7 +104,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "SFOS_QUICK qt=%s platform=%s uid=%d scene=360x720\n", qVersion(),
             qPrintable(app.platformName()), int(getuid()));
     QSocketNotifier input(STDIN_FILENO, QSocketNotifier::Read);
-    quint32 request[3];
+    quint32 request[1 + Session::contacts];
     size_t used = 0;
     bool down = false;
     QObject::connect(&input, &QSocketNotifier::activated, [&](int) {
@@ -122,17 +122,23 @@ int main(int argc, char **argv) {
             if (bus.keyguard.state() != 0) op = 4;
         }
 #endif
-        auto x = qFromBigEndian(request[1]);
-        auto y = qFromBigEndian(request[2]);
-        if (op > 4 || x >= width || y >= height) return app.exit(3);
+        if (op > 4) return app.exit(3);
+        for (int i = 1; i <= Session::contacts; ++i) {
+            auto word = request[i] = qFromBigEndian(request[i]);
+            if (((word >> 16) & 0x3fff) >= width || (word & 0xffff) >= height
+                    || (word != 0 && (word >> 30) == 0)) return app.exit(3);
+        }
         if (session.desktop) {
             session.frameStarted();
-            const auto slot = qToBigEndian<qint32>(session.tick(op, QPointF(x, y)));
+            const auto slot = qToBigEndian<qint32>(session.tick(op, request + 1));
             if (!sendBytes(&slot, sizeof(slot))) return app.exit(4);
             session.sendFrameCallbacks(session.surfaces());
             session.cleanupGraphicsResources();
             return;
         }
+        // The small graphics probe uses MouseArea; only the desktop uses the full Wayland seat.
+        if (op != 4) op = request[1] >> 30;
+        const int x = (request[1] >> 16) & 0x3fff, y = request[1] & 0xffff;
         if (op == 4) {
             if (window.mouseGrabberItem()) window.mouseGrabberItem()->ungrabMouse();
             down = false;

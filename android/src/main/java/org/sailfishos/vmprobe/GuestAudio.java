@@ -1,7 +1,5 @@
 package org.sailfishos.vmprobe;
 
-import android.media.AudioAttributes;
-import android.media.AudioFormat;
 import android.media.AudioTrack;
 import android.util.Log;
 import java.io.FileDescriptor;
@@ -19,12 +17,7 @@ final class GuestAudio implements DisplayBus.Listener, AutoCloseable {
                 if (b.remaining() < 40 || b.get(8) != 16 || b.getInt(12) == 0 || b.getInt(16) != 0
                         || b.getInt(20) != 48000 || b.get(24) != 2 || b.getInt(28) != 4 || b.getInt(36) != 0)
                     throw new IOException("QEMU PCM 格式不匹配");
-                track = new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA).build()).setAudioFormat(new AudioFormat.Builder()
-                    .setSampleRate(48000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                    .setBufferSizeInBytes(Math.max(19200, AudioTrack.getMinBufferSize(48000,
-                        AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT))).build();
+                track = PcmOutput.create();
                 Log.i("SailfishVm", "AudioTrack PCM16 48000 stereo ready");
             }
             case "SetEnabled" -> {
@@ -38,11 +31,7 @@ final class GuestAudio implements DisplayBus.Listener, AutoCloseable {
                 int bytes = b.getInt(8);
                 if (bytes < 0 || bytes != b.remaining() - 12 || bytes % 4 != 0) throw new IOException("PCM 长度错误");
                 if (!started) { track.play(); started = true; Log.i("SailfishVm", "Guest PCM playback"); }
-                for (int offset = 0; offset < bytes;) {
-                    int count = track.write(b.array(), 12 + offset, bytes - offset, AudioTrack.WRITE_BLOCKING);
-                    if (count <= 0) throw new IOException("音频输出中断：" + count);
-                    offset += count;
-                }
+                PcmOutput.write(track, b.array(), 12, bytes);
             }
             case "Fini" -> close();
         }

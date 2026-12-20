@@ -12,6 +12,7 @@
 #include <QtGui/qpa/qplatformnativeinterface.h>
 #include <QtCore/qtimer.h>
 #include <wayland-client.h>
+#include "network.h"
 #include <cstdio>
 
 // Public Lipstick QML path API (lipstickqmlpath.h, not part of the Qt SDK).
@@ -116,6 +117,8 @@ class AssetPlugin final : public QGenericPlugin {
 public:
     QObject *create(const QString &name, const QString &) override {
         if (name != "sfosdata") return nullptr;
+        if (qEnvironmentVariableIsSet("SFOS_RESOLVER") && !configureNetwork())
+            qWarning("Android DNS or certificate store unavailable");
         QmlPath::prepend(QDir::current().absoluteFilePath("usr/share/lipstick-jolla-home-qt5"));
         fprintf(stderr, "SFOS_DESKTOP_RESOURCES=private\n");
         return new Resources;

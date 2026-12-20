@@ -22,20 +22,26 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
-import java.util.ArrayDeque;
+import org.sailfishos.vmprobe.NativeTouch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 public final class QuickActivity extends Activity implements Choreographer.FrameCallback {
     static final String TAG = "SailfishQuick";
+    // A recreated Activity can start before its predecessor has finished closing dconf and audio.
+    private static final Semaphore sessionLease = new Semaphore(1);
     private final Semaphore ticks = new Semaphore(0);
-    private final ArrayDeque<int[]> events = new ArrayDeque<>();
+    private final NativeTouch touch = new NativeTouch(QuickSurface.WIDTH, QuickSurface.HEIGHT);
     private final Thread session = new Thread(this::serve, TAG);
     private volatile Process child;
+    static boolean deviceChecks;
+    volatile ProcessBuilder checkRuntime;
+    final StringBuffer checkTouches = new StringBuffer();
+    volatile NativeAudio audio;
+    private volatile boolean resumed;
     private volatile boolean closing;
     private QuickSurface screen;
     private TextView status;
-    private int finger = -1;
     private boolean desktop;
     private volatile int keyguard = 2;
 
@@ -50,7 +56,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             screen.setVisibility(android.view.View.INVISIBLE);
             status.setText("请先在 Android 设置并解锁安全锁屏，再启动 Sailfish Native");
             status.setVisibility(android.view.View.VISIBLE);
-        } else screen.setVisibility(android.view.View.VISIBLE);
+        } else {
+            screen.setVisibility(android.view.View.VISIBLE);
+            if (child != null && child.isAlive()) status.setVisibility(android.view.View.GONE);
+        }
     }
 
     @Override public void onCreate(Bundle state) {
@@ -78,6 +87,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     @Override public void onResume() {
         super.onResume();
         checkKeyguard();
+        resumed = !desktop || keyguard == 1;
+        if (audio != null) audio.setResumed(resumed);
         if ((!desktop || keyguard == 1) && session.getState() == Thread.State.NEW) session.start();
         screen.onResume();
         Choreographer.getInstance().postFrameCallback(this);
@@ -91,11 +102,9 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
 
     @Override public void onPause() {
         Choreographer.getInstance().removeFrameCallback(this);
-        synchronized (events) {
-            events.clear();
-            events.add(new int[]{4, 0, 0});
-            finger = -1;
-        }
+        resumed = false;
+        if (audio != null) audio.setResumed(false);
+        touch.cancel();
         if (desktop) {
             keyguard |= 2;
             ticks.release();
@@ -120,35 +129,39 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private boolean touch(MotionEvent e) {
         var rect = screen.bounds;
         int action = e.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) {
-            if (!rect.contains(e.getX(), e.getY())) return false;
-            finger = e.getPointerId(0);
+        if (action == MotionEvent.ACTION_CANCEL || rect.isEmpty()) {
+            touch.cancel();
+            return true;
         }
-        int i = e.findPointerIndex(finger);
-        int op;
-        if (action == MotionEvent.ACTION_CANCEL) op = 4;
-        else if (i < 0 || rect.isEmpty()) return true;
-        else if (action == MotionEvent.ACTION_DOWN) op = 1;
-        else if (action == MotionEvent.ACTION_MOVE) op = 2;
-        else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && i == e.getActionIndex()) op = 3;
-        else return true;
-        int x = op == 4 ? 0 : (int)((e.getX(i) - rect.left) * QuickSurface.WIDTH / rect.width());
-        int y = op == 4 ? 0 : (int)((e.getY(i) - rect.top) * QuickSurface.HEIGHT / rect.height());
-        if (op >= 3) finger = -1;
-        synchronized (events) {
-            if (op == 2 && !events.isEmpty() && events.peekLast()[0] == 2) events.removeLast();
-            if (events.size() >= 32) {
-                events.clear();
-                events.add(new int[]{4, 0, 0});
-                finger = -1;
-            } else events.add(new int[]{op, Math.max(0, Math.min(x, QuickSurface.WIDTH - 1)),
-                                              Math.max(0, Math.min(y, QuickSurface.HEIGHT - 1))});
+        if (action == MotionEvent.ACTION_DOWN && !rect.contains(e.getX(), e.getY())) return false;
+        int id = e.getPointerId(e.getActionIndex());
+        boolean down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN;
+        boolean up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP;
+        if (!down && !up && action != MotionEvent.ACTION_MOVE) return false;
+        for (int i = 0; i < e.getPointerCount(); ++i) {
+            int point = e.getPointerId(i);
+            touch.set(point, (e.getX(i) - rect.left) / rect.width(), (e.getY(i) - rect.top) / rect.height(), down && point == id);
         }
+        touch.finish(down ? id : -1, up ? id : -1);
+        // Send new touches immediately instead of waiting an extra display period.
+        if (ticks.availablePermits() == 0) ticks.release();
         return true;
     }
 
     private void serve() {
+        try {
+            if (!sessionLease.tryAcquire(8, TimeUnit.SECONDS)) {
+                runOnUiThread(() -> status.setText("上次会话还未退出，请稍后重试"));
+                return;
+            }
+        } catch (InterruptedException e) { return; }
+        try { runSession(); }
+        finally { sessionLease.release(); }
+    }
+
+    private void runSession() {
         File work = null;
+        HostNetwork network = null;
         try {
             work = Files.createTempDirectory(getCacheDir().toPath(), "quick-").toFile();
             File libraryDirectory = new File(getApplicationInfo().nativeLibraryDir);
@@ -216,6 +229,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             ByteBuffer[] buffers = null;
             if (desktop) {
                 env.put("SFOS_DESKTOP", "1");
+                if (deviceChecks) env.put("SFOS_DEVICE_TESTS", "1");
+                network = new HostNetwork(this, work, env);
                 env.put("HOME", getFilesDir().getPath());
                 env.put("XDG_CONFIG_HOME", getFilesDir() + "/.config");
                 env.put("XDG_CACHE_HOME", getCacheDir().getPath());
@@ -244,25 +259,32 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     buffers = new ByteBuffer[]{channel.map(mode, 0, length), channel.map(mode, length, length)};
                 }
             }
+            if (closing) return;
+            if (desktop) {
+                try {
+                    audio = new NativeAudio(this, work, env);
+                    audio.setResumed(resumed);
+                } catch (IOException e) { Log.w(TAG, "无法启动 PulseAudio", e); }
+            }
+            if (closing) return;
             Process process = child = pb.start();
             new Thread(() -> {
                 try (var reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
-                    for (String line; (line = reader.readLine()) != null;) Log.i(TAG, line);
+                    for (String line; (line = reader.readLine()) != null;) {
+                        if (deviceChecks && line.startsWith("SFOS_TOUCH_MASK="))
+                            checkTouches.append(line.substring("SFOS_TOUCH_MASK=".length())).append(',');
+                        if (line.startsWith("SFOS_") || deviceChecks) Log.i(TAG, line);
+                    }
                 } catch (IOException e) { if (!closing) Log.w(TAG, "Qt 日志中断", e); }
             }, "QuickLog").start();
             var frame = new QuickFrame();
-            var request = ByteBuffer.allocate(12);
+            var request = ByteBuffer.allocate(NativeTouch.BYTES);
             boolean started = false;
             try (var in = new DataInputStream(new BufferedInputStream(process.getInputStream()));
                  var out = process.getOutputStream()) {
                 while (!closing) {
                     ticks.acquire();
-                    int[] event;
-                    synchronized (events) { event = events.poll(); }
-                    request.clear();
-                    if (event == null) request.putLong(0).putInt(0);
-                    else for (int word : event) request.putInt(word);
-                    if (desktop) request.putInt(0, request.getInt(0) | keyguard << 8);
+                    touch.write(request, desktop ? keyguard : 0);
                     out.write(request.array());
                     out.flush();
                     if (desktop) {
@@ -272,6 +294,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                         screen.publishDesktop(buffers[slot], message >> 1);
                         if (!started) {
                             started = true;
+                            if (deviceChecks) checkRuntime = pb;
                             Log.i(TAG, "SFOS_NATIVE_DESKTOP_FRAME slot=" + slot);
                             runOnUiThread(() -> status.setVisibility(android.view.View.GONE));
                         }
@@ -291,13 +314,18 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 if (child != null) try { child.waitFor(300, TimeUnit.MILLISECONDS); }
                 catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
                 Log.e(TAG, "原生窗口退出" + (child != null && !child.isAlive() ? " exit=" + child.exitValue() : ""), e);
-                runOnUiThread(() -> status.setText("Qt Quick 启动或通信失败：" + e));
+                runOnUiThread(() -> {
+                    status.setText("原生会话启动或通信失败：" + e);
+                    status.setVisibility(android.view.View.VISIBLE);
+                });
             }
         } finally {
             if (child != null) {
                 try { if (!child.waitFor(2, TimeUnit.SECONDS)) child.destroyForcibly(); }
                 catch (InterruptedException e) { child.destroyForcibly(); }
             }
+            if (audio != null) audio.close();
+            if (network != null) network.close();
             if (work != null) {
                 try (var paths = Files.walk(work.toPath())) {
                     paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());

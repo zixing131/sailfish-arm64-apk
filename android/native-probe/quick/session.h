@@ -1,9 +1,9 @@
 #pragma once
-#include <QtCore/qprocess.h>
+#include "child.h"
 #include "keyguard.h"
 
 class SessionBus {
-    QProcess daemon, system, dconf;
+    Child daemon, system, dconf;
 public:
     AndroidKeyguard keyguard{nullptr};
     bool start();

@@ -149,9 +149,13 @@ def main():
     parser.add_argument('--test-from', nargs=2, metavar=('APK', 'SHA256'), help='复用已核对的完整 VirGL APK 运行库和镜像，编译并排测试版')
     parser.add_argument('--termux-glibc', action='store_true', help='仅供 --vince 使用，改用 Termux ARM64 glibc 做对照')
     parser.add_argument('--quick', type=Path, help='构建独立原生 Qt Quick 窗口，传入已编译的 Qt 目录')
+    parser.add_argument('--device-tests', action='store_true', help='仅在原生桌面测试包中加入设备自检')
     parser.add_argument('--termux-mirror', default=TERMUX)
     parser.add_argument('--alpine-mirror', default=ALPINE)
     args = parser.parse_args()
+    desktop = args.quick and (args.quick / 'desktop.zip').is_file()
+    if args.device_tests and not desktop:
+        parser.error('--device-tests requires a --quick desktop kit')
     if args.quick and (args.vince or args.image or args.virgl or args.test_from):
         parser.error('--quick is a separate native build')
     if args.termux_glibc and not args.vince:
@@ -190,17 +194,27 @@ def main():
     src = ROOT / ('native-probe' if args.vince or args.quick else 'src/main')
     if args.quick:
         src = src / 'quick'
-    run('javac', '-encoding', 'UTF-8', '--release', '17', '-cp', platform, '-d', 'classes',
-        *sorted((src / 'java').rglob('*.java')))
+    sources = sorted((src / 'java').rglob('*.java'))
+    if args.quick:
+        for shared in ('TouchSlots.java', 'PcmOutput.java'):
+            sources.append(ROOT / 'src/main/java/org/sailfishos/vmprobe' / shared)
+    if args.device_tests:
+        sources.append(ROOT / 'tests/org/sailfishos/nativequick/SessionChecks.java')
+    run('javac', '-encoding', 'UTF-8', '--release', '17', '-cp', platform, '-d', 'classes', *sources)
     run('java', '-cp', tools / 'lib/d8.jar', 'com.android.tools.r8.D8', '--lib', platform,
         '--min-api', MIN_API, '--output', '.', *sorted(classes.rglob('*.class')))
     manifest = src / 'AndroidManifest.xml'
     rename = []
-    desktop = args.quick and (args.quick / 'desktop.zip').is_file()
     if desktop:
         rename = ['--rename-manifest-package', 'org.sailfishos.nativedesktop']
         xml = manifest.read_text(encoding='utf-8').replace('android:label="Sailfish Native Graphics"',
                                                           'android:label="Sailfish Native"')
+        xml = xml.replace('    <application', '    <uses-permission android:name="android.permission.INTERNET"/>\n'
+                          '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n    <application')
+        xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.6-m4"')
+        if args.device_tests:
+            xml = xml.replace('</manifest>', '<instrumentation android:name="org.sailfishos.nativequick.SessionChecks" '
+                              'android:targetPackage="org.sailfishos.nativedesktop"/></manifest>')
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text(xml, encoding='utf-8')
     if args.test_from:
@@ -225,6 +239,10 @@ def main():
                                 'pool/stable/g/glibc/glibc_2.44_aarch64.deb',
                                 '5392d254e84c436e96783bcb6ffffe429d6b24c7ad00490f23f06f66c4769fb6')
             add_native(apk, args.vince, src, verify_elf, deb_payload(runtime) if runtime else None, args.quick)
+            if args.device_tests:
+                binary = (args.quick / 'tools/networkcheck').read_bytes()
+                verify_elf(binary, 'networkcheck')
+                apk.writestr('lib/arm64-v8a/libsf_networkcheck.so', binary, zipfile.ZIP_DEFLATED)
         elif args.test_from:
             reuse_vm(apk, base, args.test_from[1], args.image)
         else:
@@ -241,7 +259,9 @@ def main():
     run(*signing, 'verify', 'probe-signed.apk')
     run(tool('zipalign'), '-c', '16384', 'probe-signed.apk')
     output = 'sailfish-arm64.apk' if args.image else 'sailfish-arm64-probe.apk'
-    if args.quick:
+    if args.device_tests:
+        output = 'sailfish-native-checks.apk'
+    elif args.quick:
         output = 'sailfish-native-desktop.apk' if desktop else 'sailfish-native-quick.apk'
     elif args.vince:
         output = 'sailfish-native-glibc.apk' if args.termux_glibc else 'sailfish-native-test.apk'
