@@ -62,6 +62,7 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
                 raise ValueError(f'incomplete Qt kit: missing {name}')
         files = ((p.name, p.read_bytes()) for p in sorted((quick / 'lib').iterdir()))
         apk.write(src / 'Main.qml', 'assets/Main.qml')
+        apk.write(src / 'Panel.qml', 'assets/Panel.qml')
         apk.write(quick / 'qmldir', 'assets/qmldir')
         apk.write(quick / 'LiberationSans-Regular.ttf', 'assets/LiberationSans-Regular.ttf')
         for path in sorted((quick / 'xkb').glob('*/*')):

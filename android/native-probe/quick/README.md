@@ -17,6 +17,16 @@ adb logcat -s SailfishQuick
 
 可在不同机器上制备、交叉编译、打包。复制完整制备目录，交叉编译后带回 `lib/quick` 和 `lib/libsfosshm.so`。制备脚本要求新的输出目录。仅使用自己编译的目录，目录中的 ARM64 文件将随 APK 运行。
 
+## 会话依赖实验（M3 前置检查）
+
+先按上面的步骤制备一个**新目录**，然后在 `build.sh` 之前运行以下命令（另需 `pyelftools`）：
+
+```sh
+python3 android/native-probe/quick/session-kit.py /path/to/sailfishos-vince-release-5.2.0.22-devel-20261030.zip android/.probe-build/m2
+```
+
+此选项改变了客户端的绘制方式。`build.sh` 检测到 `dbus-daemon` 后会编译会话代码。它在私有目录启动不支持自动激活服务的会话总线，父进程注册 `org.sailfishos.NativeQuick`，独立客户端查询注册者并确认不同于自身。检查 `SFOS_DBUS_CLIENT`、`SFOS_QT_GLES`、`SFOS_QSG_RENDERER`、`SFOS_WAYLAND_COMMIT` 和 `SFOS_WAYLAND_UPLOAD`。信息栏使用真实 `QQuickView`，经 Wayland EGL 和 Mesa llvmpipe 软件渲染，Android GLES 做最终合成。此构建的 `SFOS_ELF_LIST` 只检查原版 Lipstick、设置及 MCE 的动态依赖，不代表已经启动它们。桌面还依赖原生 Qt 图形接口、系统资源和服务。不要把软件渲染结果记作 Adreno 上的 Qt 场景图性能。
+
 ## 绘制与验收
 
 1. Android 的显示节拍唤醒独立通信线程，最多保留一个待绘制请求。停止显示时暂停请求，恢复时取消旧的拖动。

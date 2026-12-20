@@ -7,6 +7,11 @@
 #include <QtGui/qguiapplication.h>
 #include <QtGui/qpainter.h>
 #include <QtGui/qwindow.h>
+#ifdef SFOS_SESSION
+#include <QtQml/qqmlengine.h>
+#include <QtQuick/qquickview.h>
+#include <GLES2/gl2.h>
+#endif
 #include <cstdio>
 
 namespace {
@@ -64,13 +69,23 @@ public:
 }
 
 int runClient() {
-    if (QGuiApplication::platformName() != "wayland") return 10;
     if (QFontDatabase::addApplicationFont("LiberationSans-Regular.ttf") < 0) return 11;
+#ifdef SFOS_SESSION
+    QQuickView panel;
+    panel.engine()->addImportPath(QDir::currentPath());
+    panel.setSource(QUrl::fromLocalFile(QDir::current().absoluteFilePath("Panel.qml")));
+    if (panel.status() != QQuickView::Ready) return 14;
+    QObject::connect(&panel, &QQuickWindow::sceneGraphInitialized, &panel, [] {
+        fprintf(stderr, "SFOS_QSG_RENDERER=%s\n", glGetString(GL_RENDERER));
+    }, Qt::DirectConnection);
+#else
+    if (QGuiApplication::platformName() != "wayland") return 10;
     Panel panel;
+#endif
     panel.setFlags(Qt::FramelessWindowHint);
     panel.resize(width, height);
     panel.show();
-    fprintf(stderr, "SFOS_WAYLAND_CLIENT=wayland raster=QBackingStore pid=%lld\n", (long long)QCoreApplication::applicationPid());
+    fprintf(stderr, "SFOS_WAYLAND_CLIENT=%s pid=%lld\n", qPrintable(QGuiApplication::platformName()), (long long)QCoreApplication::applicationPid());
     return QGuiApplication::exec();
 }
 
@@ -82,7 +97,17 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
     setPrimaryOutput(&output);
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("WAYLAND_DISPLAY", "sfos-0");
+#ifdef SFOS_SESSION
+    env.insert("QT_QPA_PLATFORM", "wayland-egl");
+    env.insert("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "wayland-egl");
+    env.insert("EGL_PLATFORM", "wayland");
+    env.insert("LIBGL_ALWAYS_SOFTWARE", "1");
+    env.insert("LIBGL_DRIVERS_PATH", QDir::currentPath());
+    env.insert("LP_NUM_THREADS", "2");
+    env.insert("QSG_RENDER_LOOP", "basic");
+#else
     env.insert("QT_QPA_PLATFORM", "wayland");
+#endif
     env.insert("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1");
     client.setProcessEnvironment(env);
     client.setProcessChannelMode(QProcess::ForwardedErrorChannel);

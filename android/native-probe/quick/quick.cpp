@@ -1,4 +1,7 @@
 #include "wayland.h"
+#ifdef SFOS_SESSION
+#include "session.h"
+#endif
 #include <QtGui/qguiapplication.h>
 #include <QtGui/qcolor.h>
 #include <QtCore/qdir.h>
@@ -71,7 +74,15 @@ bool respond(QQuickItem *root, Session &session) {
 
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
-    if (app.arguments().contains("--client")) return runClient();
+    bool client = app.arguments().contains("--client");
+#ifdef SFOS_SESSION
+    SessionBus bus;
+    if (client ? !SessionBus::checkOwner() : !bus.start()) {
+        fprintf(stderr, "SFOS_SESSION_ERROR=dbus\n");
+        return 13;
+    }
+#endif
+    if (client) return runClient();
     QQuickRenderControl control;
     QQuickWindow window(&control);
     window.setGeometry(0, 0, width, height);

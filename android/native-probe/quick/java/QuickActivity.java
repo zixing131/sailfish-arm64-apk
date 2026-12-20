@@ -127,7 +127,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             work = Files.createTempDirectory(getCacheDir().toPath(), "quick-").toFile();
             File module = new File(work, "QtQuick.2");
             Files.createDirectory(module.toPath());
-            for (String asset : new String[]{"Main.qml", "qmldir", "LiberationSans-Regular.ttf"}) {
+            for (String asset : new String[]{"Main.qml", "Panel.qml", "qmldir", "LiberationSans-Regular.ttf"}) {
                 try (var input = getAssets().open(asset)) {
                     Files.copy(input, new File(asset.equals("qmldir") ? module : work, asset).toPath());
                 }
@@ -147,6 +147,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8));
             File integration = new File(work, "wayland-graphics-integration-server");
             Files.createDirectory(integration.toPath());
+            File clientPlugin = new File(work, "wayland-graphics-integration-client");
+            Files.createDirectory(clientPlugin.toPath());
             for (File file : new File(getApplicationInfo().nativeLibraryDir).listFiles()) {
                 String name = file.getName();
                 if (!name.startsWith("libsf_") || !name.endsWith(".so")) continue;
@@ -154,6 +156,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 File folder = switch (base) {
                     case "libqtquick2plugin.so" -> module;
                     case "libsfosshm.so" -> integration;
+                    case "libwayland-egl.so" -> clientPlugin;
                     default -> work;
                 };
                 Os.symlink(file.getPath(), new File(folder, base).getPath());

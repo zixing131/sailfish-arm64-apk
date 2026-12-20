@@ -13,6 +13,10 @@ if [[ $(uname -m) != aarch64 ]]; then runner=("${QEMU_AARCH64:-qemu-aarch64}"); 
 "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
     "${includes[@]}" "$source_dir/shm.cpp" -o "$kit/shm.moc"
 "${cxx[@]}" -shared -Wl,-z,defs -I"$kit" "$source_dir/shm.cpp" "${common[@]}" -l:libGLESv2.so.2 -o "$kit/lib/libsfosshm.so"
-"${cxx[@]}" -pie "$source_dir/quick.cpp" "$source_dir/wayland.cpp" "${common[@]}" \
+session=()
+if [[ -f $kit/lib/dbus-daemon ]]; then
+    session=(-DSFOS_SESSION -I"$qt/QtDBus" "$source_dir/session.cpp" -l:libQt5DBus.so.5 -l:libGLESv2.so.2)
+fi
+"${cxx[@]}" -pie "$source_dir/quick.cpp" "$source_dir/wayland.cpp" "${session[@]}" "${common[@]}" \
     -l:libQt5Quick.so.5 -l:libQt5Qml.so.5 -o "$kit/lib/quick"
 readelf -h "$kit/lib/quick" | grep AArch64
