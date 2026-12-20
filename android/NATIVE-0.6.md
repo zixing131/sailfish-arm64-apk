@@ -1,6 +1,6 @@
 # Sailfish Native 0.6：Android 上的 ARM64 原生运行计划
 
-**状态：已有独立运行测试，动态加载阶段未通过。** 0.5 虚拟机仍是桌面入口。原生测试不会访问它的磁盘。
+**状态：一加 13 上原生进程与 Qt QML 动态库自检已通过。** 需使用适配 Android 的 glibc；尚未创建原生图形会话。桌面入口仍是虚拟机，测试不会访问它的磁盘。
 
 第一个交付物不是另一个完整 APK，而是同一台手机上可重复运行的原生执行测试、对照数据和所需权限清单。**在这些结果出来之前，不承诺免 Root 完整容器、零损耗或固定帧率。**
 
@@ -15,11 +15,22 @@ adb shell am start -W -n org.sailfishos.nativeprobe/.NativeActivity
 adb logcat -d -s SailfishNative
 ```
 
-独立包名 `org.sailfishos.nativeprobe`，无网络权限。Android 安装器提供只读 ELF 文件；测试在临时私有目录建立原库名链接，由镜像的动态加载器启动独立进程。启动后自动测试，点按钮可重试。只有输出 `SFOS_NATIVE_OK` 且退出码为零才通过。即使通过，也仅验证 Python、线程、文件、Unix socket、Qt 库加载和解压校验，不等于创建了 QML 引擎或渲染了桌面。阶段时间包含 Android 启动子进程和等待退出的开销，不是帧率或动态库的净耗时。
+在 Android 上测试兼容运行库：
 
-2026-12-20，一加 13 PKX110，Android 15，Linux 6.6.66，4 KiB 页，SELinux Enforcing，普通应用 UID 10451。最终版本三次冷启动：`ld.so --version` 返回 glibc 2.41，Python ELF 的 `--verify` 通过；对 Python 和 `libQt5Qml.so.5` 分别执行 `--list` 均退出 159。退出状态与 SIGSYS 相符，日志未证实具体系统调用。APK 内 35 个 ARM64 ELF 的直接依赖名静态检查齐全，不能据此推断动态加载一定成功。未进入性能测试或图形会话。
+```sh
+python android/build-probe.py --vince sailfishos-vince-release-5.2.0.22-devel-20261030.zip --termux-glibc
+adb install -r android/.probe-build/sailfish-native-glibc.apk
+adb shell am start -W -n org.sailfishos.nativeprobe/.NativeActivity
+adb logcat -d -s SailfishNative
+```
 
-Ubuntu x86_64 对照：使用 QEMU 用户模式 10.2.1 和同一 APK 的 ELF，动态加载器的两次 `--list` 均通过。镜像 Python 3.11.17 可以导入线程、socket、zlib 和 ctypes；加载 `libQt5Qml.so.5` 后调用 `qVersion()` 返回 5.6.3。此对照使用了指令翻译，不能当成 Android 原生运行的证据。下一步验证面向 Android 支持接口构建的运行时。保持两套 C 库分进程，先测 Qt Quick 单窗口，再接 Wayland 与 Lipstick。已核对 Jolla 5.3.0.27 `jolla/aarch64` 索引也提供 glibc 2.41、Qt 5.6.3 和 Lipstick；不要混用两个发行版的包。当前构建仍锁定 5.2.0.22。
+两个测试使用相同包名 `org.sailfishos.nativeprobe`，互相覆盖但独立于虚拟机，无网络权限。构建机下载并校验固定的 Termux glibc 2.44 ARM64 包。只将加载器、`libc.so.6` 和 `libm.so.6` 一同切换到该版本，另外 32 个 ELF 均来自 Vince。Android 安装器提供只读 ELF 文件；测试在临时私有目录建立原库名链接，由所选的动态加载器启动独立进程。启动后自动测试，点按钮可重试。只有输出 `SFOS_NATIVE_OK` 且退出码为零才通过。即使通过，也仅验证 Python、线程、文件、Unix socket、Qt 库加载和解压校验，不等于创建了 QML 引擎或渲染了桌面。阶段时间包含 Android 启动子进程和等待退出的开销，不是帧率或动态库的净耗时。
+
+2026-12-20，一加 13 PKX110，Android 15，Linux 6.6.66，4 KiB 页，SELinux Enforcing，普通应用 UID 10451。使用 Vince 原版运行库的三次冷启动：`ld.so --version` 返回 glibc 2.41，Python ELF 的 `--verify` 通过；对 Python 和 `libQt5Qml.so.5` 分别执行 `--list` 均退出 159。退出状态与 SIGSYS 相符，日志未证实具体系统调用。APK 内 35 个 ARM64 ELF 的直接依赖名静态检查齐全，不能据此推断动态加载一定成功。未进入性能测试或图形会话。
+
+使用 Termux 运行库，三次冷启动均输出 `SFOS_NATIVE_OK`，进程映射包含预期的加载器、Python 3.11.17 和 Qt 5.6.3 库，没有 QEMU。加载 QML 库并读取 Qt 版本分别耗时 5.49、3.66、3.79 毫秒；解压并核对 32 MiB 的 CRC32 一致，均为 `c1d46223`。这些数据不能用于推算帧率或桌面启动时间。
+
+Ubuntu x86_64 对照：使用 QEMU 用户模式 10.2.1 和同一 APK 的 ELF，动态加载器的两次 `--list` 均通过。镜像 Python 3.11.17 可以导入线程、socket、zlib 和 ctypes；加载 `libQt5Qml.so.5` 后调用 `qVersion()` 返回 5.6.3。此对照使用了指令翻译，不能当成 Android 原生运行的证据。下一步保持两套 C 库分进程，先测 Qt Quick 单窗口，再接 Wayland 与 Lipstick。已核对 Jolla 5.3.0.27 `jolla/aarch64` 索引也提供 glibc 2.41、Qt 5.6.3 和 Lipstick；不要混用两个发行版的包。当前构建仍锁定 5.2.0.22。
 
 ## 1. 基线与问题
 

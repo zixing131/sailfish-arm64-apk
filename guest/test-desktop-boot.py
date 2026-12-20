@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import time
 
+from virt_fixture import update_phone_init
+
 
 def snapshot(path, screenshot):
     with socket.socket(socket.AF_UNIX) as connection:
@@ -32,7 +34,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
     parser.add_argument('--phone-overlay', type=Path, help='附加 APK 的 phone-overlay.cpio.gz，验证旧磁盘的手机竖屏配置')
+    parser.add_argument('--first-boot', action='store_true', help='验证首次设置向导，不能代替桌面就绪检查')
     args = parser.parse_args()
+    if args.first_boot and not args.phone_overlay:
+        parser.error('--first-boot requires --phone-overlay')
+    marker = 'SAILFISH_SETUP_STARTED' if args.first_boot else 'SAILFISH_DESKTOP_READY'
     output = args.directory.resolve()
     with tempfile.TemporaryDirectory(prefix='sfos-qmp-') as temp, (output / 'serial.log').open('wb') as log:
         monitor = Path(temp) / 'monitor'
@@ -41,7 +47,7 @@ def main():
         if args.phone_overlay:
             base = initrd.read_bytes()
             initrd = Path(temp) / 'phone.cpio.gz'
-            initrd.write_bytes(base + args.phone_overlay.read_bytes())
+            initrd.write_bytes(base + update_phone_init(args.phone_overlay.read_bytes()))
             init = '/sfos-phone-init'
         command = ['qemu-system-aarch64', '-machine', 'virt,gic-version=2', '-cpu', 'max,sve=off,sme=off', '-accel', 'tcg',
                    '-smp', '4', '-m', '3072', '-nodefaults', '-display', 'none', '-qmp', f'unix:{monitor},server=on,wait=off',
@@ -54,11 +60,11 @@ def main():
                 deadline = time.monotonic() + 300
                 while vm.poll() is None and time.monotonic() < deadline:
                     serial = (output / 'serial.log').read_text(errors='replace')
-                    if 'SAILFISH_DESKTOP_READY' in serial and (not args.phone_overlay or 'SAILFISH_PHONE_CONFIG=active' in serial):
+                    if marker in serial and (not args.phone_overlay or 'SAILFISH_PHONE_CONFIG=active' in serial):
                         break
                     time.sleep(2)
                 else:
-                    raise ValueError('Lipstick 未报告 Wayland 就绪，查看 serial.log')
+                    raise ValueError(f'未收到 {marker} 或手机配置未生效，查看 serial.log')
                 screenshot = output / 'desktop.ppm'
                 for _ in range(25):
                     snapshot(monitor, screenshot)
@@ -78,7 +84,7 @@ def main():
             finally:
                 if vm.poll() is None:
                     vm.kill()
-    print('通过：Lipstick 创建 Wayland 套接字，虚拟显示输出有画面，客户机正常关机。')
+    print(f'通过：{marker}，虚拟显示输出有画面，客户机正常关机。')
 
 
 if __name__ == '__main__':

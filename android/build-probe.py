@@ -21,7 +21,7 @@ MIN_API = '30'
 
 
 sys.path.insert(0, str(ROOT.parent / 'guest'))
-from virt_fixture import ALPINE, fetch, guest_files, phone_overlay, virgl_overlay
+from virt_fixture import ALPINE, fetch, guest_files, phone_overlay, update_phone_init, virgl_overlay
 
 
 def deb_payload(data):
@@ -73,7 +73,7 @@ def runtime_libraries(mirror):
     return files
 
 
-def reuse_vm(apk, base, expected):
+def reuse_vm(apk, base, expected, image):
     # Only reuse the explicitly pinned runtime, never an old manifest, DEX or signing metadata.
     with base.open('rb') as source:
         digest = hashlib.sha256()
@@ -85,12 +85,18 @@ def reuse_vm(apk, base, expected):
         with zipfile.ZipFile(source) as old:
             files = [ARM64_LIB, 'lib/arm64-v8a/libqemu_virgl.so', 'lib/arm64-v8a/libsfos_gpu.so',
                      'qemu-libs/libepoxy.so', 'qemu-libs/libvirglrenderer.so', 'assets/Image',
-                     'assets/probe.cpio.gz', 'assets/phone-overlay.cpio.gz', 'assets/virgl.cpio.gz', 'assets/sailfish.zip']
+                     'assets/probe.cpio.gz', 'assets/phone-overlay.cpio.gz', 'assets/virgl.cpio.gz']
+            if image:
+                apk.write(image, 'assets/sailfish.zip', zipfile.ZIP_STORED)
+            else:
+                files.append('assets/sailfish.zip')
             for row in (ROOT / 'probe-packages.lock').read_text(encoding='utf-8').splitlines():
                 if row and not row.startswith('#'):
                     files.extend('qemu-libs/' + Path(name).name for name in row.split()[2:] if name.startswith('lib/'))
             for name in files:
-                if name.startswith('assets/'):
+                if name == 'assets/phone-overlay.cpio.gz':
+                    apk.writestr(name, update_phone_init(old.read(name)))
+                elif name.startswith('assets/'):
                     with old.open(name) as src, apk.open(name, 'w') as dst:
                         shutil.copyfileobj(src, dst, 1024 * 1024)
                 else:
@@ -141,11 +147,14 @@ def main():
     parser.add_argument('--image', type=Path, help='内置的 ARM64 桌面镜像 ZIP，首次启动自动展开')
     parser.add_argument('--vince', type=Path, help='仅构建独立的 5.2.0.22 原生测试 APK，输入 Vince ZIP')
     parser.add_argument('--test-from', nargs=2, metavar=('APK', 'SHA256'), help='复用已核对的完整 VirGL APK 运行库和镜像，编译并排测试版')
+    parser.add_argument('--termux-glibc', action='store_true', help='仅供 --vince 使用，改用 Termux ARM64 glibc 做对照')
     parser.add_argument('--termux-mirror', default=TERMUX)
     parser.add_argument('--alpine-mirror', default=ALPINE)
     args = parser.parse_args()
-    if args.test_from and (args.vince or args.image or args.virgl):
-        parser.error('--test-from cannot be combined with --vince, --image or --virgl')
+    if args.termux_glibc and not args.vince:
+        parser.error('--termux-glibc requires --vince')
+    if args.test_from and (args.vince or args.virgl):
+        parser.error('--test-from cannot be combined with --vince or --virgl')
     if args.vince and (args.image or args.virgl):
         parser.error('--vince is independent of --image and --virgl')
     if not args.sdk:
@@ -181,22 +190,31 @@ def main():
     run('java', '-cp', tools / 'lib/d8.jar', 'com.android.tools.r8.D8', '--lib', platform,
         '--min-api', MIN_API, '--output', '.', *sorted(classes.rglob('*.class')))
     manifest = src / 'AndroidManifest.xml'
+    rename = []
     if args.test_from:
         base = Path(args.test_from[0]).resolve()
         run('java', '-jar', tools / 'lib/apksigner.jar', 'verify', base)
-        xml = manifest.read_text(encoding='utf-8').replace('android:label="Sailfish VM"', 'android:label="Sailfish VM Test"')
+        # The bundled disk is only imported on first use. Keep the expanded image separate from smoke tests.
+        label, package = ('Sailfish VM Apps', 'vmapps') if args.image else ('Sailfish VM Test', 'vmtest')
+        rename = ['--rename-manifest-package', 'org.sailfishos.' + package]
+        xml = manifest.read_text(encoding='utf-8').replace('android:label="Sailfish VM"', f'android:label="{label}"')
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text(xml, encoding='utf-8')
     run(tool('aapt2'), 'link', '-I', platform, '--manifest', manifest,
-        *(['--rename-manifest-package', 'org.sailfishos.vmtest'] if args.test_from else []),
+        *rename,
         '--min-sdk-version', MIN_API, '--target-sdk-version', '36', '-o', 'probe-unsigned.apk')
     with zipfile.ZipFile(WORK / 'probe-unsigned.apk', 'a') as apk:
         apk.write(WORK / 'classes.dex', 'classes.dex', zipfile.ZIP_DEFLATED)
         if args.vince:
             from native_payload import add_native
-            add_native(apk, args.vince, src, verify_elf)
+            runtime = None
+            if args.termux_glibc:
+                runtime = fetch(WORK / 'cache', 'https://packages.termux.dev/apt/termux-glibc/',
+                                'pool/stable/g/glibc/glibc_2.44_aarch64.deb',
+                                '5392d254e84c436e96783bcb6ffffe429d6b24c7ad00490f23f06f66c4769fb6')
+            add_native(apk, args.vince, src, verify_elf, deb_payload(runtime) if runtime else None)
         elif args.test_from:
-            reuse_vm(apk, base, args.test_from[1])
+            reuse_vm(apk, base, args.test_from[1], args.image)
         else:
             add_vm(apk, args)
     run(tool('zipalign'), '-f', '16384', 'probe-unsigned.apk', 'probe-aligned.apk')
@@ -212,9 +230,9 @@ def main():
     run(tool('zipalign'), '-c', '16384', 'probe-signed.apk')
     output = 'sailfish-arm64.apk' if args.image else 'sailfish-arm64-probe.apk'
     if args.vince:
-        output = 'sailfish-native-test.apk'
+        output = 'sailfish-native-glibc.apk' if args.termux_glibc else 'sailfish-native-test.apk'
     elif args.test_from:
-        output = 'sailfish-vm-test.apk'
+        output = 'sailfish-vm-apps.apk' if args.image else 'sailfish-vm-test.apk'
     print((WORK / 'probe-signed.apk').replace(WORK / output))
 
 

@@ -13,12 +13,13 @@ import socket
 import threading
 import zlib
 
-with socket.socketpair() as (tx, rx):
+tx, rx = socket.socketpair()
+with tx, rx:
     rx.settimeout(2)
     worker = threading.Thread(target=tx.sendall, args=(b'Sailfish',))
     worker.start()
-    with open('test', 'wb') as f:
-        f.write(rx.recv(8, socket.MSG_WAITALL))
+    with rx.makefile('rb') as stream, open('test', 'wb') as f:
+        f.write(stream.read(8))
     worker.join(2)
     with open('test', 'rb') as f:
         assert not worker.is_alive() and f.read() == b'Sailfish'

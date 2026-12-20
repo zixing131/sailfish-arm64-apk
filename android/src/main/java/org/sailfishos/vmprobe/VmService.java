@@ -161,7 +161,7 @@ public final class VmService extends Service {
             boolean poweredOff = false;
             try (var reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 for (String line; (line = reader.readLine()) != null;) {
-                    if (line.contains("SAILFISH_DESKTOP_READY")) ready = true;
+                    if (line.contains("SAILFISH_DESKTOP_READY") || line.contains("SAILFISH_SETUP_STARTED")) ready = true;
                     poweredOff |= line.contains("reboot: Power down");
                     print(line);
                 }

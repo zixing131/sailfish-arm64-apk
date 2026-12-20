@@ -52,6 +52,13 @@ def virgl_overlay(directory):
     return gzip.compress(b''.join(entries + [entry(0, 'TRAILER!!!', 0, b'')]), mtime=0)
 
 
+def update_phone_init(overlay):
+    # Linux accepts concatenated initramfs archives. Retain the kernel-matched modules from the APK.
+    init = Path(__file__).with_name('stage2-init.sh').read_text(encoding='utf-8').encode()
+    patch = entry(1, 'sfos-phone-init', stat.S_IFREG | 0o755, init) + entry(0, 'TRAILER!!!', 0, b'')
+    return overlay + gzip.compress(patch, mtime=0)
+
+
 def phone_overlay(cache, mirror):
     directory = Path(__file__).parent
     init = (directory / 'stage2-init.sh').read_text(encoding='utf-8').encode()

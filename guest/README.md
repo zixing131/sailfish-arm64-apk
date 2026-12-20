@@ -41,7 +41,21 @@ python3 guest/pack-image.py guest-work sailfish-5.2.0.22-arm64.zip
 python3 guest/test-desktop-boot.py --phone-overlay phone-overlay.cpio.gz guest-work
 ```
 
-此模式和 Android 一样拼接两个启动归档并执行 `/sfos-phone-init`，额外要求出现 `SAILFISH_PHONE_CONFIG=active`。仍用 `-snapshot`，严格检查 540×960 非黑画面与正常关机。这里测试的是软件渲染，不代替手机上的 VirGL 测试。
+此模式和 Android 一样叠加手机启动归档和当前版本的 `/sfos-phone-init`，额外要求出现 `SAILFISH_PHONE_CONFIG=active`。仍用 `-snapshot`，严格检查 540×960 非黑画面与正常关机。这里测试的是软件渲染，不代替手机上的 VirGL 测试。
+
+## 在 x86_64 Linux 上为桌面盘添加旗鱼应用
+
+输入限于本项目 **5.2.0.22 的干净初始镜像**（含 `sailfish` 软件源和 zypper）及匹配的 `phone-overlay.cpio.gz`，不要使用已运行过的个人磁盘。需要 Python 3、支持 `virt` 的 `qemu-system-aarch64`、约 8 GiB 空闲空间和访问 Jolla 的网络。无需在宿主挂载文件系统或注册 ARM64 二进制处理器。
+
+```sh
+python3 guest/expand-desktop.py guest-work phone-overlay.cpio.gz desktop-apps
+python3 guest/test-desktop-boot.py --phone-overlay phone-overlay.cpio.gz --first-boot desktop-apps
+python3 guest/pack-image.py desktop-apps sailfish-apps-arm64.zip
+```
+
+首次启动停在语言选择界面是正常现象。`--first-boot` 单独检查向导进程标记 `SAILFISH_SETUP_STARTED`、竖屏输出与关机，不代表已通过 Lipstick 桌面检查。默认检查仍要求 `SAILFISH_DESKTOP_READY`。
+
+脚本要求新的输出目录，在磁盘副本上启动一次性制镜环境。它使用客体的 RPM 数据库和 zypper，检查 Jolla 公钥、系统源和应用源的索引摘要，安装 `patterns-sailfish-applications`、`patterns-sailfish-store-applications` 和键盘布局。安装后检查 RPM 数据库与关键应用，卸载磁盘并正常关机才发布 `rootfs.ext4`。构建日志在 `desktop-apps/provision.log`；失败时 `.partial` 不可打包。生成的 APK 仍用原版 initramfs 和 systemd，不会在手机上安装 RPM。应用包不等于实体相机、电话、定位或商店账号已经接入。
 
 ## 当前验证范围
 

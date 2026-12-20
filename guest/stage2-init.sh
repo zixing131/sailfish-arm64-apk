@@ -66,6 +66,28 @@ if ! ip -4 route show default dev eth0 | grep -q '^default'; then
 fi
 ip -4 -br addr show eth0
 NET
+    if [ -x /newroot/usr/bin/jolla-startupwizard-pre-user-session ]; then
+        # The first-run wizard draws directly via EGLFS before Lipstick creates its Wayland socket.
+        $b cat > /newroot/run/systemd/system/sfos-setup-check.service <<'UNIT'
+[Unit]
+Description=Report the first interactive Sailfish setup screen
+[Service]
+Type=simple
+ExecStart=/bin/sh /run/sfos-setup-check
+StandardOutput=journal+console
+UNIT
+        $b cat > /newroot/run/sfos-setup-check <<'CHECK'
+for n in $(seq 1 120); do
+    if pidof jolla-startupwizard-pre-user-session >/dev/null; then
+        echo SAILFISH_SETUP_STARTED
+        exit 0
+    fi
+    if pidof lipstick >/dev/null; then exit 0; fi
+    sleep 2
+done
+CHECK
+        $b ln -s ../sfos-setup-check.service /newroot/run/systemd/system/multi-user.target.wants/sfos-setup-check.service
+    fi
     echo 'SAILFISH_PHONE_CONFIG=active'
 fi
 echo 'SAILFISH_STAGE2_ROOT_MOUNTED'

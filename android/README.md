@@ -75,7 +75,7 @@ VirGL 启用时 QEMU 11.1.4 使用 `virtio-gpu-gl-pci` 和 Android 原生 EGL/GL
 
 ## 从本地完整 APK 并排构建测试版
 
-若上游已下架固定版本的 Alpine 或 Termux 包，用已核对的本项目 0.5 完整 VirGL APK 作为离线构建输入。将 `BASE.apk` 和 `SHA256` 换成该 APK 的路径和可信的整包摘要。构建器校验签名和摘要，只复用清单内的原生库、内核、启动文件与初始镜像，重新编译 Java、生成清单并签名。**不会重新编译 QEMU、Mesa 或生成新的系统盘**；修改内核、启动脚本或原生库时请使用上面的常规构建。
+若上游已下架固定版本的 Alpine 或 Termux 包，用已核对的本项目 0.5 完整 VirGL APK 作为离线构建输入。将 `BASE.apk` 和 `SHA256` 换成该 APK 的路径和可信的整包摘要。构建器校验签名和摘要，只复用清单内的原生库、内核、启动文件与初始镜像，追加当前的 `stage2-init.sh`，重新编译 Java、生成清单并签名。**不会重新编译 QEMU、Mesa 或生成新的系统盘**；修改内核、VirGL 组件或其他原生库时请使用上面的常规构建。
 
 ```sh
 python android/build-probe.py --test-from BASE.apk SHA256
@@ -84,6 +84,14 @@ adb shell am start -W -n org.sailfishos.vmtest/org.sailfishos.vmprobe.SailfishAc
 ```
 
 测试版名为 Sailfish VM Test，包名 `org.sailfishos.vmtest`。它不会读取 `org.sailfishos.vmprobe` 的私有数据，首次运行会额外展开一份可写磁盘。同一测试版更新前仍需在控制面板正常关机。不要将 APK、镜像或本地签名文件提交到仓库。
+
+若已用 [客体制镜步骤](../guest/README.md) 生成带应用的匹配镜像，使用同一套运行库和新镜像构建 **Sailfish VM Apps**。包名 `org.sailfishos.vmapps`，避免复用测试版已经初始化的旧磁盘：
+
+```sh
+python android/build-probe.py --test-from BASE.apk SHA256 --image sailfish-apps-arm64.zip
+adb install -r android/.probe-build/sailfish-vm-apps.apk
+adb shell am start -W -n org.sailfishos.vmapps/org.sailfishos.vmprobe.SailfishActivity
+```
 
 ## 使用说明
 

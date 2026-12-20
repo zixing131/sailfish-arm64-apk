@@ -9,7 +9,7 @@ ROOTFS = 'sailfishos-vince-release-5.2.0.22-devel-20261030.tar.bz2'
 PYTHON = 'usr/lib64/python3.11/'
 
 
-def add_native(apk, path, src, verify_elf):
+def add_native(apk, path, src, verify_elf, runtime=None):
     # Use the original SONAMEs for glibc, even though Android requires lib*.so filenames.
     libraries = {
         'lib/ld-linux-aarch64.so.1': 'ld-linux-aarch64.so.1',
@@ -31,6 +31,15 @@ def add_native(apk, path, src, verify_elf):
         base, version = name.split('.so.')
         libraries['usr/lib64/' + name] = base + '.so.' + version.split('.')[0]
 
+    if runtime:
+        # These three objects share GLIBC_PRIVATE symbols and must come from one build.
+        with runtime as package:
+            for key in ('lib/ld-linux-aarch64.so.1', 'lib64/libc.so.6', 'lib64/libm.so.6'):
+                name = libraries.pop(key)
+                binary = package.extractfile('./data/data/com.termux/files/usr/glibc/lib/' + name).read()
+                verify_elf(binary, name)
+                apk.writestr('lib/arm64-v8a/libsf_' + name + '.so', binary, zipfile.ZIP_DEFLATED)
+
     with path.open('rb') as source:
         digest = hashlib.sha256()
         for chunk in iter(lambda: source.read(1 << 20), b''):
@@ -51,7 +60,7 @@ def add_native(apk, path, src, verify_elf):
                     apk.writestr(target, binary, zipfile.ZIP_DEFLATED)
                 elif name.startswith(PYTHON) and name.endswith('.py'):
                     module = PurePosixPath(name[len(PYTHON):])
-                    if len(module.parts) == 1 or module.parts[0] in ('encodings', 'ctypes', 'collections', 're'):
+                    if len(module.parts) == 1 or module.parts[0] in ('encodings', 'ctypes', 'collections', 're', 'importlib'):
                         apk.writestr('stdlib/' + str(module), archive.extractfile(member).read())
     if libraries:
         raise ValueError(f'missing runtime files: {sorted(libraries)}')
