@@ -40,7 +40,7 @@ adb install -r android/.probe-build/sailfish-native-desktop.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 ```
 
-跨机构建时，还要取回 `lib/libsfosdata.so`、`lib/libsfoscamera.so`、`lib/libsfoscontacts.so`、`lib/libnss_sfos.so.2`、`lib/pictures` 和测试用的 `tools/networkcheck`、`tools/cameracheck`、`tools/gallerycheck`、`tools/contactscheck`。制备目录和 APK 含本地镜像的专有组件，仅供本机测试，不上传。`org.sailfishos.nativedesktop` 和图形测试、虚拟机使用不同的数据目录。桌面要求 Android 已设置安全锁屏并由宿主解锁；私有会话只读取锁屏状态，不处理或保存宿主密码，不提供修改凭据的接口。
+跨机构建时，还要取回 `lib/libsfosdata.so`、`lib/libsfoscamera.so`、`lib/libsfoscontacts.so`、`lib/libnss_sfos.so.2`、`lib/pictures` 和测试用的 `tools/networkcheck`、`tools/cameracheck`、`tools/gallerycheck`、`tools/contactscheck`、`tools/audiocheck`。制备目录和 APK 含本地镜像的专有组件，仅供本机测试，不上传。`org.sailfishos.nativedesktop` 和图形测试、虚拟机使用不同的数据目录。桌面要求 Android 已设置安全锁屏并由宿主解锁；私有会话只读取锁屏状态，不处理或保存宿主密码，不提供修改凭据的接口。
 
 1. 监督进程启动私有用户及设备 D-Bus、dconf，提供显示与输入状态、只读 Android 锁屏状态和空的调制解调器列表。电池电量、充电连接与电源类型、充放电和省电模式来自 Android，按 MCE 设备服务接口发布初值与变更。测不到电量时隐藏图标，不推断充电阈值或允许应用更改充电策略。它不会启动手机硬件守护进程，不占用 Android 的 SIM 卡和系统总线。
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
@@ -80,7 +80,9 @@ Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`�
 
 ### 输入、网络、音频和相机元数据自检
 
-桌面 APK 使用 Android 网络、网络状态及 Wi-Fi 状态权限；普通图形测试不需要。`HostNetwork` 监听默认网络、无线开关和飞行模式，将网络类型、校验状态和可用的信号强度写入会话私有目录。私有设备总线上的 `net.connman` 只读适配器向原版设置和桌面发布状态及变更，不保存无线网络名称、密码或地址，不代替 Android 扫描、连接或切换网络。Qt 子进程的主机名查询通过应用私有 socket 转交 Android 当前网络，使用 Android 信任的证书颁发机构，不关闭 TLS 校验。PulseAudio 使用私有 Unix socket 和 FIFO 输出 48 kHz 双声道 PCM16，不向外部监听，不打开麦克风。正常包不包含仪器测试组件和网络自检程序。
+桌面 APK 使用 Android 网络、网络状态及 Wi-Fi 状态权限；普通图形测试不需要。`HostNetwork` 监听默认网络、无线开关和飞行模式，将网络类型、校验状态和可用的信号强度写入会话私有目录。私有设备总线上的 `net.connman` 只读适配器向原版设置和桌面发布状态及变更，不保存无线网络名称、密码或地址，不代替 Android 扫描、连接或切换网络。Qt 子进程的主机名查询通过应用私有 socket 转交 Android 当前网络，使用 Android 信任的证书颁发机构，不关闭 TLS 校验。原版 Qt 音频插件通过私有 PulseAudio socket 和 FIFO 输出 48 kHz 双声道 PCM16，不向外部监听，不打开麦克风。普通包不包含仪器测试组件和自检程序。
+
+`audiocheck` 使用旗鱼 `QAudioOutput` 送入 24,000 帧。测试用私有 Activity 触发前后台切换，分别检查前台、暂停、恢复时到达管道的非零音频帧和静音 AudioTrack 播放头增量。暂停时应仍有管道输入、但释放音频焦点和播放器，播放头增量为零。设置静音失败时中止，不以可听声音继续测试。
 
 下列测试需要空闲的已解锁手机和可访问 Jolla 的网络；测试 APK 与桌面包同签名、同包名。先退出原生会话。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、用旗鱼 `Connman 0.2` QML 组件读取默认路由及联网状态，与 Android 当前网络逐项比较，并从旗鱼 Qt 访问固定 HTTPS 地址、校验元数据。`cameracheck` 通过 Qt 的 `QCameraInfo`、`QCamera` 和 `QCameraImageCapture` 读取设备并检查加载、输出尺寸及卸载；JPEG 测试使用在临时目录生成的 8×6 纯色图，不拍照。`gallerycheck` 通过原版 `QtDocGallery` 模型读取该图的属性、解码像素并验证移出及重新加入时的更新。成功为 `INSTRUMENTATION_CODE: -1`，结束后装回正常包。
 

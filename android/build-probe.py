@@ -221,6 +221,8 @@ def main():
                           '    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>\n    <application')
         xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.6-m4"')
         if args.device_tests:
+            xml = xml.replace('</application>', '<activity android:name="org.sailfishos.nativequick.SessionChecks$PauseCover" '
+                              'android:exported="false"/></application>')
             xml = xml.replace('</manifest>', '<instrumentation android:name="org.sailfishos.nativequick.SessionChecks" '
                               'android:targetPackage="org.sailfishos.nativedesktop"/></manifest>')
         manifest = WORK / 'AndroidManifest.xml'
@@ -248,7 +250,7 @@ def main():
                                 '5392d254e84c436e96783bcb6ffffe429d6b24c7ad00490f23f06f66c4769fb6')
             add_native(apk, args.vince, src, verify_elf, deb_payload(runtime) if runtime else None, args.quick)
             if args.device_tests:
-                for check in ('networkcheck', 'cameracheck', 'gallerycheck', 'contactscheck'):
+                for check in ('networkcheck', 'cameracheck', 'gallerycheck', 'contactscheck', 'audiocheck'):
                     binary = (args.quick / 'tools' / check).read_bytes()
                     verify_elf(binary, check)
                     apk.writestr('lib/arm64-v8a/libsf_' + check + '.so', binary, zipfile.ZIP_DEFLATED)

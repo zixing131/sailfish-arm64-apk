@@ -24,7 +24,8 @@ final class NativeAudio implements AutoCloseable {
     private final Thread reader;
     private volatile boolean resumed, closing, focused;
     private volatile float volume = 1;
-    volatile int playedFrames;
+    volatile int playedFrames, signalFrames;
+    volatile boolean paused;
 
     NativeAudio(Context context, File work, Map<String, String> env) throws IOException {
         manager = context.getSystemService(AudioManager.class);
@@ -66,6 +67,7 @@ final class NativeAudio implements AutoCloseable {
         FileDescriptor fd = null;
         AudioTrack track = null;
         boolean requested = false;
+        int previousHead = 0;
         try {
             for (int i = 0; i < 100 && !pipe.exists() && pulse.isAlive(); i++) Thread.sleep(50);
             fd = Os.open(pipe.getPath(), OsConstants.O_RDONLY | OsConstants.O_NONBLOCK | OsConstants.O_NOFOLLOW, 0);
@@ -92,11 +94,18 @@ final class NativeAudio implements AutoCloseable {
                 long now = android.os.SystemClock.elapsedRealtime();
                 boolean sound = false;
                 for (int i = 0; i < length; i++) if (data[i] != 0) { sound = true; break; }
+                if (QuickActivity.deviceChecks && sound) {
+                    int count = 0;
+                    for (int i = 0; i < length; i += 4)
+                        if ((data[i] | data[i + 1] | data[i + 2] | data[i + 3]) != 0) count++;
+                    signalFrames += count;
+                }
                 if (sound && resumed) lastSound = now;
                 if (!resumed || now - lastSound > 400) {
                     if (track != null) { track.release(); track = null; }
                     if (requested) { manager.abandonAudioFocusRequest(focus); requested = focused = false; }
                 }
+                if (QuickActivity.deviceChecks) paused = !resumed && track == null && !requested;
                 if (resumed && sound && !requested) {
                     requested = true;
                     volume = 1f;
@@ -106,16 +115,22 @@ final class NativeAudio implements AutoCloseable {
                 if (length > 0 && resumed && requested && focused) {
                     if (track == null) {
                         track = PcmOutput.create();
-                        track.setVolume(QuickActivity.deviceChecks ? 0 : volume);
+                        if (track.setVolume(QuickActivity.deviceChecks ? 0 : volume) != AudioTrack.SUCCESS)
+                            throw new IOException("无法设置播放音量");
+                        previousHead = 0;
                         track.play();
                     }
                     if (!QuickActivity.deviceChecks) track.setVolume(volume);
                     PcmOutput.write(track, data, 0, length);
-                    if (QuickActivity.deviceChecks) playedFrames = Math.max(playedFrames, track.getPlaybackHeadPosition());
                 } else {
                     if (track != null && !focused) { track.release(); track = null; }
                     // A pipe sink advances as quickly as it is drained. Pace it even when silent.
                     Thread.sleep(Math.max(4, length / 192));
+                }
+                if (QuickActivity.deviceChecks && track != null) {
+                    int head = track.getPlaybackHeadPosition();
+                    playedFrames += head - previousHead;
+                    previousHead = head;
                 }
                 used -= length;
                 if (used > 0) System.arraycopy(data, length, data, 0, used);

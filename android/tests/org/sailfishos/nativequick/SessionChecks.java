@@ -27,6 +27,8 @@ import java.util.concurrent.TimeUnit;
 
 /** Opt-in instrumentation. Only dispatches touch to our own Activity; the test AudioTrack is muted. */
 public final class SessionChecks extends Instrumentation {
+    public static final class PauseCover extends Activity { }
+
     private QuickActivity activity;
 
     @Override public void onCreate(Bundle args) {
@@ -89,6 +91,20 @@ public final class SessionChecks extends Instrumentation {
         } finally { if (process.isAlive()) process.destroyForcibly(); }
     }
 
+    private void waitForAudio(NativeAudio audio, boolean paused) {
+        for (int i = 0; i < 80 && audio.paused != paused; i++) SystemClock.sleep(50);
+        if (audio.paused != paused) throw new AssertionError("audio pause state did not reach " + paused);
+    }
+
+    private int qtAudio(NativeAudio audio, byte[] pcm, int expected) throws Exception {
+        int before = audio.playedFrames, signal = audio.signalFrames;
+        if (!runChild("audiocheck", pcm).contains("SFOS_QT_AUDIO=24000")) throw new AssertionError("Qt AudioOutput");
+        SystemClock.sleep(350);
+        if (audio.signalFrames - signal != expected)
+            throw new AssertionError("non-silent frames reaching pipe: " + (audio.signalFrames - signal) + "/" + expected);
+        return audio.playedFrames - before;
+    }
+
     private void checkPhotoStorage() throws IOException {
         var root = Files.createDirectory(activity.checkRuntime.directory().toPath().resolve("gallery-test"));
         var pixels = Bitmap.createBitmap(8, 6, Bitmap.Config.ARGB_8888);
@@ -131,8 +147,10 @@ public final class SessionChecks extends Instrumentation {
             if (!masks.contains("1,3,3,2,2,0,")) throw new AssertionError("Wayland contact masks: " + masks);
             report.putString("touch", "Wayland slots crossed and released independently: " + masks);
             var pcm = ByteBuffer.allocate(48000 * 4 / 2).order(ByteOrder.LITTLE_ENDIAN);
+            int nonzero = 0;
             for (int i = 0; i < 24000; ++i) {
                 short sample = (short)(Math.sin(i * Math.PI * 2 * 440 / 48000) * 512);
+                if (sample != 0) nonzero++;
                 pcm.putShort(sample).putShort(sample);
             }
             runChild("pacat", pcm.array(), "--playback", "--raw", "--format=s16le", "--rate=48000", "--channels=2");
@@ -140,6 +158,20 @@ public final class SessionChecks extends Instrumentation {
             var audio = activity.audio;
             if (audio == null || audio.playedFrames < 12000) throw new AssertionError("insufficient PCM playback");
             report.putInt("mutedPlaybackFrames", audio.playedFrames);
+            SystemClock.sleep(500);
+            int foreground = qtAudio(audio, pcm.array(), nonzero);
+            if (foreground < 12000) throw new AssertionError("no Qt audio playback: " + foreground);
+            var cover = startActivitySync(new Intent().setComponent(new ComponentName(
+                    getTargetContext().getPackageName(), PauseCover.class.getName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            try {
+                waitForAudio(audio, true);
+                if (qtAudio(audio, pcm.array(), nonzero) != 0 || !audio.paused) throw new AssertionError("playback continued in background");
+            } finally { runOnMainSync(cover::finish); }
+            waitForAudio(audio, false);
+            int restored = qtAudio(audio, pcm.array(), nonzero);
+            if (restored < 12000) throw new AssertionError("no resumed playback: " + restored);
+            report.putString("qtAudio", "non-silent frames per input=" + nonzero + ", muted playback before/pause/after="
+                    + foreground + "/0/" + restored);
             var camera = activity.camera;
             if (camera == null || camera.count() == 0 || activity.cameraForeground())
                 throw new AssertionError("missing Camera2 metadata or test access not blocked");

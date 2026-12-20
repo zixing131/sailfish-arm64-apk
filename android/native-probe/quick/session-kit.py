@@ -132,6 +132,7 @@ def main():
                         'usr/share/jolla-startupwizard/', 'usr/share/sailfish-tutorial/', 'usr/share/maliit/plugins/com/jolla/',
                         'usr/lib64/maliit/plugins/jolla-keyboard.qml', 'usr/lib64/qt5/plugins/contacts/',
                         'usr/lib64/qt5/plugins/platforminputcontexts/libmaliitplatforminputcontextplugin.so',
+                        'usr/lib64/qt5/plugins/audio/libqtmedia_pulse.so',
                         'usr/share/themes/', 'usr/share/icons/hicolor/', 'usr/share/ambience/',
                         'usr/share/translations/', 'usr/lib64/qt5/qml/', 'usr/lib64/qt5/plugins/imageformats/',
                         'usr/lib64/qt5/plugins/sqldrivers/', 'usr/share/glib-2.0/schemas/')):
@@ -188,7 +189,8 @@ def main():
                      'usr/lib64/qt5/qml/Sailfish/Silica/qmldir'):
             if name not in resources:
                 raise ValueError(f'missing resource {name}')
-        for name in ('contacts/libqtcontacts_sqlite.so', 'platforminputcontexts/libmaliitplatforminputcontextplugin.so'):
+        for name in ('contacts/libqtcontacts_sqlite.so', 'platforminputcontexts/libmaliitplatforminputcontextplugin.so',
+                     'audio/libqtmedia_pulse.so'):
             if 'usr/lib64/qt5/plugins/' + name not in plugins.values():
                 raise ValueError(f'missing desktop plugin {name}')
         if launchers - resources.keys():

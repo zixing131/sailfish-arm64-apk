@@ -23,7 +23,9 @@ if [[ -f $kit/desktop.zip ]]; then
         "${includes[@]}" "${media[@]}" "$source_dir/camera.cpp" -o "$kit/camera.moc"
     media+=(-l:libQt5Multimedia.so.5 -l:libQt5Network.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5)
     "${cxx[@]}" -shared -Wl,-z,defs -I"$kit" "$source_dir/camera.cpp" "${media[@]}" -o "$kit/lib/libsfoscamera.so"
-    "${cxx[@]}" -pie "$source_dir/cameracheck.cpp" "${media[@]}" -o "$kit/tools/cameracheck"
+    for check in cameracheck audiocheck; do
+        "${cxx[@]}" -pie "$source_dir/$check.cpp" "${media[@]}" -o "$kit/tools/$check"
+    done
     "${cxx[@]}" -pie -DQT_NO_KEYWORDS -I"$kit/include/glib-2.0" -I"$kit/include/tinysparql-3.0" "$source_dir/pictures.cpp" \
         -l:libtinysparql-3.0.so.0 -l:libgio-2.0.so.0 -l:libgobject-2.0.so.0 -l:libglib-2.0.so.0 \
         -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -o "$kit/lib/pictures"
