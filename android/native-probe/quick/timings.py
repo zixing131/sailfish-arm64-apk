@@ -104,12 +104,6 @@ def swipe_intervals(anchor, rows, *, discrete=False):
     return [(b - a) / 1e6 for a, b in zip(times, times[1:])]
 
 
-def sample(shell, component):
-    rows, period = history(shell, surface(shell, component))
-    pid = int(shell('pidof', component.split('/')[0]))
-    return correlate(shell, pid, rows, period)
-
-
 def correlate(shell, pid, rows, period, anchor=None, *, discrete=False):
     log = shell('logcat', '-d', '--pid=' + str(pid), '-s', 'SailfishQuick')
     events = re.findall(r'SFOS_(DOWN|UP)=(\d+)', log)
@@ -119,6 +113,9 @@ def correlate(shell, pid, rows, period, anchor=None, *, discrete=False):
     down, up = (int(t) for _, t in events[-2:])
     if up < down:
         raise ValueError('release precedes touch-down')
+    # Check for extra input before attributing any display history to the most recent touch.
+    if anchor is not None and (anchor[0] >= down or sum(kind == 'DOWN' and int(t) > anchor[0] for kind, t in events) != 1):
+        raise ValueError('expected one new touch after the swipe anchor')
     damage = {int(t): (int(base), int(w), int(h)) for t, base, w, h in re.findall(
         r'SFOS_DRAW=(\d+) [^\r\n]*? base=(\d+) area=(\d+)x(\d+)', log)}
     result = measure(rows, draws, down, discrete=discrete, damage=damage)
@@ -130,16 +127,13 @@ def correlate(shell, pid, rows, period, anchor=None, *, discrete=False):
             end = gap['start_ms'] + gap['gap_ms']
             gap['timer_events'] = [(kind, end - t) for kind, t in ticks if gap['start_ms'] < t <= end]
     if anchor is not None:
-        if anchor[0] >= down or sum(kind == 'DOWN' and int(t) > anchor[0] for kind, t in events) != 1:
-            raise ValueError('expected one new touch after the swipe anchor')
         # Keep the untrimmed display history alongside the timing of the actual finger-down event.
         result['first_present_from_down_ms'] = (rows[rows.index(anchor) + 1][1] - down) / 1e6
     result['period_ms'] = period
     return result
 
 
-def report(results, output):
-    output.write_text(json.dumps(results, indent=2) + '\n', encoding='utf-8')
+def report(results):
     for stage, runs in results.items():
         frames = [ms for run in runs for ms in run['intervals_ms']]
         first = [run['first_ms'] for run in runs]
@@ -213,6 +207,22 @@ def verify_mixed(directory):
             expected.extend((session, last, name) for name in ('lesson-drawer', 'open-tutorial', 'lesson-start'))
     if [(r['session'], r['lap'], r['name']) for r in records] != expected:
         raise ValueError('missing, repeated or out-of-order application actions')
+    verify_actions(records, f'application actions verified ({len(apps) + 1} apps)')
+    verify_desktop(stages)
+
+
+def verify_desktop(stages):
+    records = [dict(name=name, gesture=g, intervals_ms=g.get('display_intervals_ms'))
+               for name, group in stages.items() for g in group]
+    if all('display_intervals_ms' not in r['gesture'] and 'first_present_from_down_ms' not in r['gesture'] for r in records):
+        print('legacy desktop samples: no raw presentation history')
+        return
+    if any(not r['intervals_ms'] or 'first_present_from_down_ms' not in r['gesture'] for r in records):
+        raise ValueError('incomplete desktop presentation history')
+    verify_actions(records, 'desktop actions verified')
+
+
+def verify_actions(records, label):
     first, changes, dragging = [], [], []
     gaps, timers = {}, {}
     for record in records:
@@ -241,7 +251,7 @@ def verify_mixed(directory):
         if next(items, None) is not None:
             raise ValueError('unexpected long interval')
         changes.extend(g['intervals_ms'])
-    print(f'{len(records)} application actions verified ({len(apps) + 1} apps); >=100ms by action/region/area: {gaps}')
+    print(f'{len(records)} {label}; >=100ms by action/region/area: {gaps}')
     for (name, timer), delays in timers.items():
         print(f'{name}: {len(delays)} {timer} events inside long gaps, event-to-presentation={min(delays):.2f}–{max(delays):.2f}ms')
     for label, values in [('first response', first), ('all changes', changes), ('starting before release', dragging)]:
@@ -345,11 +355,19 @@ if __name__ == '__main__':
         except ValueError:
             pass
     assert event['first_present_from_down_ms'] == -3 / 1e6 and event['first_ms'] == 7 / 1e6
-    try:
-        correlate(lambda *args: 'SFOS_DOWN=12\n' + log, 1, rows, 10, rows[0])
-        raise AssertionError('accepted additional gesture')
-    except ValueError:
-        pass
+    desktop = dict(event, display_intervals_ms=swipe_intervals(rows[0], rows))
+    for incomplete in (event, dict(desktop, display_intervals_ms=[1., 2., 3.])):
+        try:
+            verify_desktop({'home': [desktop, incomplete]})
+            raise AssertionError('accepted unmatched desktop gesture')
+        except ValueError:
+            pass
+    for extra in ('SFOS_DOWN=12\n' + log, log + '\nSFOS_DOWN=80\nSFOS_UP=104'):
+        try:
+            correlate(lambda *args: extra, 1, rows, 10, rows[0])
+            raise AssertionError('accepted additional gesture')
+        except ValueError as error:
+            assert 'one new touch' in str(error)
     assert swipe_intervals(rows[2], rows + [(150000060, 150000065)]) == [10 / 1e6, 150000010 / 1e6]
     for invalid in (rows[1:], rows[:2], rows[:-1] + [(50, 2**63 - 1)], rows[:-1] + [(50, 45)]):
         try:

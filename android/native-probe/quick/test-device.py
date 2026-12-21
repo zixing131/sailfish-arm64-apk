@@ -88,9 +88,6 @@ def main():
     def capture(stage, delay):
         time.sleep(delay)
         check_focus()
-        if args.timings and stage in measured:
-            measured[stage].append(timings.sample(shell, COMPONENT))
-            check_focus()
         image = Image.open(io.BytesIO(adb('exec-out', 'screencap', '-p'))).convert('RGB')
         check_focus()
         if image.size != (1216, 2640):
@@ -105,19 +102,27 @@ def main():
                 if f'/{APP}/' in line and ' --inhibit-cache ' in line]
 
     def action(name, delay, *command, save=None, image=True):
-        if tracing:
+        timed = tracing or (args.timings and save in measured)
+        if timed:
             before, _ = timings.history(shell, layer)
         gesture(*command)
         time.sleep(delay)
-        if tracing:
+        if timed:
             check_focus()
             after, period = timings.history(shell, layer)
             single = name.startswith('key-')
             raw = timings.swipe_intervals(before[-1], after, discrete=single)
             event = timings.correlate(shell, pid, after, period, before[-1], discrete=single)
-            record = dict(session=iteration, lap=lap, name=name, intervals_ms=raw, gesture=event, apps=7)
-            with (args.output / 'actions.jsonl').open('a', encoding='utf-8') as output:
-                print(json.dumps(record), file=output)
+            if tracing:
+                record = dict(session=iteration, lap=lap, name=name, intervals_ms=raw, gesture=event, apps=7)
+                with (args.output / 'actions.jsonl').open('a', encoding='utf-8') as output:
+                    print(json.dumps(record), file=output)
+            else:
+                measured[save].append(dict(event, display_intervals_ms=raw))
+                # Keep completed windows even if the phone leaves the test during a later lap.
+                pending = args.output / 'timings.tmp'
+                pending.write_text(json.dumps(measured, indent=2) + '\n', encoding='utf-8')
+                pending.replace(args.output / 'timings.json')
         if image:
             return capture(save, 0)
 
@@ -225,32 +230,28 @@ def main():
         lock = capture('lock', 4)
         assert count(lock, (30, 150, 398, 325), white) > 3600, 'lock screen clock missing'
         assert any('/lipstick --wayland-socket-name sfos-desktop' in row for row in processes())
-        gesture('swipe', 1050, 1250, 97, 1250, 360)
-        home = capture('home', 1.5)
+        if args.timings:
+            pid = int(shell('pidof', APP))
+            layer = timings.surface(shell, COMPONENT)
+        home = action('home', 1.5, 'swipe', 1050, 1250, 97, 1250, 360, save='home')
         assert count(home, display, pink) > 30000, 'unlock did not expose home'
-        gesture('swipe', 605, 2510, 600, 440, 350)
-        drawer = capture('drawer', 1.5)
+        drawer = action('drawer', 1.5, 'swipe', 605, 2510, 600, 440, 350, save='drawer')
         settings = open_app(drawer, 'settings')
         assert count(settings, display, blue) > 190000 and count(settings, display, white) > 1200, 'Settings did not render'
         if args.timings:
             for stage, y0, y1 in (('scroll-up', 1960, 1230), ('scroll-down', 1200, 2050)):
-                gesture('swipe', 620, y0, 620, y1, 700)
-                scrolled = capture(stage, .42)
+                scrolled = action(stage, .42, 'swipe', 620, y0, 620, y1, 700, save=stage)
                 assert soak.difference(settings, scrolled) >= 4000, 'Settings did not move'
                 assert count(scrolled, display, blue) > 190000 and count(scrolled, display, white) > 1200
                 settings = scrolled
         if args.soak and not args.mixed and iteration == 5:
             import soak
             soak.run(COMPONENT, shell, gesture, capture, settings, args.output / 'soak.jsonl', args.timings)
-        gesture('swipe', 1203, 1372, 188, 1372, 395)
-        cover = capture('cover', 1.5)
+        cover = action('cover', 1.5, 'swipe', 1203, 1372, 188, 1372, 395, save='cover')
         assert count(cover, display, pink) > 20000 and count(cover, (18, 106, 206, 405), blue) > 19000, 'Settings cover missing'
         if iteration == 1 or args.mixed:
             original = next(row for row in processes() if row.endswith('/jolla-settings'))
             tracing = args.mixed
-            if tracing:
-                pid = int(shell('pidof', APP))
-                layer = timings.surface(shell, COMPONENT)
             lap = 1
             applications()
             print('clock, gallery, picture index, People, keyboard and settings reactivation: OK', flush=True)
@@ -283,9 +284,11 @@ def main():
         time.sleep(3)
         assert not processes(), 'native children survived exit'
     if args.timings:
-        timings.report(measured, args.output / 'timings.json')
-    if args.mixed:
-        timings.verify_mixed(args.output)
+        timings.report(measured)
+        if args.mixed:
+            timings.verify_mixed(args.output)
+        else:
+            timings.verify_desktop(measured)
 
 
 if __name__ == '__main__':
