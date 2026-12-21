@@ -256,14 +256,14 @@ def main():
             applications()
             print('clock, gallery, picture index, People, keyboard and settings reactivation: OK', flush=True)
             if tracing and args.soak and iteration == 5:
-                baseline, initial = soak.sample(APP, shell, expected=16)
+                baseline, initial = soak.sample(APP, shell, expected=18)
                 begin = time.monotonic()
                 with (args.output / 'mixed.jsonl').open('x', encoding='utf-8') as log:
                     print(json.dumps(dict(seconds=0, lap=lap, cpu_seconds=0, **initial)), file=log, flush=True)
                     while time.monotonic() - begin < 1800 or lap < 21:
                         lap += 1
                         applications()
-                        cpu, stats = soak.sample(APP, shell, expected=16)
+                        cpu, stats = soak.sample(APP, shell, expected=18)
                         assert cpu.keys() == baseline.keys(), 'mixed session process set changed'
                         record = dict(seconds=round(time.monotonic() - begin, 2), lap=lap,
                                       cpu_seconds=sum(cpu.values()) - sum(baseline.values()), **stats)

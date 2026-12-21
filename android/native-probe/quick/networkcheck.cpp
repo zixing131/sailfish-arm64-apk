@@ -3,6 +3,9 @@
 #include "network.h"
 #include <QtCore/qcoreapplication.h>
 #include <QtCore/qdir.h>
+#include <QtDBus/qdbusconnection.h>
+#include <QtDBus/qdbusmessage.h>
+#include <QtDBus/qdbusreply.h>
 #include <QtCore/qeventloop.h>
 #include <QtQml/qqmlengine.h>
 #include <QtQml/qqmlcomponent.h>
@@ -18,6 +21,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     if (!configureNetwork()) return 1;
     qputenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + QDir::current().absoluteFilePath("device-bus").toUtf8());
+    qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + QDir::current().absoluteFilePath("user-bus").toUtf8());
     QQmlEngine engine;
     QQmlComponent probe(&engine);
     probe.setData(R"qml(
@@ -26,7 +30,17 @@ int main(int argc, char **argv) {
         import org.kde.bluezqt 1.0 as BluezQt
         import org.nemomobile.systemsettings 1.0
         import Nemo.Mce 1.0
+        import Nemo.Alarms 1.0
         NetworkManager {
+            property AlarmsModel alarms: AlarmsModel {}
+            property AlarmsModel timers: AlarmsModel { onlyCountdown: true }
+            property ProfileControl soundProfile: ProfileControl {}
+            property DisplaySettings screen: DisplaySettings {}
+            readonly property bool displayReady: screen.populated
+            readonly property int brightness: screen.brightness
+            readonly property bool automatic: screen.autoBrightnessEnabled
+            readonly property bool timeReady: alarms.populated && timers.populated
+            readonly property bool profileReady: soundProfile.profile.length > 0 && soundProfile.ringerVolume >= 0 && soundProfile.ringerVolume <= 100
             property BatteryStatus battery: BatteryStatus {}
             property MceBatteryLevel gauge: MceBatteryLevel {}
             property MceBatteryState power: MceBatteryState {}
@@ -58,6 +72,27 @@ int main(int argc, char **argv) {
     QEventLoop wait;
     QTimer::singleShot(1500, &wait, &QEventLoop::quit);
     wait.exec();
+    const bool timeReady = manager->property("timeReady").toBool();
+    const bool profileReady = manager->property("profileReady").toBool();
+    fprintf(stderr, "SFOS_QML_SERVICES=alarms:%d profile:%d\n", int(timeReady), int(profileReady));
+    if (!timeReady || !profileReady) return 10;
+    auto get = QDBusMessage::createMethodCall("com.nokia.mce", "/com/nokia/mce/request", "com.nokia.mce.request", "get_config_all");
+    auto device = QDBusConnection::systemBus();
+    QDBusReply<QVariantMap> settings = device.call(get, QDBus::Block, 1000);
+    if (!settings.isValid() || !manager->property("displayReady").toBool()) return 11;
+    int values[] = {255, 255};
+    for (int i = 0; i < 2; ++i) {
+        const QString key = i ? "/system/osso/dsm/display/als_autobrightness" : "/system/osso/dsm/display/display_brightness";
+        if (!settings.value().contains(key)) continue;
+        auto one = QDBusMessage::createMethodCall("com.nokia.mce", "/com/nokia/mce/request", "com.nokia.mce.request", "get_config");
+        one << (i ? QVariant(key) : QVariant::fromValue(QDBusObjectPath(key)));
+        QDBusReply<QDBusVariant> value = device.call(one, QDBus::Block, 1000);
+        const auto expected = settings.value().value(key);
+        if (!value.isValid() || expected.type() != (i ? QVariant::Bool : QVariant::Int) || value.value().variant() != expected
+                || manager->property(i ? "automatic" : "brightness") != expected) return 12;
+        values[i] = expected.toInt();
+    }
+    fprintf(stderr, "SFOS_DISPLAY_CONFIG=%d:%d\n", values[0], values[1]);
     const auto route = manager->property("routeType").toString();
     const auto state = manager->property("state").toString();
     fprintf(stderr, "SFOS_NETWORK_STATE=%s type=%s\n", qPrintable(state), qPrintable(route));

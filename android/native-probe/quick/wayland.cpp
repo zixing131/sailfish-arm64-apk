@@ -150,6 +150,10 @@ void configureCommands() {
         replace("usr/share/jolla-clock/pages/main/Clock.qml", "time: wallClock.time",
                 R"qml(time: wallClock.time
     onTimeChanged: if (Qt.application.active) console.warn("\nSFOS_CLOCK_TICK"))qml");
+        replace(home + "statusarea/StatusArea.qml", "id: clock\n",
+                R"qml(id: clock
+                onTextChanged: if (visible && updatesEnabled) console.warn("\nSFOS_STATUS_TICK")
+)qml");
     }
     // Compile both pages without creating a contact. Silica prepares the post-save page at the end of the slide.
     const auto contacts = rootUrl + "/usr/lib64/qt5/qml/Sailfish/Contacts/";

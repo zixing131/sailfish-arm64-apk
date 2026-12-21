@@ -27,6 +27,8 @@ final class QuickRuntime {
         File libraryDirectory = new File(context.getApplicationInfo().nativeLibraryDir);
         if (desktop) {
             DesktopFiles.unpack(context.getAssets().open("desktop.zip"), work.toPath(), libraryDirectory.toPath());
+            Files.createDirectory(work.toPath().resolve("tmp"));
+            Files.createSymbolicLink(work.toPath().resolve("etc/profiled"), work.toPath().resolve("usr/share/profiled"));
             var mounts = work.toPath().resolve("my-mtab");
             var table = new File("/proc/self/mounts").toPath();
             if (Files.isReadable(table)) Files.createSymbolicLink(mounts, table);
@@ -112,10 +114,21 @@ final class QuickRuntime {
             env.put("QT_PLUGIN_PATH", work + ":" + work + "/usr/lib64/qt5/plugins");
             env.put("LANG", "C.UTF-8");
             env.put("LANGUAGE", "zh_CN:en");
-            // POSIX TZ expresses the offset west of UTC, the inverse of Android's offset.
-            int minutes = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000;
-            env.put("TZ", String.format(java.util.Locale.ROOT, "UTC%s%d:%02d", minutes < 0 ? "+" : "-",
-                    Math.abs(minutes) / 60, Math.abs(minutes) % 60));
+            var zones = work.toPath().resolve("usr/share/zoneinfo");
+            var zone = java.util.TimeZone.getDefault();
+            String id = zone.getID();
+            env.put("TZDIR", zones.toString());
+            if (id.matches("[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*") && Files.isRegularFile(zones.resolve(id))) {
+                env.put("TZ", id);
+            } else {
+                // POSIX TZ expresses the offset west of UTC, the inverse of Android's offset.
+                int minutes = zone.getOffset(System.currentTimeMillis()) / 60000;
+                env.put("TZ", String.format(java.util.Locale.ROOT, "UTC%s%d:%02d", minutes < 0 ? "+" : "-",
+                        Math.abs(minutes) / 60, Math.abs(minutes) % 60));
+                id = "Etc/GMT";
+            }
+            String defaults = "tz = \"" + id + "\", useNitz = \"False\", autoTime = \"False\", guessTz = \"False\" .\n";
+            Files.write(work.toPath().resolve("timed-defaults"), defaults.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
         }
         return pb;
     }

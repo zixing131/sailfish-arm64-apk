@@ -20,7 +20,7 @@ def processes(app, listing):
     return cpu
 
 
-def sample(app, shell, expected=9):
+def sample(app, shell, expected=11):
     cpu = processes(app, shell('ps', '-A', '-o', 'PID,TIME,ARGS'))
     if len(cpu) != expected:
         raise RuntimeError(f'expected {expected} session processes, got {len(cpu)}')

@@ -59,12 +59,12 @@ class Display : public QDBusVirtualObject {
     QDBusServiceWatcher compositor;
     bool visible = true;
     QFileSystemWatcher powerWatcher;
-    QVariantMap power;
+    QVariantMap power, config;
     void updatePower() {
         QFile file("power/state");
         if (!file.open(QIODevice::ReadOnly)) return;
-        const auto data = file.read(5);
-        if (data.size() != 4) return;
+        const auto data = file.read(7);
+        if (data.size() != 6) return;
         const int level = qint8(data.at(0)), status = uchar(data.at(1)), plugged = qint8(data.at(2)), flags = uchar(data.at(3));
         if (level < -1 || level > 100 || status < 1 || status > 5 || plugged < -1 || plugged > 15 || flags > 3) return;
         const char *states[] = {"unknown", "unknown", "charging", "discharging", "not_charging", "full"};
@@ -82,6 +82,17 @@ class Display : public QDBusVirtualObject {
             }
         }
         power.swap(next);
+        const int brightness = uchar(data.at(4)), automatic = uchar(data.at(5));
+        QVariantMap settings;
+        if (brightness >= 1 && brightness <= 100) settings.insert("/system/osso/dsm/display/display_brightness", brightness);
+        if (automatic <= 1) settings.insert("/system/osso/dsm/display/als_autobrightness", bool(automatic));
+        for (auto it = settings.cbegin(); it != settings.cend(); ++it) {
+            if (config.value(it.key()) == it.value()) continue;
+            auto signal = QDBusMessage::createSignal("/com/nokia/mce/signal", "com.nokia.mce.signal", "config_change_ind");
+            signal << it.key() << QVariant::fromValue(QDBusVariant(it.value()));
+            bus.send(signal);
+        }
+        config.swap(settings);
     }
     void showLockScreen() {
         auto show = QDBusMessage::createMethodCall("org.nemomobile.lipstick", "/screenlock",
@@ -129,6 +140,14 @@ public:
     bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override {
         if (message.interface() != "com.nokia.mce.request") return false;
         const auto method = message.member();
+        if (method == "get_config_all" && message.arguments().isEmpty())
+            return connection.send(message.createReply(QVariant::fromValue(config)));
+        if (method == "get_config" && (message.signature() == "o" || message.signature() == "s")) {
+            const auto arg = message.arguments().first();
+            const auto key = message.signature() == "o" ? arg.value<QDBusObjectPath>().path() : arg.toString();
+            if (!config.contains(key)) return connection.send(message.createErrorReply(QDBusError::UnknownProperty, "No Android setting"));
+            return connection.send(message.createReply(QVariant::fromValue(QDBusVariant(config.value(key)))));
+        }
         if (method.startsWith("get_") && message.arguments().isEmpty()) {
             auto value = power.constFind(method.mid(4));
             if (value != power.cend()) return connection.send(message.createReply(value.value()));
@@ -195,13 +214,15 @@ bool SessionBus::start() {
         xml.replace("</policy>", "<allow own=\"ca.desrt.dconf\"/><allow own=\"org.nemomobile.lipstick\"/><allow own=\"org.nemomobile.compositor\"/>"
             "<allow own=\"org.freedesktop.Notifications\"/><allow own=\"com.jolla.settings\"/><allow own=\"ui.jolla.startupwizard\"/>"
             "<allow own=\"com.jolla.clock\"/><allow own=\"com.jolla.gallery\"/><allow own=\"com.jolla.camera\"/>"
+            "<allow own=\"com.nokia.time\"/><allow own=\"com.nokia.voland\"/><allow own=\"com.nokia.profiled\"/>"
             "<allow own=\"org.freedesktop.Tracker3.Miner.Files\"/><allow own=\"com.jolla.contacts.ui\"/>"
             "<allow own=\"org.maliit.server\"/><allow own=\"com.jolla.keyboard\"/>"
             "<allow own_prefix=\"com.nokia.commhistory\"/><allow own_prefix=\"org.nemomobile.contacts.sqlite\"/>"
             "<allow own=\"com.jolla.PinQuery\"/><allow own=\"com.jolla.lipstick\"/><allow own=\"com.nokia.mce\"/>"
             "<allow own=\"org.sailfishos.lipstick\"/><allow own=\"org.nemomobile.lipstick.screenlock\"/>"
             "<allow own=\"org.nemomobile.devicelock\"/><allow own=\"org.ofono\"/><allow own=\"net.connman\"/><allow own=\"org.bluez\"/>"
-            "<allow send_destination=\"*\"/><allow receive_sender=\"*\"/></policy>");
+            "<allow send_destination=\"*\"/><allow receive_sender=\"*\"/>"
+            "<deny send_path=\"/com/nokia/time\" send_member=\"wall_clock_settings\"/></policy>");
     }
     if (!config.open(QIODevice::WriteOnly) || config.write(xml) != xml.size() || !config.flush()) return false;
     config.close();
@@ -246,6 +267,19 @@ bool SessionBus::start() {
             fprintf(stderr, "SFOS_DISPLAY_ERROR=%s\n", qPrintable(device.lastError().message()));
             return false;
         }
+        auto timeEnv = QProcessEnvironment::systemEnvironment();
+        // timed passes paths relative to its working directory to glibc as zone names.
+        timeEnv.insert("TZDIR", dir.absolutePath());
+        const auto zone = timeEnv.value("TZ");
+        if (dir.exists("usr/share/zoneinfo/" + zone)) timeEnv.insert("TZ", "usr/share/zoneinfo/" + zone);
+        timed.setProcessEnvironment(timeEnv);
+        for (auto *service : {&timed, &profiled}) {
+            service->setStandardOutputFile(QProcess::nullDevice());
+            service->setStandardErrorFile(QProcess::nullDevice());
+            service->start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
+                           {"--inhibit-cache", dir.absoluteFilePath(service == &timed ? "timed" : "profiled")});
+            if (!service->waitForStarted(3000)) return false;
+        }
         // 360 logical pixels, versus the source phone's 1.5x theme on a much wider display.
         if (!dir.mkpath("display.d/locks")) return false;
         QFile physical("display.d/locks/00-output");
@@ -277,7 +311,27 @@ bool SessionBus::start() {
                     fprintf(stderr, "SFOS_THEME %s=%s\n", key, setup.readAllStandardOutput().trimmed().constData());
                 }
                 fprintf(stderr, "SFOS_DCONF=ready\n");
-                return true;
+                auto mode = QDBusMessage::createMethodCall("com.nokia.time", "/com/nokia/time", "com.nokia.time", "mode");
+                mode << QStringLiteral("USER");
+                auto volume = QDBusMessage::createMethodCall("com.nokia.profiled", "/com/nokia/profiled", "com.nokia.profiled", "get_value");
+                volume << QString() << QStringLiteral("ringing.alert.volume");
+                bool timeReady = false, profileReady = false;
+                for (int attempt = 0; attempt < 60; ++attempt) {
+                    if (!timeReady) {
+                        const auto result = device.call(mode, QDBus::Block, 500);
+                        timeReady = result.type() == QDBusMessage::ReplyMessage && result.arguments().value(0).toBool();
+                    }
+                    if (!profileReady) {
+                        const auto result = bus.call(volume, QDBus::Block, 500);
+                        bool valid = false;
+                        const int level = result.arguments().value(0).toInt(&valid);
+                        profileReady = result.type() == QDBusMessage::ReplyMessage && valid && level >= 0 && level <= 100;
+                    }
+                    if (timeReady && profileReady) break;
+                    if ((!timeReady && timed.waitForFinished(15)) || (!profileReady && profiled.waitForFinished(15))) break;
+                }
+                fprintf(stderr, "SFOS_SERVICES=timed:%d profiled:%d\n", int(timeReady), int(profileReady));
+                return timeReady && profileReady;
             }
             if (dconf.waitForFinished(25)) break;
         }
@@ -301,7 +355,7 @@ bool SessionBus::checkOwner() {
 }
 
 SessionBus::~SessionBus() {
-    for (auto *process : {&dconf, &system, &daemon}) {
+    for (auto *process : {&profiled, &timed, &dconf, &system, &daemon}) {
         if (process->state() == QProcess::NotRunning) continue;
         process->terminate();
         if (!process->waitForFinished(500)) { process->kill(); process->waitForFinished(500); }

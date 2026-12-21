@@ -364,6 +364,12 @@ Android 电池广播和省电模式通过私有 MCE 设备服务提供给原版�
 
 独立无窗口包可选运行与前台自检相同的 `networkcheck`。真机正常复启、指定 Wi-Fi 复启均通过。后者旗鱼 Qt 校验了域名、证书、HTTP 200 和 Jolla 仓库元数据摘要，ConnMan 显示 `wifi online`，Android 默认网络稳定，自检包收发字节增量分别为 7650 和 2183；这不是单连接计数。当时没有观测到辅助蜂窝。另指定 `cellular` 时，因默认网络仍是 Wi-Fi，检查在请求前明确失败；未切网，也未完成蜂窝传输。三次均未改变原有窗口、输入时间及原有进程，退出后无残留原生进程。
 
+#### 原版时间服务、情景模式和显示设置
+
+- 从 5.2.0.22 加载原版 `timed` 和 `profiled`，使用私有总线和原版配置。初次测试因缺少运营商时区表导致 `timed` 退出。补齐三张表、599 个常规时区和链接目标；不解包重复的 posix/right 目录。在隔离 ARM64 测试中，从 `get_wall_clock_info` 读回 Asia/Shanghai 和 28800 秒偏移。应用不修改 Android 时间、音量或充电策略。没有接入原机的 DSME 设备状态管理、共享闹钟数据或整机待机唤醒。
+- 一加 13 上首次联调发现私有 D-Bus 策略缺少方法路径，修订后两种启动方式均通过。原生服务返回用户模式和有效铃声音量，原版 `Nemo.Alarms` 闹钟、倒计时模型完成加载，`ProfileControl` 读到情景模式。七应用五轮 195 个动作首次响应 p95 / 最大 77.433 / 83.876 ms，14 个长间隔均关联光标事件，最大 831.328 ms。另 30 个桌面动作已逐帧匹配，首次响应最大 80.752 ms，变化间隔最长 66.282 ms。此为五轮测试，未包含追加长测。
+- 后续加入 MCE 只读显示接口。宿主应用读到亮度 105/255，原版 `DisplaySettings`、D-Bus 单项与批量查询均为 41%，自动亮度开启；与 Android 面板读数 1685/4095 相符。前台自检及无窗口 Wi-Fi 启动均通过，后者首帧 1572 ms，主屏 2981 ms，教程第一课 9306 ms。未验证真实闹钟响铃、录音、配对或蜂窝流量。
+
 ## 4. 仓库边界与回退
 
 - 可复用入口：`android/src/main/java/org/sailfishos/vmprobe/`、`android/native/sfos_gpu.c`、`guest/build-stage2-rootfs.sh`、`guest/configure-desktop.sh`。`overlay/ubuntu/usr/local/bin/sailfish-session` 只作 Linux 容器设计参考，不能照搬其宿主权限与设备绑定。

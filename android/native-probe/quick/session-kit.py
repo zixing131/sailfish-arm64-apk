@@ -34,12 +34,16 @@ def mesa(lib):
         with rpmfile.open(fileobj=io.BytesIO(data)) as rpm:
             (lib / dest).write_bytes(rpm.extractfile('./usr/lib64/' + member).read())
 
+PROFILE_INI = 'profiled/50.sailfish_default.ini'
 PROGRAMS = ('usr/bin/lipstick', 'usr/bin/jolla-settings', 'usr/bin/dbus-daemon', 'usr/sbin/mce')
 APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts',
         'sailfish-tutorial', 'silicacomponentgallery-qt5')
 
 
 def write_resource(archive, path, binary):
+    # Regular zones can be hard links to files in these trees. Filter only the output name.
+    if path.startswith(('usr/share/zoneinfo/posix/', 'usr/share/zoneinfo/right/')):
+        return
     # The pinned phone image has 1.5x artwork. Match the 0.75x virtual output without per-frame scaling.
     if path.startswith('usr/share/themes/sailfish-default/silica/z1.5/') and path.endswith('.png'):
         from PIL import Image
@@ -100,7 +104,8 @@ def main():
     modules = ('libprotocol-native.so', 'module-native-protocol-unix.so', 'module-pipe-sink.so', 'module-suspend-on-idle.so')
     programs = PROGRAMS
     if args.desktop:
-        programs += ('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/jolla-startupwizard', 'usr/bin/maliit-server',
+        programs += ('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/timed', 'usr/bin/profiled',
+                     'usr/bin/jolla-startupwizard', 'usr/bin/maliit-server',
                      'usr/lib64/tinysparql-3.0/libtracker-parser-libicu.so',
                      'usr/lib64/gio/modules/libdconfsettings.so', 'usr/bin/pulseaudio', 'usr/bin/pacat', 'usr/bin/curl')
         programs += tuple('usr/lib64/pulse-17.0/modules/' + name for name in modules)
@@ -121,6 +126,19 @@ def main():
                 tarfile.open(fileobj=stream, mode='r|bz2', bufsize=1 << 20) as archive:
             for member in archive:
                 path = member.name.removeprefix('./')
+                if args.desktop and path.startswith('usr/share/zoneinfo/'):
+                    if '..' in path or '\\' in path:
+                        raise ValueError(path)
+                    if member.issym() or member.islnk():
+                        base = posixpath.dirname(path) if member.issym() else ''
+                        target = posixpath.normpath(posixpath.join(base, member.linkname)).lstrip('/')
+                        if target.startswith('usr/share/zoneinfo/'):
+                            aliases[path] = target
+                    elif member.isfile():
+                        zone = archive.extractfile(member).read()
+                        if zone.startswith(b'TZif'):
+                            resources[path] = zone
+                    continue
                 if args.desktop and (member.issym() or member.islnk()) and path.startswith(('usr/lib64/qt5/qml/', 'usr/share/themes/')):
                     base = posixpath.dirname(path) if member.issym() else ''
                     target = posixpath.normpath(posixpath.join(base, member.linkname)).lstrip('/')
@@ -132,7 +150,7 @@ def main():
                     continue
                 plugin = False
                 if args.desktop and path.startswith(app_dirs + ('usr/share/lipstick/', 'usr/share/lipstick-jolla-home-qt5/',
-                        'usr/share/jolla-startupwizard/', 'usr/share/maliit/plugins/com/jolla/',
+                        'usr/share/tzdata-timed/', 'usr/share/jolla-startupwizard/', 'usr/share/maliit/plugins/com/jolla/',
                         'usr/lib64/maliit/plugins/jolla-keyboard.qml', 'usr/lib64/qt5/plugins/contacts/',
                         'usr/lib64/qt5/plugins/platforminputcontexts/libmaliitplatforminputcontextplugin.so',
                         'usr/lib64/qt5/plugins/audio/libqtmedia_pulse.so',
@@ -150,6 +168,9 @@ def main():
                     if not plugin:
                         resources[path] = archive.extractfile(member).read()
                         continue
+                elif args.desktop and path == 'etc/' + PROFILE_INI:
+                    resources['usr/share/' + PROFILE_INI] = archive.extractfile(member).read()
+                    continue
                 elif args.desktop and (path in launchers or path in ('etc/dconf/db/vendor', 'etc/dconf/db/vendor-variant', 'etc/dconf/db/nemo')):
                     resources[path] = archive.extractfile(member).read()
                     continue
@@ -191,7 +212,8 @@ def main():
                      'usr/share/sailfish-tutorial/main.qml', 'usr/share/silicacomponentgallery-qt5/componentgallery.qml',
                      'usr/share/silicacomponentgallery-qt5/pages/MainPage.qml', 'usr/share/translations/tutorial_eng_en.qm',
                      'usr/lib64/maliit/plugins/jolla-keyboard.qml', 'usr/share/maliit/plugins/com/jolla/layouts/en.qml',
-                     'usr/lib64/qt5/qml/Sailfish/Silica/qmldir'):
+                     'usr/share/tzdata-timed/country-by-mcc.data', 'usr/share/tzdata-timed/zones-by-country.data',
+                     'usr/share/tzdata-timed/single.data', 'usr/share/' + PROFILE_INI, 'usr/lib64/qt5/qml/Sailfish/Silica/qmldir'):
             if name not in resources:
                 raise ValueError(f'missing resource {name}')
         for name in ('contacts/libqtcontacts_sqlite.so', 'platforminputcontexts/libmaliitplatforminputcontextplugin.so',
@@ -212,6 +234,10 @@ def main():
                     data.writestr(path, ids[target])
                 elif target in resources:
                     write_resource(data, path, resources[target])
+            names = set(data.namelist())
+            for zone in ('UTC', 'Etc/GMT', 'Asia/Shanghai', 'America/Anchorage'):
+                if 'usr/share/zoneinfo/' + zone not in names:
+                    raise ValueError(f'missing reference timezone: {zone}')
         print('Qt assets:', len(resources), 'plugins:', len(plugins))
     print('Extra ARM64 executables and libraries:', len(extra))
 

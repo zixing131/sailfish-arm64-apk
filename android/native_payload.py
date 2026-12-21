@@ -54,6 +54,34 @@ def vince_files(path, libraries, python=False):
         raise ValueError(f'missing runtime files: {sorted(libraries)}')
 
 
+def private_timed(binary):
+    # timed is not a GUI process: it opens its databases without the Qt file engine.
+    paths = [b'/usr/share/tzdata-timed/country-by-mcc.data', b'/usr/share/tzdata-timed/single.data',
+             b'/usr/share/tzdata-timed/zones-by-country.data']
+    replacements = {path: path[1:] for path in paths}
+    # Compiled std::string constructors use the original lengths when appending the zone ID.
+    for suffix in (b'', b'Etc/GMT'):
+        replacements[b'/usr/share/zoneinfo/' + suffix] = b'usr/share/zoneinfo//' + suffix
+    replacements.update({b'/usr/share/timed/customization.data': b'timed-defaults', b'/var/lib/timed/localtime': b'timed-localtime',
+                         b'/bin/sh': b''})  # Timed events must never launch Android shell commands.
+    for path, target in replacements.items():
+        old = path + b'\0'
+        if binary.count(old) != 1 or len(target) > len(path):
+            raise ValueError(f'unexpected timed path {path!r}')
+        binary = binary.replace(old, target.ljust(len(old), b'\0'))
+    return binary
+
+
+def private_profiled(binary):
+    # inotify watches both the configuration directory and its parent.
+    for path in (b'/etc/profiled/[0-9][0-9].*.ini', b'/etc/profiled', b'/etc', b'/tmp'):
+        old = path + b'\0'
+        if binary.count(old) != 1 or b'\0' + old not in binary:
+            raise ValueError(f'unexpected profiled path {path!r}')
+        binary = binary.replace(old, path[1:] + b'\0\0')
+    return binary
+
+
 def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
     if quick:
         for name in ('quick', 'libQt5Quick.so.5', 'libqtquick2plugin.so', 'libqoffscreen.so',
@@ -66,7 +94,7 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         if (quick / 'desktop.zip').is_file():
             for name in ('lipstick', 'jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts',
                          'sailfish-tutorial', 'silicacomponentgallery-qt5', 'maliit-server',
-                         'libmaliit-plugins.so.2', 'libsfoscontacts.so',
+                         'libmaliit-plugins.so.2', 'libsfoscontacts.so', 'timed', 'libiodata-qt5.so.0', 'profiled',
                          'dbus-daemon', 'pictures', 'libtracker-parser-libicu.so', 'libsfosdata.so', 'libsfoscamera.so', 'libnss_sfos.so.2',
                          'pulseaudio', 'module-pipe-sink.so', 'module-native-protocol-unix.so', 'pacat'):
                 if not (quick / 'lib' / name).is_file():
@@ -87,6 +115,10 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.write(src / 'sfos_check.py', 'stdlib/sfos_check.py')
 
     def add(name, binary):
+        if name == 'timed' and quick and (quick / 'desktop.zip').is_file():
+            binary = private_timed(binary)
+        if name == 'profiled' and quick and (quick / 'desktop.zip').is_file():
+            binary = private_profiled(binary)
         if name == 'libnemodevicelock.so.0' and quick and (quick / 'desktop.zip').is_file():
             # Relocate only the peer socket: the app has no system /run. Android owns authentication.
             old = 'unix:path=/run/nemo-devicelock/socket'.encode('utf-16-le')

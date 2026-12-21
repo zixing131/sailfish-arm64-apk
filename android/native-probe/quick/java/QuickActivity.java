@@ -322,7 +322,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     for (String line; (line = reader.readLine()) != null;) {
                         if (deviceChecks && line.startsWith("SFOS_TOUCH_MASK="))
                             checkTouches.append(line.substring("SFOS_TOUCH_MASK=".length())).append(',');
-                        if (testPackage && (line.equals("SFOS_CURSOR_TICK") || line.equals("SFOS_CLOCK_TICK")))
+                        if (testPackage && (line.equals("SFOS_CURSOR_TICK") || line.equals("SFOS_CLOCK_TICK") || line.equals("SFOS_STATUS_TICK")))
                             Log.i(TAG, line + "=" + System.nanoTime());
                         else if (line.startsWith("SFOS_") || deviceChecks) Log.i(TAG, line);
                     }

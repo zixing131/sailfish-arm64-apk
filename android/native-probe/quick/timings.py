@@ -122,7 +122,7 @@ def correlate(shell, pid, rows, period, anchor=None, *, discrete=False):
     result['release_ms'] = (up - down) / 1e6
     # Report independent timer events inside long gaps, without subtracting them from the measurements.
     if result['long_gaps']:
-        ticks = [(kind, (int(t) - down) / 1e6) for kind, t in re.findall(r'SFOS_(CURSOR|CLOCK)_TICK=(\d+)', log)]
+        ticks = [(kind, (int(t) - down) / 1e6) for kind, t in re.findall(r'SFOS_(CURSOR|CLOCK|STATUS)_TICK=(\d+)', log)]
         for gap in result['long_gaps']:
             end = gap['start_ms'] + gap['gap_ms']
             gap['timer_events'] = [(kind, end - t) for kind, t in ticks if gap['start_ms'] < t <= end]
@@ -244,7 +244,7 @@ def verify_actions(records, label):
                 key = (name, region, tuple(gap.get('area', ())))
                 gaps[key] = gaps.get(key, 0) + 1
                 for timer, delay in gap.get('timer_events', []):
-                    if timer not in ('CLOCK', 'CURSOR') or not 0 <= delay < v:
+                    if timer not in ('CLOCK', 'CURSOR', 'STATUS') or not 0 <= delay < v:
                         raise ValueError('invalid timer event')
                     timers.setdefault((name, timer), []).append(delay)
             t += v
@@ -348,6 +348,9 @@ if __name__ == '__main__':
     assert len(timed['long_gaps'][0]['timer_events']) == 1
     kind, delay = timed['long_gaps'][0]['timer_events'][0]
     assert kind == 'CURSOR' and abs(delay - 60.000065) < .000001
+    status_log = timer_log.replace('CURSOR', 'STATUS')
+    status = correlate(lambda *args: status_log, 1, rows + [(150000060, 150000065)], 10, rows[0])
+    assert status['long_gaps'][0]['timer_events'] == [('STATUS', delay)] and status['intervals_ms'] == timed['intervals_ms']
     for invalid in (log.replace('SFOS_UP=43', ''), log.replace('SFOS_UP=43', 'SFOS_UP=27')):
         try:
             correlate(lambda *args: invalid, 1, rows, 10, rows[0])

@@ -24,7 +24,7 @@ public final class BootChecks extends DesktopChecks {
     private ByteBuffer[] slots;
     private DataInputStream in;
     private OutputStream out;
-    private volatile boolean lipstick, wizard, wizardExited, components, tutorial;
+    private volatile boolean lipstick, wizard, wizardExited, components, tutorial, services;
     private int frames;
     private String transport;
 
@@ -100,6 +100,7 @@ public final class BootChecks extends DesktopChecks {
             new Thread(() -> {
                 try (var lines = new BufferedReader(new InputStreamReader(child.getErrorStream()))) {
                     for (String line; (line = lines.readLine()) != null;) {
+                        if (line.equals("SFOS_SERVICES=timed:1 profiled:1")) services = true;
                         if (line.startsWith("SFOS_LIPSTICK_SURFACE ")) lipstick = true;
                         if (line.equals("SFOS_APP_START=jolla-startupwizard")) wizard = true;
                         if (line.equals("SFOS_WIZARD_EXIT=0")) wizardExited = true;
@@ -110,7 +111,8 @@ public final class BootChecks extends DesktopChecks {
             }, "BootLog").start();
             in = new DataInputStream(child.getInputStream());
             out = child.getOutputStream();
-            await("firstFrameMs", () -> lipstick);
+            await("firstFrameMs", () -> lipstick && services);
+            report.putString("services", "timed USER and profiled ringtone level verified via D-Bus");
             if (firstStart) {
                 // Never send input to setup dialogs, accept terms or manufacture a completion marker.
                 await("wizardExitMs", () -> wizard && wizardExited && setupDone());

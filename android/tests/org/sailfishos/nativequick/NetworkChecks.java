@@ -10,6 +10,7 @@ import android.net.TrafficStats;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.provider.Settings;
 import java.io.File;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -27,7 +28,22 @@ final class NetworkChecks {
                 : caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) ? "bluetooth" : "unknown";
     }
 
+    private static void checkDisplayValues() {
+        if (HostPower.brightness(-1) != 255 || HostPower.brightness(0) != 255 || HostPower.brightness(1) != 1
+                || HostPower.brightness(128) != 50 || HostPower.brightness(129) != 51
+                || HostPower.brightness(255) != 100 || HostPower.brightness(256) != 255
+                || HostPower.automatic(-1) != 255 || HostPower.automatic(0) != 0
+                || HostPower.automatic(1) != 1 || HostPower.automatic(2) != 255)
+            throw new AssertionError("display setting conversion");
+    }
+
+    private static int readSetting(Context context, String key) {
+        try { return Settings.System.getInt(context.getContentResolver(), key); }
+        catch (Settings.SettingNotFoundException | RuntimeException e) { return -1; }
+    }
+
     static void run(Context context, ProcessBuilder session, Bundle report, String required) throws Exception {
+        checkDisplayValues();
         var manager = context.getSystemService(ConnectivityManager.class);
         var route = manager.getActiveNetwork();
         var caps = manager.getNetworkCapabilities(route);
@@ -71,6 +87,8 @@ final class NetworkChecks {
                 && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED) ? "online" : "ready";
         if (!network.contains("SFOS_NETWORK_STATE=" + state + " type=" + transport + "\n"))
             throw new AssertionError("ConnMan and Android disagree: " + network);
+        if (!network.contains("SFOS_QML_SERVICES=alarms:1 profile:1\n")) throw new AssertionError("Sailfish service models");
+        report.putString("serviceModels", "alarm and countdown models populated, sound profile loaded");
         report.putString("ConnMan", transport + " " + state + " verified by Sailfish QML");
         var status = Files.readAllBytes(session.directory().toPath().resolve("connectivity/network"));
         if (status.length != 4) throw new AssertionError("invalid Android network snapshot");
@@ -106,6 +124,13 @@ final class NetworkChecks {
         String powerState = percent + ":" + power + ":" + source + ":" + saving;
         if (!network.contains("SFOS_POWER=" + powerState + "\n")) throw new AssertionError("battery mismatch: " + network);
         report.putString("power", "Sailfish and Android agree: percent:state:source:saver=" + powerState);
+        int raw = readSetting(context, Settings.System.SCREEN_BRIGHTNESS);
+        int brightness = raw >= 1 && raw <= 255 ? Math.max(1, Math.round(raw * 100f / 255)) : 255;
+        int mode = readSetting(context, Settings.System.SCREEN_BRIGHTNESS_MODE);
+        String display = brightness + ":" + (mode == 0 || mode == 1 ? mode : 255);
+        if (!("\n" + network).contains("\nSFOS_DISPLAY_CONFIG=" + display + "\n"))
+            throw new AssertionError("display mismatch, Android=" + display + ": " + network);
+        report.putString("displayConfig", "Android setting=" + raw + ", verified Sailfish percent:auto=" + display + " (255 unavailable)");
         report.putString("HTTPS", "Sailfish Qt: DNS, peer certificate, HTTP 200, repository digest verified");
     }
 }
