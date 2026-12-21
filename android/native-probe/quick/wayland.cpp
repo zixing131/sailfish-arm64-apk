@@ -135,6 +135,16 @@ void configureCommands() {
             "var pageUrl = String(source), base = '/usr/lib64/qt5/qml/'\n"
             "if (pageUrl.indexOf('file://' + base) === 0 || pageUrl.indexOf(base) === 0)\n"
             "    source = '" + rootUrl + "' + pageUrl.slice(pageUrl.indexOf(base))");
+    // Fade the passive scroll indicator continuously over the same 300 + 400 ms. Keep explicit holds for interactive scrollbars.
+    const QString scroll = "usr/lib64/qt5/qml/Sailfish/Silica/private/VerticalScrollBase.qml";
+    replace(scroll, "property int hideInterval: 300", "property int hideInterval: 0");
+    replace(scroll, "Behavior on opacity { FadeAnimation { duration: 400 } }", R"qml(Behavior on opacity {
+        FadeAnimation {
+            readonly property bool fadingOut: root.hideInterval === 0 && !timer.moving && !root.highlighted
+            duration: fadingOut ? 700 : 400
+            easing.type: fadingOut ? Easing.InQuad : Easing.InOutQuad
+        }
+    })qml");
     // The Android device has no Sailfish hardware profile. Let the real battery reading determine visibility.
     replace("usr/lib64/qt5/qml/Sailfish/Lipstick/BatteryStatusIndicator.qml",
             "visible: deviceInfo.hasFeature(DeviceInfo.FeatureBattery)", "visible: batteryStatus.chargePercentage >= 0");

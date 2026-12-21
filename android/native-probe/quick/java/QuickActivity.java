@@ -304,6 +304,11 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 env.put("SFOS_DESKTOP", "1");
                 // NativeTouch already coalesces moves before Wayland delivery.
                 env.put("QML_NO_TOUCH_COMPRESSION", "1");
+                float width = screen.bounds.width();
+                if (width > 0) {
+                    int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+                    env.put("SFOS_DRAG_DISTANCE", Integer.toString(Math.max(1, Math.round(slop * QuickSurface.WIDTH / width))));
+                }
                 if (deviceChecks) env.put("SFOS_DEVICE_TESTS", "1");
                 network = new HostNetwork(this, work, env);
                 try { power = new HostPower(this, work, network.handler); }

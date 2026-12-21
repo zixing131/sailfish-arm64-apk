@@ -4,6 +4,7 @@ import re
 import time
 
 from PIL import ImageChops
+import timings
 
 
 def processes(app, listing):
@@ -43,21 +44,37 @@ def difference(before, after):
     return sum(ImageChops.difference(before.crop(region), after.crop(region)).convert('L').histogram()[32:])
 
 
-def run(app, shell, gesture, capture, initial, output):
+def run(component, shell, gesture, capture, initial, output, trace):
+    app = component.split('/')[0]
+    pid = int(shell('pidof', app))
+    layer = timings.surface(shell, component)
     baseline, first = sample(app, shell)
     previous = initial
     start = last = time.monotonic()
     total = 0
     peak = first['pss_kib']
-    with output.open('x', encoding='utf-8') as log:
+    intervals, changes, first_response = [], [], []
+    with output.open('x', encoding='utf-8') as log, output.with_name('swipes.jsonl').open('x', encoding='utf-8') as swipes:
         print(json.dumps(dict(seconds=0, swipes=0, cpu_seconds=0, **first)), file=log, flush=True)
         while True:
             for y0, y1 in ((1960, 1230), (1200, 2050)):
+                before, _ = timings.history(shell, layer)
                 gesture('swipe', 620, y0, 620, y1, 700)
-                image = capture(None, .42)
+                time.sleep(.42)
+                after, period = timings.history(shell, layer)
+                sample_ms = timings.swipe_intervals(before[-1], after)
+                record = dict(swipe=total + 1, period_ms=period, intervals_ms=sample_ms)
+                if trace:
+                    event = timings.correlate(shell, pid, after, period, before[-1])
+                    record['gesture'] = event
+                    changes.extend(event['intervals_ms'])
+                    first_response.append(event['first_ms'])
+                image = capture(None, 0)
                 total += 1
                 if difference(previous, image) < 4000 or sum(image.crop((0, 153, 426, 900)).convert('L').histogram()[180:]) < 900:
                     raise AssertionError(f'blank or unresponsive Settings after swipe {total}')
+                intervals.extend(sample_ms)
+                print(json.dumps(record), file=swipes, flush=True)
                 previous = image
             now = time.monotonic()
             if now - last >= 60 or now - start >= 1800:
@@ -74,6 +91,12 @@ def run(app, shell, gesture, capture, initial, output):
                 if total < 600:
                     raise AssertionError('fewer than 600 verified swipes in 30 minutes')
                 print(f'30-minute scroll: {total} verified swipes, sampled peak PSS {peak} KiB, CPU {used}s', flush=True)
+                print(f'{len(intervals)} presentation intervals, p95/max={timings.percentile(intervals, .95):.2f}/{max(intervals):.2f}ms, '
+                      f'>=100ms: {sum(t >= 100 for t in intervals)}', flush=True)
+                if trace:
+                    for metric, samples in (('changed frames', changes), ('touch to first change', first_response)):
+                        print(f'{len(samples)} {metric}, p95/max={timings.percentile(samples, .95):.2f}/{max(samples):.2f}ms, '
+                              f'>=100ms: {sum(t >= 100 for t in samples)}', flush=True)
                 return
 
 

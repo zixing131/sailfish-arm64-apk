@@ -6,6 +6,7 @@
 #include <QtCore/private/qfsfileengine_p.h>
 #include <QtGui/qgenericplugin.h>
 #include <QtGui/qguiapplication.h>
+#include <QtGui/qstylehints.h>
 #include <QtGui/qevent.h>
 #include <QtQuick/qquickwindow.h>
 #include <QtQuick/qquickitem.h>
@@ -79,6 +80,13 @@ public:
                 }
             });
             return;
+        }
+        // Match the host's touch slop in application coordinates, without changing Lipstick's unlock gestures.
+        const int distance = qgetenv("SFOS_DRAG_DISTANCE").toInt();
+        if (distance > 0 && distance < 90) {
+            auto *hints = QGuiApplication::styleHints();
+            fprintf(stderr, "SFOS_DRAG_DISTANCE=%d native=%d\n", distance, hints->startDragDistance());
+            hints->setStartDragDistance(distance);
         }
         // Load fallback catalogs from their real path so qtTrId does not show untranslated keys.
         const auto app = QFileInfo(QCoreApplication::arguments().first()).fileName();

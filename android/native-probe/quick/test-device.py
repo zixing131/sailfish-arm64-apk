@@ -23,9 +23,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial')
     parser.add_argument('output', type=Path)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--timings', action='store_true', help='Measure changed frames with the device-test APK and SurfaceFlinger')
-    mode.add_argument('--soak', action='store_true', help='Scroll Settings for 30 minutes in the last round of the normal APK')
+    parser.add_argument('--timings', action='store_true', help='Measure changed frames with the device-test APK and SurfaceFlinger')
+    parser.add_argument('--soak', action='store_true', help='Scroll Settings for 30 minutes with per-swipe presentation checks')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
 
@@ -50,7 +49,7 @@ def main():
         if 'nativequick.SessionChecks' not in shell('pm', 'list', 'instrumentation', APP):
             raise RuntimeError('install the --device-tests APK for timing runs')
 
-    if args.soak and 'nativequick.SessionChecks' in shell('pm', 'list', 'instrumentation', APP):
+    if args.soak and not args.timings and 'nativequick.SessionChecks' in shell('pm', 'list', 'instrumentation', APP):
         raise RuntimeError('use --test-profile without instrumentation for the sustained test')
 
     def capture(stage, delay):
@@ -124,7 +123,9 @@ def main():
         if not re.search(r'mCurrentFocus=.*com\.android\.launcher/', shell('dumpsys', 'window')):
             raise RuntimeError('the calibrated phone launcher is not in the foreground')
         start = time.monotonic()
-        shell('am', 'start', '-W', '-n', COMPONENT)
+        launch = shell('am', 'start', '-W', '-n', COMPONENT)
+        if 'Status: ok' not in launch or COMPONENT not in launch:
+            raise RuntimeError('Android did not confirm starting the isolated desktop')
         lock = capture('lock', 4)
         assert count(lock, (30, 150, 398, 325), white) > 3600, 'lock screen clock missing'
         assert any('/lipstick --wayland-socket-name sfos-desktop' in row for row in processes())
@@ -144,7 +145,7 @@ def main():
                 settings = scrolled
         if args.soak and iteration == 5:
             import soak
-            soak.run(APP, shell, gesture, capture, settings, args.output / 'soak.jsonl')
+            soak.run(COMPONENT, shell, gesture, capture, settings, args.output / 'soak.jsonl', args.timings)
         gesture('swipe', 1203, 1372, 188, 1372, 395)
         cover = capture('cover', 1.5)
         assert count(cover, display, pink) > 20000 and count(cover, (18, 106, 206, 405), blue) > 19000, 'Settings cover missing'

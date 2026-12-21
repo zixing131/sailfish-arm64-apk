@@ -1,9 +1,12 @@
 """Correlate test APK uploads with this SurfaceView's Android presentation timestamps."""
+import argparse
 import bisect
+import itertools
 import json
 import math
 import re
 import time
+from pathlib import Path
 
 
 def percentile(samples, fraction):
@@ -58,13 +61,17 @@ def presentations(raw):
     return rows
 
 
-def sample(shell, component):
+def surface(shell, component):
     layers = shell('dumpsys', 'SurfaceFlinger', '--list')
     pattern = re.escape('SurfaceView[' + component + '](BLAST)#') + r'[0-9]+'
     matches = set(re.findall(pattern, layers))
     if len(matches) != 1:
         raise ValueError('expected one live native SurfaceView')
-    command = 'dumpsys SurfaceFlinger --latency "' + matches.pop() + '"'
+    return matches.pop()
+
+
+def history(shell, layer):
+    command = 'dumpsys SurfaceFlinger --latency "' + layer + '"'
     raw = shell(command)
     rows = presentations(raw)
     # Pending present fences have no timestamp yet. Resolve only the original sample, never drop pending rows.
@@ -74,14 +81,41 @@ def sample(shell, component):
         time.sleep(.05)
         resolved = dict(presentations(shell(command)))
         rows = [(key, resolved.get(key, value)) for key, value in rows]
+    if not rows:
+        raise ValueError('missing SurfaceView history')
+    return rows, int(raw.splitlines()[0]) / 1e6
+
+
+def swipe_intervals(anchor, rows):
+    # The anchor predates the swipe. Its idle time is not a measure of input latency.
+    if anchor not in rows:
+        raise ValueError('display history changed or wrapped during swipe')
+    times = [stamp for _, stamp in rows[rows.index(anchor) + 1:]]
+    if len(times) < 2 or any(not 0 < t < 2**62 for t in times) or any(a >= b for a, b in zip(times, times[1:])):
+        raise ValueError('incomplete or unordered swipe presentation history')
+    return [(b - a) / 1e6 for a, b in zip(times, times[1:])]
+
+
+def sample(shell, component):
+    rows, period = history(shell, surface(shell, component))
     pid = int(shell('pidof', component.split('/')[0]))
+    return correlate(shell, pid, rows, period)
+
+
+def correlate(shell, pid, rows, period, anchor=None):
     log = shell('logcat', '-d', '--pid=' + str(pid), '-s', 'SailfishQuick')
     touches = re.findall(r'SFOS_DOWN=(\d+)', log)
     if not touches:
         raise ValueError('no input marker; install --device-tests and launch normally')
     draws = [tuple(map(int, row)) for row in re.findall(r'SFOS_DRAW=(\d+) content=(\d+) body=(\d+) center=(\d+)', log)]
-    result = measure(rows, draws, int(touches[-1]))
-    result['period_ms'] = int(raw.splitlines()[0]) / 1e6
+    down = int(touches[-1])
+    result = measure(rows, draws, down)
+    if anchor is not None:
+        if anchor[0] >= down or len([t for t in touches if int(t) > anchor[0]]) != 1:
+            raise ValueError('expected one new touch after the swipe anchor')
+        # Keep the untrimmed display history alongside the timing of the actual finger-down event.
+        result['first_present_from_down_ms'] = (rows[rows.index(anchor) + 1][1] - down) / 1e6
+    result['period_ms'] = period
     return result
 
 
@@ -98,6 +132,48 @@ def report(results, output):
               f'down-to-next-change p50/p95={percentile(first, .5):.2f}/{percentile(first, .95):.2f}ms')
 
 
+def verify_soak(directory):
+    stats = [json.loads(line) for line in (directory / 'soak.jsonl').read_text().splitlines()]
+    records = [json.loads(line) for line in (directory / 'swipes.jsonl').read_text().splitlines()]
+    if not stats or stats[-1]['seconds'] < 1800 or stats[-1]['swipes'] != len(records) or len(records) < 600:
+        raise ValueError('incomplete sustained run')
+    raw, changes, first, long_gaps = [], [], [], []
+    for number, record in enumerate(records, 1):
+        intervals = record['intervals_ms']
+        if record['swipe'] != number or not intervals or not all(math.isfinite(v) and v > 0 for v in intervals):
+            raise ValueError('invalid raw swipe history')
+        raw.extend(intervals)
+        if 'gesture' not in record:
+            continue
+        gesture = record['gesture']
+        if not 2 <= gesture['changed'] == len(gesture['intervals_ms']) + 1 <= gesture['presented'] <= len(intervals) + 1:
+            raise ValueError('inconsistent frame count')
+        times = list(itertools.accumulate(intervals, initial=gesture['first_present_from_down_ms']))
+        long_gaps.extend((start, start + delta) for start, delta in zip(times, intervals) if delta >= 100)
+        # Require each reported content change to match a distinct actual presentation within one microsecond.
+        pos = 0
+        for change in itertools.accumulate(gesture['intervals_ms'], initial=gesture['first_ms']):
+            pos = bisect.bisect_left(times, change - .001, pos)
+            if not math.isfinite(change) or change < 0 or pos >= len(times) or abs(change - times[pos]) > .001:
+                raise ValueError('change without a matching display timestamp')
+            pos += 1
+        changes.extend(gesture['intervals_ms'])
+        first.append(gesture['first_ms'])
+    print(f'{len(records)} swipes, {len(raw)} raw intervals, max={max(raw):.3f}ms, >=100ms={sum(t >= 100 for t in raw)}')
+    if not first:
+        print('No touch markers: cannot attribute raw intervals to a gesture')
+        return
+    if len(first) != len(records):
+        raise ValueError('missing gesture traces')
+    crossing = [end for begin, end in long_gaps if begin < 0 <= end]
+    print(f'{len(crossing)} raw gaps >=100ms spanning touch-down, latest end={max(crossing, default=0):.3f}ms')
+    for name, values in (('changed intervals', changes), ('first responses', first)):
+        print(f'{len(values)} {name}, p95/max={percentile(values, .95):.3f}/{max(values):.3f}ms, '
+              f'>=100ms={sum(t >= 100 for t in values)}')
+    if max(first) >= 100 or max(changes) >= 100 or any(begin >= 0 for begin, end in long_gaps):
+        raise ValueError('100ms threshold reached after touch-down')
+
+
 if __name__ == '__main__':
     assert presentations('11111111\r\n0\t0\t0\r\n10\t15\t12\r\nOPlusFrameTracker\r\n') == [(10, 15)]
     rows = [(10, 15), (20, 25), (30, 35), (40, 45), (50, 55)]
@@ -110,9 +186,29 @@ if __name__ == '__main__':
     assert [gap['center_changed'] for gap in late['long_gaps']] == [False, False, True]
     assert late['intervals_ms'] == [20 / 1e6, 150000010 / 1e6, 150000010 / 1e6, 100.0]
     assert percentile(range(1, 21), .95) == 19
+    log = 'SFOS_DOWN=28\n' + '\n'.join(f'SFOS_DRAW={t} content={c} body={b} center={m}' for t, c, b, m in draws)
+    event = correlate(lambda *args: log, 1, rows, 10, rows[0])
+    assert event['first_present_from_down_ms'] == -3 / 1e6 and event['first_ms'] == 7 / 1e6
+    try:
+        correlate(lambda *args: 'SFOS_DOWN=12\n' + log, 1, rows, 10, rows[0])
+        raise AssertionError('accepted additional gesture')
+    except ValueError:
+        pass
+    assert swipe_intervals(rows[2], rows + [(150000060, 150000065)]) == [10 / 1e6, 150000010 / 1e6]
+    for invalid in (rows[1:], rows[:2], rows[:-1] + [(50, 2**63 - 1)], rows[:-1] + [(50, 45)]):
+        try:
+            swipe_intervals(rows[0], invalid)
+            raise AssertionError('accepted truncated or invalid swipe history')
+        except ValueError:
+            pass
     for invalid in (rows[1:], rows[:-1] + [(50, 2**63 - 1)], rows[:2] + [(21, 26)] + rows[2:]):
         try:
             measure(invalid, draws, 18)
             raise AssertionError('accepted incomplete timing sample')
         except ValueError:
             pass
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--verify-soak', type=Path, help='Check recorded frame times against the original presentations')
+    args = parser.parse_args()
+    if args.verify_soak:
+        verify_soak(args.verify_soak)

@@ -118,6 +118,15 @@ adb shell am instrument -w org.sailfishos.nativechecks/org.sailfishos.nativequic
 
 在无仪器代码的 `--test-profile` 回归包上运行 `python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-soak --soak`。在第五轮设置页面上下滚动 30 分钟，每次滚动后检查画面变化，至少 600 次。约每分钟检查进程集合、累计 CPU 时间、总 PSS（按比例分摊的内存）、电量、电池温度和热状态，结果保存在 `soak.jsonl`。失去前台、画面不响应、进程改变、过热或低电时停止。采样使用 Android `ps`、`dumpsys meminfo`、`battery` 和 `thermalservice` 的本机输出格式，不等于逐帧监测；外接电源时不能做续航判断。
 
+每次滑动前后还从目标 `SurfaceView` 读取实际显示时间，保存为 `swipes.jsonl`，若历史记录覆盖、缺失或顺序错误则失败。原始窗口可能包含触摸前的上一段动画。无仪器包没有触摸时间戳，不能把每个间隔都归因为卡顿，也不能假定它们只是等待。
+
+在 `--device-tests` 回归包上可同时跑长测和手势计时。原始显示间隔和以按下为起点的画面变化间隔会同时保留。离线检查将每次内容变化与原始显示记录逐项对齐，分别报告横跨按下的间隔和按下后的间隔；按下后实际显示间隔、内容变化间隔或首次响应达到 100 ms 时检查失败。
+
+```sh
+python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-paired --soak --timings
+python3 android/native-probe/quick/timings.py --verify-soak android/.probe-build/native-paired
+```
+
 ### 原生桌面显示计时
 
 用 `--device-tests` 构建并安装测试包，退出已有会话后运行：
