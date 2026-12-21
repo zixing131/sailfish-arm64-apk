@@ -129,7 +129,7 @@ abstract class DesktopChecks extends Instrumentation {
         }
     }
 
-    int settingsSlot, gallerySlot, componentsSlot, tutorialSlot;
+    int settingsSlot, gallerySlot, componentsSlot, tutorialSlot, storeSlot;
 
     private int icon(int slot, Pixel color) {
         int x = 53 + 85 * (slot % 4), y = 53 + 118 * (slot / 4);
@@ -137,25 +137,38 @@ abstract class DesktopChecks extends Instrumentation {
     }
 
     private boolean drawerReady() {
-        settingsSlot = gallerySlot = componentsSlot = tutorialSlot = -1;
+        settingsSlot = gallerySlot = componentsSlot = tutorialSlot = storeSlot = -1;
         int found = 0;
         for (int slot = 0; slot < 8; slot++) {
             // Clock, Gallery and Settings all have orange areas; Settings also has a pale gear.
             if (icon(slot, (r, g, b) -> r > 220 && g > 116 && g < 218 && b < 88) > 1050
                     && icon(slot, (r, g, b) -> r > 236 && g > 225 && b > 164 && b < 211) > 350) settingsSlot = slot;
             else if (icon(slot, (r, g, b) -> r > 190 && g > 35 && g < 108 && b < 106) > 830) gallerySlot = slot;
+            else if (icon(slot, (r, g, b) -> r >= 60 && r < 95 && g > 165 && g < 235 && b > 235) > 1400) storeSlot = slot;
             else if (icon(slot, (r, g, b) -> r < 60 && g > 130 && b > 200) > 1260) tutorialSlot = slot;
             else if (icon(slot, (r, g, b) -> r > 80 && r < 165 && g > r - 25 && g < r - 4 && b > g && Math.abs(b - r) < 13) > 840) componentsSlot = slot;
             else continue;
             found++;
         }
-        return found == 4 && settingsSlot >= 0 && gallerySlot >= 0 && componentsSlot >= 0 && tutorialSlot >= 0
+        return found == 5 && settingsSlot >= 0 && gallerySlot >= 0 && componentsSlot >= 0 && tutorialSlot >= 0 && storeSlot >= 0
                 && count(24, 24, 337, 201, (r, g, b) -> r > 180 && g < 65 && b > 40 && b < 110) > 1650;
     }
 
     void settle() { SystemClock.sleep(350); }
 
     void checkBundledApps() throws Exception {
+        tapLauncher(storeSlot);
+        Pixel prompt = (r, g, b) -> r > 65 && r < 130 && g > 130 && g < 195 && b > 160 && b < 220;
+        await("store account prompt", () -> count(195, 20, 350, 62, CYAN) > 500
+                && count(65, 194, 295, 240, prompt) > 950 && count(110, 240, 250, 285, prompt) > 600
+                && count(135, 659, 223, 697, WHITE) > 150);
+        settle();
+        gesture(356, 350, 55, 350, 395);
+        await("store cover", () -> count(0, 75, 360, 718, PINK) > 14000);
+        report.putString("store", "Jolla Store account needed and Retry visible, no interaction");
+        settle();
+        showApps();
+        settle();
         tapLauncher(componentsSlot);
         await("components list", () -> count(14, 148, 325, 514, WHITE) > 2500 && count(144, 18, 348, 68, CYAN) > 720);
         settle();

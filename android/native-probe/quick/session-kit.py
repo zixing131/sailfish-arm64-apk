@@ -11,8 +11,9 @@ import zipfile
 from elftools.elf.elffile import ELFFile
 import rpmfile
 
+import rpm_apps
 from prepare import ANDROID, fetch
-from native_payload import VINCE_SHA256, ROOTFS
+from native_payload import VINCE_SHA256, ROOTFS, check_store, private_ofonod
 
 
 def mesa(lib):
@@ -35,9 +36,11 @@ def mesa(lib):
             (lib / dest).write_bytes(rpm.extractfile('./usr/lib64/' + member).read())
 
 PROFILE_INI = 'profiled/50.sailfish_default.ini'
+OFONO_ACCESS = 'ofono/dbusaccess.conf'
+STORE_ACCOUNTS = ('usr/share/accounts/providers/jolla.provider', 'usr/share/accounts/services/jolla-store.service')
 PROGRAMS = ('usr/bin/lipstick', 'usr/bin/jolla-settings', 'usr/bin/dbus-daemon', 'usr/sbin/mce')
 APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts',
-        'sailfish-tutorial', 'silicacomponentgallery-qt5')
+        'sailfish-tutorial', 'silicacomponentgallery-qt5', 'store-client')
 
 
 def write_resource(archive, path, binary):
@@ -54,6 +57,10 @@ def write_resource(archive, path, binary):
         path, binary = path.replace('/z1.5/', '/z0.75/'), out.getvalue()
     # These images are already compressed; don't deflate and then inflate them on every desktop start.
     method = zipfile.ZIP_STORED if path.endswith(('.jpg', '.png')) else zipfile.ZIP_DEFLATED
+    if path in STORE_ACCOUNTS:
+        path = zipfile.ZipInfo(path)
+        path.create_system = 3
+        path.external_attr = (0o100444 << 16) | 1
     archive.writestr(path, binary, compress_type=method)
 
 
@@ -104,14 +111,15 @@ def main():
     modules = ('libprotocol-native.so', 'module-native-protocol-unix.so', 'module-pipe-sink.so', 'module-suspend-on-idle.so')
     programs = PROGRAMS
     if args.desktop:
-        programs += ('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/timed', 'usr/bin/profiled',
+        programs += ('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/timed', 'usr/bin/profiled', 'usr/sbin/ofonod',
                      'usr/bin/jolla-startupwizard', 'usr/bin/maliit-server',
                      'usr/lib64/tinysparql-3.0/libtracker-parser-libicu.so',
                      'usr/lib64/gio/modules/libdconfsettings.so', 'usr/bin/pulseaudio', 'usr/bin/pacat', 'usr/bin/curl')
         programs += tuple('usr/lib64/pulse-17.0/modules/' + name for name in modules)
         programs += tuple('usr/bin/' + app for app in APPS if 'usr/bin/' + app not in PROGRAMS)
     app_dirs = tuple('usr/share/' + app + '/' for app in APPS)
-    launchers = {'usr/share/applications/' + app + '.desktop' for app in APPS}
+    app_inputs = {path for app in APPS for path in rpm_apps.paths(app)} | {rpm_apps.DB}
+    originals = {}
     plugins = {}
     aliases = {}
     resources = {}
@@ -126,6 +134,12 @@ def main():
                 tarfile.open(fileobj=stream, mode='r|bz2', bufsize=1 << 20) as archive:
             for member in archive:
                 path = member.name.removeprefix('./')
+                if args.desktop and path in app_inputs:
+                    if path in originals or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.sparse is not None:
+                        raise ValueError(f'invalid or duplicate RPM input: {path}')
+                    originals[path] = archive.extractfile(member).read()
+                    if path not in programs:
+                        continue
                 if args.desktop and path.startswith('usr/share/zoneinfo/'):
                     if '..' in path or '\\' in path:
                         raise ValueError(path)
@@ -168,15 +182,16 @@ def main():
                     if not plugin:
                         resources[path] = archive.extractfile(member).read()
                         continue
-                elif args.desktop and path == 'etc/' + PROFILE_INI:
-                    resources['usr/share/' + PROFILE_INI] = archive.extractfile(member).read()
+                elif args.desktop and path in ('etc/' + PROFILE_INI, 'etc/' + OFONO_ACCESS):
+                    resources['usr/share/' + path[4:]] = archive.extractfile(member).read()
                     continue
-                elif args.desktop and (path in launchers or path in ('etc/dconf/db/vendor', 'etc/dconf/db/vendor-variant', 'etc/dconf/db/nemo')):
+                elif args.desktop and (path in STORE_ACCOUNTS or path in (
+                        'etc/dconf/db/vendor', 'etc/dconf/db/vendor-variant', 'etc/dconf/db/nemo')):
                     resources[path] = archive.extractfile(member).read()
                     continue
                 elif path not in programs and not re.fullmatch(r'(usr/)?lib64/(pulseaudio/)?[^/]+\.so(\.[^/]+)?', path):
                     continue
-                data = archive.extractfile(member).read()
+                data = originals[path] if path in originals else archive.extractfile(member).read()
                 if data[:6] != b'\x7fELF\x02\x01':
                     continue
                 elf = ELFFile(io.BytesIO(data))
@@ -202,6 +217,18 @@ def main():
         extra[name], deps = providers[name]
         resolved.add(name)
         needed.update(deps - resolved)
+    if args.desktop:
+        if app_inputs - originals.keys():
+            raise ValueError(f'missing RPM inputs: {sorted(app_inputs - originals.keys())}')
+        for app in APPS:
+            binary, desktop = rpm_apps.paths(app)
+            if extra.get(app) != originals[binary]:
+                raise ValueError(f'not staging original application: {app}')
+            resources[desktop] = originals[desktop]
+        records = rpm_apps.headers(originals.pop(rpm_apps.DB))
+        resources['usr/share/sailfish-native/applications.tsv'] = rpm_apps.applications(APPS, originals, records)
+        # Keep the original ELF in the kit; verify the payload relocation before writing it.
+        private_ofonod(extra['ofonod'] if 'ofonod' in extra else (lib / 'ofonod').read_bytes())
     for name, data in extra.items():
         (lib / name).write_bytes(data)
     mesa(lib)
@@ -220,8 +247,6 @@ def main():
                      'audio/libqtmedia_pulse.so'):
             if 'usr/lib64/qt5/plugins/' + name not in plugins.values():
                 raise ValueError(f'missing desktop plugin {name}')
-        if launchers - resources.keys():
-            raise ValueError(f'missing desktop entries: {sorted(launchers - resources.keys())}')
         with zipfile.ZipFile(args.kit / 'desktop.zip', 'x', zipfile.ZIP_DEFLATED) as data:
             for path, binary in resources.items():
                 write_resource(data, path, binary)
@@ -234,6 +259,7 @@ def main():
                     data.writestr(path, ids[target])
                 elif target in resources:
                     write_resource(data, path, resources[target])
+            check_store(data)
             names = set(data.namelist())
             for zone in ('UTC', 'Etc/GMT', 'Asia/Shanghai', 'America/Anchorage'):
                 if 'usr/share/zoneinfo/' + zone not in names:

@@ -3,6 +3,7 @@
 #include "network.h"
 #include <QtCore/qcoreapplication.h>
 #include <QtCore/qdir.h>
+#include <QtDBus/qdbusargument.h>
 #include <QtDBus/qdbusconnection.h>
 #include <QtDBus/qdbusmessage.h>
 #include <QtDBus/qdbusreply.h>
@@ -78,6 +79,13 @@ int main(int argc, char **argv) {
     if (!timeReady || !profileReady) return 10;
     auto get = QDBusMessage::createMethodCall("com.nokia.mce", "/com/nokia/mce/request", "com.nokia.mce.request", "get_config_all");
     auto device = QDBusConnection::systemBus();
+    const auto modems = device.call(QDBusMessage::createMethodCall("org.ofono", "/", "org.ofono.Manager", "GetModems"), QDBus::Block, 1000);
+    if (modems.type() != QDBusMessage::ReplyMessage || modems.signature() != "a(oa{sv})") return 13;
+    const auto list = qvariant_cast<QDBusArgument>(modems.arguments().first());
+    list.beginArray();
+    if (!list.atEnd()) return 14;
+    list.endArray();
+    puts("SFOS_OFONO_MODEMS=empty");
     QDBusReply<QVariantMap> settings = device.call(get, QDBus::Block, 1000);
     if (!settings.isValid() || !manager->property("displayReady").toBool()) return 11;
     int values[] = {255, 255};

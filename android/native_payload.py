@@ -1,6 +1,8 @@
 """Select only the userspace files needed by the native test. Never unpack a flash image."""
+from configparser import ConfigParser
 import hashlib
 from pathlib import PurePosixPath
+import re
 import tarfile
 import zipfile
 
@@ -82,6 +84,38 @@ def private_profiled(binary):
     return binary
 
 
+def private_ofonod(binary):
+    # Only relocate complete C strings: two log messages also end in state path templates.
+    state = re.findall(rb'(?<=\0)/var/lib/ofono(?:/[ -~]+)?(?=\0)', binary)
+    if len(state) != 22 or len(set(state)) != 22:
+        raise ValueError('unexpected ofonod state paths')
+    paths = [b'/etc/ofono', b'/etc/ofono/dbusaccess.conf', b'/etc/ofono/phonesim.conf',
+             b'/etc/ofono/push_forwarder.d/', b'/usr/lib64/ofono/plugins',
+             b'/usr/share/mobile-broadband-provider-info/serviceproviders.xml']
+    result = bytearray(binary)
+    for path in paths + state:
+        old = b'\0' + path + b'\0'
+        start = binary.find(old)
+        if start < 0 or binary.find(old, start + 1) != -1:
+            raise ValueError(f'unexpected ofonod path {path!r}')
+        result[start + 1:start + 1 + len(path)] = path[1:] + b'\0'
+    return bytes(result)
+
+
+def check_store(archive):
+    launcher = 'usr/share/applications/store-client.desktop'
+    qml = {entry.filename for entry in archive.infolist() if entry.file_size
+           and entry.filename.startswith('usr/share/store-client/') and entry.filename.endswith('.qml')}
+    if len(qml) != 50 or not {'usr/share/store-client/main.qml', 'usr/share/store-client/pages/SignInPage.qml'} <= qml:
+        raise ValueError('incomplete store-client QML')
+    if archive.namelist().count(launcher) != 1:
+        raise ValueError('expected one store-client desktop entry')
+    entry = ConfigParser(interpolation=None)
+    entry.read_string(archive.read(launcher).decode('utf-8'))
+    if entry.get('Desktop Entry', 'Exec', fallback=None) != 'invoker --type=silica-qt5 /usr/bin/store-client show':
+        raise ValueError('unexpected store-client Exec')
+
+
 def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
     if quick:
         for name in ('quick', 'libQt5Quick.so.5', 'libqtquick2plugin.so', 'libqoffscreen.so',
@@ -93,12 +127,14 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
         if (quick / 'desktop.zip').is_file():
             for name in ('lipstick', 'jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts',
-                         'sailfish-tutorial', 'silicacomponentgallery-qt5', 'maliit-server',
+                         'sailfish-tutorial', 'silicacomponentgallery-qt5', 'maliit-server', 'store-client', 'ofonod',
                          'libmaliit-plugins.so.2', 'libsfoscontacts.so', 'timed', 'libiodata-qt5.so.0', 'profiled',
                          'dbus-daemon', 'pictures', 'libtracker-parser-libicu.so', 'libsfosdata.so', 'libsfoscamera.so', 'libnss_sfos.so.2',
                          'pulseaudio', 'module-pipe-sink.so', 'module-native-protocol-unix.so', 'pacat'):
                 if not (quick / 'lib' / name).is_file():
                     raise ValueError(f'incomplete desktop kit: missing {name}')
+            with zipfile.ZipFile(quick / 'desktop.zip') as archive:
+                check_store(archive)
             apk.write(quick / 'sbj', 'assets/sbj')
             apk.write(quick / 'desktop.zip', 'assets/desktop.zip', zipfile.ZIP_STORED)
         apk.write(quick / 'qmldir', 'assets/qmldir')
@@ -119,6 +155,8 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
             binary = private_timed(binary)
         if name == 'profiled' and quick and (quick / 'desktop.zip').is_file():
             binary = private_profiled(binary)
+        if name == 'ofonod' and quick and (quick / 'desktop.zip').is_file():
+            binary = private_ofonod(binary)
         if name == 'libnemodevicelock.so.0' and quick and (quick / 'desktop.zip').is_file():
             # Relocate only the peer socket: the app has no system /run. Android owns authentication.
             old = 'unix:path=/run/nemo-devicelock/socket'.encode('utf-16-le')

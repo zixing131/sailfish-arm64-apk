@@ -24,7 +24,7 @@ public final class BootChecks extends DesktopChecks {
     private ByteBuffer[] slots;
     private DataInputStream in;
     private OutputStream out;
-    private volatile boolean lipstick, wizard, wizardExited, components, tutorial, services;
+    private volatile boolean lipstick, wizard, wizardExited, components, tutorial, store, services, ofono, registry;
     private int frames;
     private String transport;
 
@@ -104,6 +104,9 @@ public final class BootChecks extends DesktopChecks {
                                 || line.startsWith("SFOS_KEYGUARD=") || line.startsWith("SFOS_DCONF="))
                             android.util.Log.i(QuickActivity.TAG, line);
                         if (line.equals("SFOS_SERVICES=timed:1 profiled:1")) services = true;
+                        if (line.equals("SFOS_OFONO=ready version=8")) ofono = true;
+                        if (line.equals("SFOS_APP_START=store-client")) store = true;
+                        if (store && line.equals("SFOS_INSTALLED_APPS=8")) registry = true;
                         if (line.startsWith("SFOS_LIPSTICK_SURFACE ")) lipstick = true;
                         if (line.equals("SFOS_APP_START=jolla-startupwizard")) wizard = true;
                         if (line.equals("SFOS_WIZARD_EXIT=0")) wizardExited = true;
@@ -114,8 +117,8 @@ public final class BootChecks extends DesktopChecks {
             }, "BootLog").start();
             in = new DataInputStream(child.getInputStream());
             out = child.getOutputStream();
-            await("firstFrameMs", () -> lipstick && services);
-            report.putString("services", "timed USER and profiled ringtone level verified via D-Bus");
+            await("firstFrameMs", () -> lipstick && services && ofono);
+            report.putString("services", "timed USER, profiled ringtone level and ofonod v8 enumeration verified via D-Bus");
             if (firstStart) {
                 // Never send input to setup dialogs, accept terms or manufacture a completion marker.
                 await("wizardExitMs", () -> wizard && wizardExited && setupDone());
@@ -124,10 +127,15 @@ public final class BootChecks extends DesktopChecks {
             if (firstStart && homeVisible()) showApps();
             else openDrawer();
             checkBundledApps();
-            if (!components || !tutorial || !setupDone()) throw new AssertionError("missing launch or setup state");
+            if (!store || !components || !tutorial || !setupDone()) throw new AssertionError("missing launch or setup state");
+            if (!registry) throw new AssertionError("missing Store installed package query");
+            report.putString("registry", "8 bundled RPM identities served to Store");
             report.putInt("frames", frames);
             state();
             var dir = session.directory();
+            var accounts = dir.toPath().resolve("store-data/accounts.db");
+            if (!Files.isRegularFile(accounts, java.nio.file.LinkOption.NOFOLLOW_LINKS) || Files.size(accounts) == 0)
+                throw new AssertionError("Store did not initialize its empty session database");
             var check = new ProcessBuilder(new File(dir, "ld-linux-aarch64.so.1").getPath(), "--inhibit-cache",
                     new File(dir, "alarmcheck").getPath()).directory(dir).redirectErrorStream(true);
             var env = check.environment();

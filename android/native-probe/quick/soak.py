@@ -32,7 +32,7 @@ def leaders(shell, ids):
     return set(groups.values())
 
 
-def sample(app, shell, expected=11):
+def sample(app, shell, expected=12):
     cpu = processes(app, shell('ps', '-A', '-o', 'PID,TIME,ARGS'))
     cpu = {pid: cpu[pid] for pid in leaders(shell, cpu)}
     if len(cpu) != expected:

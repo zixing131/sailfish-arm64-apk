@@ -178,15 +178,17 @@ def verify_mixed(directory):
                 or any(a['seconds'] >= b['seconds'] for a, b in zip(samples, samples[1:]))):
             raise ValueError('incomplete mixed soak')
         print(f"{laps - 1} warm cycles in {samples[-1]['seconds']}s, peak PSS={max(row['pss_kib'] for row in samples)} KiB")
-    # Keep old five-app recordings verifiable, but never accept a partial seven-app cycle as one.
+    # Keep older recordings verifiable without accepting incomplete or mixed versions.
     versions = {row.get('apps', 5) for row in records}
-    if versions not in ({5}, {7}):
+    if versions not in ({5}, {7}, {8}):
         raise ValueError('missing or inconsistent application coverage')
-    seven = versions == {7}
+    count = versions.pop()
     names = []
     apps = ['clock', 'gallery', 'contacts', 'camera']
-    if seven:
+    if count >= 7:
         apps.extend(('components', 'tutorial'))
+    if count == 8:
+        apps.append('store')
     for app in apps + ['settings']:
         names.extend(('drawer-' + app, 'open-' + app))
         if app == 'clock':
@@ -203,7 +205,7 @@ def verify_mixed(directory):
         last = laps if session == 5 else 1
         for lap in range(1, last + 1):
             expected.extend((session, lap, name) for name in names)
-        if seven:
+        if count >= 7:
             expected.extend((session, last, name) for name in ('lesson-drawer', 'open-tutorial', 'lesson-start'))
     if [(r['session'], r['lap'], r['name']) for r in records] != expected:
         raise ValueError('missing, repeated or out-of-order application actions')

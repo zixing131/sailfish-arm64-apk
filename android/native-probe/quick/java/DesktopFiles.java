@@ -39,7 +39,7 @@ final class DesktopFiles {
                     try (var out = Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE_NEW)) {
                         // Qt 5.6 probes sibling QML types with POSIX stat, outside the Qt file engine.
                         boolean relocate = name.startsWith("usr/share/jolla-") || name.startsWith(KEYBOARD)
-                                || name.startsWith("usr/share/silicacomponentgallery-qt5/");
+                                || name.startsWith("usr/share/store-client/") || name.startsWith("usr/share/silicacomponentgallery-qt5/");
                         if (name.endsWith(".qml") && (relocate || name.startsWith("usr/share/lipstick-jolla-home-qt5/eventsview/weather/"))) {
                             String dir = file.getParent().toUri().toASCIIString();
                             out.write(("import \"" + dir + "\"\n").getBytes(StandardCharsets.UTF_8));

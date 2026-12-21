@@ -91,6 +91,8 @@ final class NetworkChecks {
         if (!network.contains("SFOS_NETWORK_STATE=" + state + " type=" + transport + "\n"))
             throw new AssertionError("ConnMan and Android disagree: " + network);
         if (!network.contains("SFOS_QML_SERVICES=alarms:1 profile:1\n")) throw new AssertionError("Sailfish service models");
+        if (!network.contains("SFOS_OFONO_MODEMS=empty\n")) throw new AssertionError("unexpected modem enumeration");
+        report.putString("ofono", "GetModems verified, Android modem not attached");
         report.putString("serviceModels", "alarm and countdown models populated, sound profile loaded");
         report.putString("ConnMan", transport + " " + state + " verified by Sailfish QML");
         var status = Files.readAllBytes(session.directory().toPath().resolve("connectivity/network"));

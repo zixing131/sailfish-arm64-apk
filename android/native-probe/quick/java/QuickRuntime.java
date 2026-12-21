@@ -29,6 +29,13 @@ final class QuickRuntime {
             DesktopFiles.unpack(context.getAssets().open("desktop.zip"), work.toPath(), libraryDirectory.toPath());
             Files.createDirectory(work.toPath().resolve("tmp"));
             Files.createSymbolicLink(work.toPath().resolve("etc/profiled"), work.toPath().resolve("usr/share/profiled"));
+            var ofono = work.toPath().resolve("etc/ofono");
+            var policies = work.toPath().resolve("usr/share/ofono");
+            if (Files.isDirectory(policies)) Files.createSymbolicLink(ofono, policies);
+            else Files.createDirectory(ofono);
+            Files.createDirectories(work.toPath().resolve("var/lib/ofono"));
+            // A new empty store database belongs to this session only, never an Android account store.
+            Os.chmod(Files.createDirectory(work.toPath().resolve("store-data")).toString(), 0700);
             var mounts = work.toPath().resolve("my-mtab");
             var table = new File("/proc/self/mounts").toPath();
             if (Files.isReadable(table)) Files.createSymbolicLink(mounts, table);

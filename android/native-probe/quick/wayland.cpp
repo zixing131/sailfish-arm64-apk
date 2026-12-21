@@ -35,6 +35,7 @@ QStringList commandFor(const QString &binary) {
     QStringList command{dir.absoluteFilePath("launch-" + binary), "--inhibit-cache"};
     if (binary == "jolla-contacts") command << "--preload" << dir.absoluteFilePath("libsfoscontacts.so");
     command << dir.absoluteFilePath(binary);
+    if (binary == "store-client") command << "show";
     return command;
 }
 
@@ -45,6 +46,7 @@ const struct { const char *binary; const char *original; } bundled[] = {
     {"jolla-gallery", "/usr/bin/sailjail -p jolla-gallery.desktop /usr/bin/jolla-gallery"},
     {"jolla-camera", "/usr/bin/invoker --type=silica-media,silica-qt5 -A -- /usr/bin/jolla-camera"},
     {"jolla-contacts", "/usr/bin/sailjail -p jolla-contacts.desktop /usr/bin/jolla-contacts"},
+    {"store-client", "invoker --type=silica-qt5 /usr/bin/store-client show"},
     {"sailfish-tutorial", "invoker -s --type=silica-qt5 /usr/bin/sailfish-tutorial"},
     {"silicacomponentgallery-qt5", "invoker --type=silica-qt5 -n -d 5 -s /usr/bin/silicacomponentgallery-qt5"},
 };
@@ -468,6 +470,11 @@ void Session::launch(QProcess &process, const QString &binary) {
         keyboard.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         keyboard.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
                        {"--inhibit-cache", dir.absoluteFilePath("maliit-server"), "-override-address", address});
+    }
+    if (binary == "store-client") {
+        env.insert("ACCOUNTS", dir.absoluteFilePath("store-data"));
+        env.insert("AG_PROVIDERS", dir.absoluteFilePath("usr/share/accounts/providers"));
+        env.insert("AG_SERVICES", dir.absoluteFilePath("usr/share/accounts/services"));
     }
     if (binary == "jolla-gallery" && env.contains("SFOS_DEVICE_TESTS"))
         env.insert("HOME", dir.absoluteFilePath("gallery-test"));

@@ -1,10 +1,13 @@
 #include "session.h"
 #include "connman.h"
+#include "packages.h"
 #include <QtCore/qdir.h>
 #include <QtCore/qfile.h>
 #include <QtCore/qfilesystemwatcher.h>
 #include <QtCore/qvariant.h>
 #include <QtDBus/qdbusconnection.h>
+#include <QtDBus/qdbusconnectioninterface.h>
+#include <QtDBus/qdbusreply.h>
 #include <QtDBus/qdbusmessage.h>
 #include <QtDBus/qdbuserror.h>
 #include <QtDBus/qdbusmetatype.h>
@@ -19,39 +22,17 @@
 namespace {
 const char name[] = "org.sailfishos.NativeQuick";
 
-// There are no modems attached to this app. An absent manager leaves Lipstick waiting for enumeration.
-class Modems final : public QDBusVirtualObject {
-public:
-    explicit Modems(QObject *parent) : QDBusVirtualObject(parent) {
-        qDBusRegisterMetaType<QList<bool>>();
-    }
-    QString introspect(const QString &) const override {
-        return QStringLiteral("<interface name=\"org.ofono.Manager\"><method name=\"GetModems\">"
-                              "<arg type=\"a(oa{sv})\" direction=\"out\"/></method></interface>");
-    }
-    bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override {
-        if (message.interface() == "org.ofono.Manager" && message.member() == "GetModems") {
-            QDBusArgument modems;
-            modems.beginArray(qMetaTypeId<BusEntry>());
-            modems.endArray();
-            fprintf(stderr, "SFOS_MODEMS=0\n");
-            return connection.send(message.createReply(QVariant::fromValue(modems)));
-        }
-        if (message.interface() == "org.nemomobile.ofono.ModemManager") {
-            constexpr int version = 5; // First version with an explicit enumeration-complete field.
-            if (message.member() == "GetInterfaceVersion") return connection.send(message.createReply(QVariant(version)));
-            if (message.member() == "GetAll5") {
-                auto reply = message.createReply();
-                const QVariant paths = QVariant::fromValue(QList<QDBusObjectPath>());
-                reply << version << paths << paths << QString() << QString() << QString() << QString()
-                      << QVariant::fromValue(QList<bool>()) << QStringList() << QString() << QString() << true;
-                fprintf(stderr, "SFOS_MODEM_SLOTS=0\n");
-                return connection.send(reply);
-            }
-        }
-        return false;
-    }
-};
+bool modemManagerReady(const QDBusConnection &bus, qint64 pid) {
+    const auto owner = bus.interface()->servicePid("org.ofono");
+    if (!owner.isValid() || owner.value() != pid) return false;
+    auto request = QDBusMessage::createMethodCall("org.ofono", "/", "org.nemomobile.ofono.ModemManager", "GetAll5");
+    const auto reply = bus.call(request, QDBus::Block, 500);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().size() != 12
+            || !reply.arguments().last().toBool()) return false;
+    const int version = reply.arguments().first().toInt();
+    fprintf(stderr, "SFOS_OFONO=ready version=%d\n", version);
+    return version >= 5;
+}
 
 // Only Android can change the device's charging and power-saving policies.
 class Display : public QDBusVirtualObject {
@@ -214,6 +195,7 @@ bool SessionBus::start() {
         xml.replace("</policy>", "<allow own=\"ca.desrt.dconf\"/><allow own=\"org.nemomobile.lipstick\"/><allow own=\"org.nemomobile.compositor\"/>"
             "<allow own=\"org.freedesktop.Notifications\"/><allow own=\"com.jolla.settings\"/><allow own=\"ui.jolla.startupwizard\"/>"
             "<allow own=\"com.jolla.clock\"/><allow own=\"com.jolla.gallery\"/><allow own=\"com.jolla.camera\"/>"
+            "<allow own=\"com.jolla.jollastore\"/><allow own=\"org.freedesktop.PackageKit\"/>"
             "<allow own=\"com.nokia.time\"/><allow own=\"com.nokia.voland\"/><allow own=\"com.nokia.profiled\"/>"
             "<allow own=\"org.freedesktop.Tracker3.Miner.Files\"/><allow own=\"com.jolla.contacts.ui\"/>"
             "<allow own=\"org.maliit.server\"/><allow own=\"com.jolla.keyboard\"/>"
@@ -254,8 +236,17 @@ bool SessionBus::start() {
         }
         qDBusRegisterMetaType<BusEntry>();
         qDBusRegisterMetaType<QList<QDBusObjectPath>>();
-        if (!device.registerVirtualObject("/", new Modems(&system)) || !device.registerService("org.ofono")) return false;
-        // Both managers use /, so they need separate bus connections.
+        // The Android radio stays under host control. Only load the original D-Bus access policy plugin.
+        ofono.setStandardOutputFile(QProcess::nullDevice());
+        ofono.setStandardErrorFile(QProcess::nullDevice());
+        ofono.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"), {"--inhibit-cache", dir.absoluteFilePath("ofonod"),
+                    "--nodetach", "--nobacktrace", "--plugin=sailfish_access"});
+        if (!ofono.waitForStarted(3000)) return false;
+        auto installed = new InstalledApps(&system);
+        if (!installed->start(device)) {
+            fprintf(stderr, "SFOS_REGISTRY=unavailable\n");
+            return false;
+        }
         auto network = QDBusConnection::connectToBus(QString::fromUtf8(qgetenv("DBUS_SYSTEM_BUS_ADDRESS")), "sfos-network");
         auto connman = new Connman(network, &system);
         if (!connman->start()) fprintf(stderr, "SFOS_CONNMAN=unavailable\n");
@@ -317,7 +308,7 @@ bool SessionBus::start() {
                 mode << QStringLiteral("USER");
                 auto volume = QDBusMessage::createMethodCall("com.nokia.profiled", "/com/nokia/profiled", "com.nokia.profiled", "get_value");
                 volume << QString() << QStringLiteral("ringing.alert.volume");
-                bool timeReady = false, profileReady = false;
+                bool timeReady = false, profileReady = false, modemReady = false;
                 for (int attempt = 0; attempt < 60; ++attempt) {
                     if (!timeReady) {
                         const auto result = device.call(mode, QDBus::Block, 500);
@@ -329,11 +320,13 @@ bool SessionBus::start() {
                         const int level = result.arguments().value(0).toInt(&valid);
                         profileReady = result.type() == QDBusMessage::ReplyMessage && valid && level >= 0 && level <= 100;
                     }
-                    if (timeReady && profileReady) break;
-                    if ((!timeReady && timed.waitForFinished(15)) || (!profileReady && profiled.waitForFinished(15))) break;
+                    if (!modemReady) modemReady = modemManagerReady(device, ofono.processId());
+                    if (timeReady && profileReady && modemReady) break;
+                    if ((!timeReady && timed.waitForFinished(15)) || (!profileReady && profiled.waitForFinished(15))
+                            || (!modemReady && ofono.waitForFinished(15))) break;
                 }
                 fprintf(stderr, "SFOS_SERVICES=timed:%d profiled:%d\n", int(timeReady), int(profileReady));
-                return timeReady && profileReady;
+                return timeReady && profileReady && modemReady;
             }
             if (dconf.waitForFinished(25)) break;
         }
@@ -357,7 +350,7 @@ bool SessionBus::checkOwner() {
 }
 
 SessionBus::~SessionBus() {
-    for (auto *process : {&profiled, &timed, &dconf, &system, &daemon}) {
+    for (auto *process : {&profiled, &timed, &ofono, &dconf, &system, &daemon}) {
         if (process->state() == QProcess::NotRunning) continue;
         process->terminate();
         if (!process->waitForFinished(500)) { process->kill(); process->waitForFinished(500); }
