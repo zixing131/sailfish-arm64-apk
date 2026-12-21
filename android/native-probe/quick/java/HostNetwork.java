@@ -53,7 +53,8 @@ final class HostNetwork implements AutoCloseable {
     private Network active;
     private NetworkCapabilities capabilities;
     private byte[] published;
-    private boolean showPaired;
+    private volatile boolean showPaired;
+    private BluetoothProfiles profiles;
     private final ConnectivityManager.NetworkCallback changes = new ConnectivityManager.NetworkCallback() {
         @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
             active = network;
@@ -139,6 +140,11 @@ final class HostNetwork implements AutoCloseable {
             filter.addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED);
             filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
             filter.addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED);
+            filter.addAction(android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
+            filter.addAction(android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED);
+            filter.addAction(android.bluetooth.BluetoothHearingAid.ACTION_CONNECTION_STATE_CHANGED);
+            if (android.os.Build.VERSION.SDK_INT >= 33)
+                filter.addAction(android.bluetooth.BluetoothLeAudio.ACTION_LE_AUDIO_CONNECTION_STATE_CHANGED);
             filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
             filter.addAction(BluetoothDevice.ACTION_ALIAS_CHANGED);
             filter.addAction(BluetoothDevice.ACTION_NAME_CHANGED);
@@ -169,19 +175,47 @@ final class HostNetwork implements AutoCloseable {
     }
 
     void pairedDevices(boolean visible) {
-        if (!closing) handler.post(() -> {
-            if (!visible && !showPaired) return;
-            showPaired = visible && "org.sailfishos.nativedesktop".equals(context.getPackageName());
-            sendPaired();
-        });
+        if (closing || (!visible && !showPaired)) return;
+        showPaired = visible && "org.sailfishos.nativedesktop".equals(context.getPackageName());
+        handler.post(this::sendPaired);
+    }
+
+    private void closeProfiles() {
+        if (profiles != null) profiles.close();
+        profiles = null;
+    }
+
+    private void watchProfiles(BluetoothAdapter adapter) {
+        profiles = new BluetoothProfiles((id, proxy) -> {
+            try { adapter.closeProfileProxy(id, proxy); }
+            catch (SecurityException | IllegalArgumentException | IllegalStateException ignored) { }
+        }, () -> handler.post(() -> { if (showPaired) sendPaired(); }));
+        for (int id : new int[]{BluetoothProfile.A2DP, BluetoothProfile.HEADSET, BluetoothProfile.HEARING_AID, BluetoothProfile.LE_AUDIO}) {
+            if (id == BluetoothProfile.LE_AUDIO && android.os.Build.VERSION.SDK_INT < 33) continue;
+            if (!showPaired || closing) break;
+            try { adapter.getProfileProxy(context, profiles, id); }
+            catch (SecurityException | IllegalArgumentException | UnsupportedOperationException ignored) { }
+        }
     }
 
     private byte[] pairedSnapshot() throws IOException {
-        if (!showPaired || bluetooth(context) != 3) return new byte[0];
+        if (!showPaired || bluetooth(context) != 3) {
+            closeProfiles();
+            return new byte[0];
+        }
         var manager = context.getSystemService(BluetoothManager.class);
         var adapter = manager == null ? null : manager.getAdapter();
-        if (adapter == null) return new byte[0];
+        if (adapter == null) {
+            closeProfiles();
+            return new byte[0];
+        }
+        if (profiles == null) watchProfiles(adapter);
         var connected = new HashSet<String>();
+        for (var profile : profiles.available()) {
+            try {
+                for (var item : profile.getConnectedDevices()) connected.add(item.getAddress());
+            } catch (SecurityException | IllegalStateException | UnsupportedOperationException ignored) { }
+        }
         if (context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) {
             for (int profile : new int[]{BluetoothProfile.GATT, BluetoothProfile.GATT_SERVER}) {
                 try {
@@ -223,6 +257,7 @@ final class HostNetwork implements AutoCloseable {
         byte[] payload;
         try { payload = pairedSnapshot(); }
         catch (IOException | RuntimeException e) {
+            if (e instanceof SecurityException) closeProfiles();
             Log.w(QuickActivity.TAG, "已配对设备不可用");
             payload = new byte[0];
         }
@@ -232,8 +267,12 @@ final class HostNetwork implements AutoCloseable {
             if (socket.getPeerCredentials().getUid() != android.os.Process.myUid()) return;
             socket.setSoTimeout(1500);
             var out = new DataOutputStream(socket.getOutputStream());
-            out.writeInt(payload.length);
-            out.write(payload);
+            if (closing) return;
+            if (!showPaired) out.writeInt(0);
+            else {
+                out.writeInt(payload.length);
+                out.write(payload);
+            }
         } catch (IOException e) { if (!closing) Log.w(QuickActivity.TAG, "无法刷新蓝牙设备列表"); }
     }
 
@@ -314,6 +353,7 @@ final class HostNetwork implements AutoCloseable {
         try { manager.unregisterNetworkCallback(changes); } catch (IllegalArgumentException ignored) { }
         try { manager.unregisterNetworkCallback(cellular); } catch (IllegalArgumentException ignored) { }
         try { context.unregisterReceiver(radios); } catch (IllegalArgumentException ignored) { }
+        handler.post(this::closeProfiles);
         monitor.quitSafely();
         try { android.system.Os.shutdown(bound.getFileDescriptor(), android.system.OsConstants.SHUT_RDWR); }
         catch (android.system.ErrnoException ignored) { }

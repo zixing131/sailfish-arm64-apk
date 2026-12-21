@@ -89,7 +89,7 @@ android/.probe-build/contacts-ipc-test
 
 ### 蓝牙和无线面板（实验性）
 
-Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`。未获授权时只报告硬件存在，不列出适配器，也不推断电源状态。普通包中，在旗鱼设置页点击蓝牙才会请求“附近设备”权限。获准后通过 ConnMan 和 BlueZ 传递适配器电源状态。普通包可点击 `Show paired devices` 显示 Android 已配对设备。此操作要求蓝牙已打开、应用处于前台且已获授权。设备名、地址、类别和可确认的连接状态通过应用私有套接字交给 BlueZ，接收端核对父进程和用户身份，不把名单写入日志或磁盘。失焦和退到后台时清空，返回后在本次会话内重新读取。名单最多 64 KiB，单个名称最多 1024 个 UTF-8 字节。仅识别 Android 公开的 GATT 连接与可用的蓝牙音频输出；未显示已连接不代表其他蓝牙协议都已断开。
+Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`。未获授权时只报告硬件存在，不列出适配器，也不推断电源状态。普通包中，在旗鱼设置页点击蓝牙才会请求“附近设备”权限。获准后通过 ConnMan 和 BlueZ 传递适配器电源状态。普通包可点击 `Show paired devices` 显示 Android 已配对设备。此操作要求蓝牙已打开、应用处于前台且已获授权。设备名、地址、类别和可确认的连接状态通过应用私有套接字交给 BlueZ，接收端核对父进程和用户身份，不把名单写入日志或磁盘。失焦和退到后台时清空，返回后在本次会话内重新读取。名单最多 64 KiB，单个名称最多 1024 个 UTF-8 字节。除 GATT 连接及可用的蓝牙音频输出外，还通过 Android 公开的媒体音频（A2DP）、通话耳机、助听器及 Android 13 以上低功耗音频接口查询已连接设备。只把名单中已有的已配对设备标成已连接，不依据广播附带的名称、地址或连接标志。连接不代表该设备正在播放声音。失焦、关闭蓝牙或退出后释放接口，迟到的连接回调也须释放；未显示已连接不代表其他协议都已断开。
 
 点击 `Pair or manage in Android`、搜索菜单或已配对设备会打开 Android 蓝牙设置，由操作者选择设备和确认配对、连接或移除。应用不申请扫描权限，不自行开启发现或更改配对。WLAN 开关仍交给 Android 的 WLAN 面板。只接受来自本次 `jolla-settings` 进程、前台解锁且刚发生触摸的请求。测试包将请求记录为 `SFOS_RADIO_TEST_BLOCKED`，不打开系统界面。测试包验证 BluezQt 管理器初始化和设备列表为空，不允许读取手机的配对名单。
 
@@ -213,4 +213,6 @@ javac -encoding UTF-8 --release 17 -d android/.probe-build/test-classes android/
 java -ea -cp android/.probe-build/test-classes org.sailfishos.nativequick.QuickFrameTest
 javac -encoding UTF-8 --release 17 -d android/.probe-build/test-classes android/native-probe/quick/java/FocusRegion.java android/tests/org/sailfishos/nativequick/FocusRegionTest.java
 java -ea -cp android/.probe-build/test-classes org.sailfishos.nativequick.FocusRegionTest
+javac -encoding UTF-8 --release 17 -cp "$ANDROID_HOME/platforms/android-36/android.jar" -d android/.probe-build/test-classes android/native-probe/quick/java/BluetoothProfiles.java android/tests/org/sailfishos/nativequick/BluetoothProfilesTest.java
+java -ea -cp "android/.probe-build/test-classes:$ANDROID_HOME/platforms/android-36/android.jar" org.sailfishos.nativequick.BluetoothProfilesTest
 ```
