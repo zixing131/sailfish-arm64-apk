@@ -103,7 +103,17 @@ def private_ofonod(binary):
 
 
 APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts',
-        'sailfish-tutorial', 'silicacomponentgallery-qt5', 'store-client', 'voicecall-ui', 'jolla-messages')
+        'sailfish-tutorial', 'silicacomponentgallery-qt5', 'store-client', 'voicecall-ui', 'jolla-messages', 'sailfish-browser')
+XUL = 'usr/lib64/xulrunner-qt5-115.40.0/'
+XUL_ELF = ('libxul.so', 'liblgpllibs.so', 'libmozavcodec.so', 'libmozavutil.so', 'plugin-container')
+WEB_QML = ('usr/lib64/qt5/qml/Qt5Mozilla/', 'usr/lib64/qt5/qml/Sailfish/WebView/', 'usr/lib64/qt5/qml/Sailfish/WebEngine/')
+MOZEMBED = 'usr/lib64/mozembedlite/'
+NSS_CHECKED = ('libfreebl3', 'libfreeblpriv3', 'libnssdbm3', 'libsoftokn3')
+WEB_DATA = (XUL + 'omni.ja', XUL + 'dependentlibs.list', XUL + 'platform.ini',
+            'usr/share/pki/ca-trust-source/ca-bundle.trust.p11-kit', *('usr/lib64/' + n + '.chk' for n in NSS_CHECKED))
+GLIBC = re.compile(r'^(?:ld[.-]|lib(?:c|m|mvec|dl|rt|pthread|resolv|anl|util|thread_db|BrokenLocale|c_malloc_debug|'
+                   r'nss_(?!sfos\.)\w+|memusage|pcprofile|SegFault)(?:\.so(?:\.|$)|-\d))')
+
 HISTORY_PLUGIN = 'libvoicecall-commhistory-plugin.so'
 HISTORY_DIR = 'usr/share/voicecall/plugins'
 COMM_DATA = ('usr/share/telepathy/clients/CommHistory.client', 'usr/share/telepathy/clients/qmlmessages.client',
@@ -183,6 +193,38 @@ def check_store(archive):
         raise ValueError('unexpected store-client Exec')
 
 
+def check_browser(archive, lib):
+    entry = ConfigParser(interpolation=None)
+    entry.read_string(archive.read('usr/share/applications/sailfish-browser.desktop').decode('utf-8'))
+    if entry.get('Desktop Entry', 'Exec', fallback=None) != '/usr/bin/invoker --type=browser,silica-qt5 -A -- /usr/bin/sailfish-browser %U':
+        raise ValueError('unexpected sailfish-browser Exec')
+    names = archive.namelist()
+    for prefix, count in (('usr/share/sailfish-browser/', 64), (MOZEMBED, 67), (WEB_QML, 70)):
+        if sum(p.startswith(prefix) and archive.getinfo(p).file_size > 0 for p in names) != count:
+            raise ValueError(f'incomplete browser resources: {prefix}')
+    for path in (*WEB_DATA, 'usr/share/sailfish-browser/browser.qml', MOZEMBED + 'components/EmbedLiteJSComponents.manifest'):
+        if not archive.getinfo(path).file_size:
+            raise ValueError(f'empty browser resource: {path}')
+    if archive.read(XUL + 'dependentlibs.list').splitlines() != [b'liblgpllibs.so', b'libxul.so']:
+        raise ValueError('unexpected XUL dependencies')
+    plugins = sorted(p for p in names if p.startswith(WEB_QML) and p.endswith('.so'))
+    if len(plugins) != 6 or any(archive.read(p) != f'plugin{i}'.encode() for i, p in enumerate(plugins, 107)):
+        raise ValueError('unexpected browser plugin mapping')
+    for name in ('sailfish-browser', *XUL_ELF, 'libnssckbi.so', 'libnss3.so', 'libnssutil3.so', 'libssl3.so', 'libsmime3.so',
+                 'libnspr4.so', 'libplc4.so', 'libplds4.so', *(n + '.so' for n in NSS_CHECKED),
+                 'libsailfishbrowser.so.3', 'libsailfishwebengine.so.1', 'libqt5embedwidget.so.1',
+                 *(archive.read(p).decode('ascii') for p in plugins)):
+        path = lib / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f'missing browser ELF: {name}')
+        with path.open('rb') as stream:
+            header = stream.read(20)
+        if header[:6] != b'\x7fELF\x02\x01' or header[18:] != b'\xb7\0':
+            raise ValueError(f'invalid browser ELF: {name}')
+    if any(GLIBC.match(p.name) for p in lib.iterdir()):
+        raise ValueError('unexpected glibc runtime in desktop lib')
+
+
 def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
     if quick:
         for name in ('quick', 'libQt5Quick.so.5', 'libqtquick2plugin.so', 'libqoffscreen.so',
@@ -203,6 +245,7 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
             with zipfile.ZipFile(quick / 'desktop.zip') as archive:
                 check_store(archive)
                 check_communications(archive, quick / 'lib')
+                check_browser(archive, quick / 'lib')
             apk.write(quick / 'sbj', 'assets/sbj')
             apk.write(quick / 'desktop.zip', 'assets/desktop.zip', zipfile.ZIP_STORED)
         apk.write(quick / 'qmldir', 'assets/qmldir')
@@ -227,6 +270,18 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
             binary = private_ofonod(binary)
         if name in COMM_PATHS and quick and (quick / 'desktop.zip').is_file():
             binary = private_communication(name, binary)
+        if name == 'libqt5embedwidget.so.1':
+            # Qt sees the APK's read-only loader directory. Only relocate the XRE fallback, not DT_RPATH.
+            old = b'/usr/lib64/xulrunner-qt5-115.40.0'
+            marker = old + b'\0' * 7 + b'BUILD_GRE_HOME\0'
+            if binary.count(marker) != 1:
+                raise ValueError('unexpected QtMozEmbed runtime root')
+            binary = binary.replace(marker, b'/proc/self/cwd'.ljust(len(old), b'\0') + marker[len(old):])
+        if name in ('libsailfishbrowser.so.3', 'libsailfishwebengine.so.1'):
+            old = b'/usr/lib64/mozembedlite'
+            if binary.count(old) != 1:
+                raise ValueError('unexpected WebEngine component root')
+            binary = binary.replace(old, b'/proc/self/cwd/mozembed')
         if name == 'libnemodevicelock.so.0' and quick and (quick / 'desktop.zip').is_file():
             # Relocate only the peer socket: the app has no system /run. Android owns authentication.
             old = 'unix:path=/run/nemo-devicelock/socket'.encode('utf-16-le')

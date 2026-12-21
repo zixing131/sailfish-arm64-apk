@@ -77,8 +77,14 @@ final class NetworkChecks {
             int uid = android.os.Process.myUid();
             long rx = TrafficStats.getUidRxBytes(uid), tx = TrafficStats.getUidTxBytes(uid);
             network = DesktopChecks.execute(builder, null, "networkcheck");
-            long received = TrafficStats.getUidRxBytes(uid) - rx, sent = TrafficStats.getUidTxBytes(uid) - tx;
             if (!network.contains("SFOS_DNS_TLS=verified")) throw new AssertionError("HTTPS not verified");
+            // UID totals can lag a completed request. Keep the same route watcher and never resend.
+            long received = TrafficStats.getUidRxBytes(uid) - rx, sent = TrafficStats.getUidTxBytes(uid) - tx;
+            for (int i = 0; i < 20 && !watch.changed && (received == 0 || sent == 0); i++) {
+                Thread.sleep(100);
+                received = TrafficStats.getUidRxBytes(uid) - rx;
+                sent = TrafficStats.getUidTxBytes(uid) - tx;
+            }
             if (rx < 0 || tx < 0 || received <= 0 || sent <= 0) throw new AssertionError("no UID traffic evidence");
             caps = manager.getNetworkCapabilities(route);
             if (!transport.equals(transport(caps)) || !route.equals(manager.getActiveNetwork()) || watch.changed)

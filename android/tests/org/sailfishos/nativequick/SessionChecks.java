@@ -574,7 +574,7 @@ public final class SessionChecks extends DesktopChecks {
             NetworkChecks.run(activity, activity.checkRuntime, report, null);
             if (videoDurationMs > 0) checkGalleryUi();
             checkRecovery();
-            checkBundledApps();
+            checkBundledApps(activity.checkRuntime);
             result = Activity.RESULT_OK;
         } catch (Throwable failure) {
             report.putString("failure", failure.toString());

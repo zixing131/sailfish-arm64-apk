@@ -12,6 +12,8 @@ import java.util.zip.ZipInputStream;
 
 final class DesktopFiles {
     private static final String KEYBOARD = "usr/share/maliit/plugins/com/";
+    static final String XUL = "usr/lib64/xulrunner-qt5-115.40.0/";
+    private static final Pattern NSS_CHECK = Pattern.compile("usr/lib64/(libfreebl3|libfreeblpriv3|libnssdbm3|libsoftokn3)\\.chk");
     private static final Pattern LOCAL_IMPORT = Pattern.compile("(?m)^import \"([a-zA-Z0-9_./-]+)\"");
     private DesktopFiles() {}
 
@@ -22,6 +24,8 @@ final class DesktopFiles {
             for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                 String name = entry.getName();
                 if (!(name.startsWith("usr/share/") || name.startsWith("usr/lib64/qt5/") || name.startsWith("etc/dconf/db/")
+                        || name.startsWith("usr/lib64/mozembedlite/") || NSS_CHECK.matcher(name).matches()
+                        || name.equals(XUL + "omni.ja") || name.equals(XUL + "dependentlibs.list") || name.equals(XUL + "platform.ini")
                         || name.equals("usr/lib64/maliit/plugins/jolla-keyboard.qml"))
                         || name.contains("..") || name.contains("\\") || entry.isDirectory())
                     throw new IOException("非法资源路径: " + name);
@@ -39,7 +43,7 @@ final class DesktopFiles {
                     try (var out = Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE_NEW)) {
                         // Qt 5.6 probes sibling QML types with POSIX stat, outside the Qt file engine.
                         boolean relocate = name.startsWith("usr/share/jolla-") || name.startsWith(KEYBOARD)
-                                || name.startsWith("usr/share/voicecall-ui-jolla/")
+                                || name.startsWith("usr/share/voicecall-ui-jolla/") || name.startsWith("usr/share/sailfish-browser/")
                                 || name.startsWith("usr/share/store-client/") || name.startsWith("usr/share/silicacomponentgallery-qt5/");
                         if (name.endsWith(".qml") && (relocate || name.startsWith("usr/share/lipstick-jolla-home-qt5/eventsview/weather/"))) {
                             String dir = file.getParent().toUri().toASCIIString();

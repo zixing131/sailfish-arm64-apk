@@ -129,7 +129,7 @@ abstract class DesktopChecks extends Instrumentation {
         }
     }
 
-    int settingsSlot, gallerySlot, componentsSlot, tutorialSlot, storeSlot, phoneSlot, messagesSlot;
+    int settingsSlot, gallerySlot, componentsSlot, tutorialSlot, storeSlot, phoneSlot, messagesSlot, browserSlot;
 
     private int icon(int slot, Pixel color) {
         int x = 53 + 85 * (slot % 4), y = 53 + 118 * (slot / 4);
@@ -137,7 +137,8 @@ abstract class DesktopChecks extends Instrumentation {
     }
 
     private boolean drawerReady() {
-        settingsSlot = gallerySlot = componentsSlot = tutorialSlot = storeSlot = phoneSlot = messagesSlot = -1;
+        settingsSlot = gallerySlot = componentsSlot = tutorialSlot = storeSlot = phoneSlot = messagesSlot = browserSlot = -1;
+        Pixel blue = (r, g, b) -> r < 60 && g > 130 && b > 200;
         boolean camera = false, clock = false, contacts = false;
         int found = 0;
         for (int slot = 0; slot < 12; slot++) {
@@ -146,7 +147,9 @@ abstract class DesktopChecks extends Instrumentation {
                     && icon(slot, (r, g, b) -> r > 236 && g > 225 && b > 164 && b < 211) > 350) settingsSlot = slot;
             else if (icon(slot, (r, g, b) -> r > 190 && g > 35 && g < 108 && b < 106) > 830) gallerySlot = slot;
             else if (icon(slot, (r, g, b) -> r >= 60 && r < 95 && g > 165 && g < 235 && b > 235) > 1400) storeSlot = slot;
-            else if (icon(slot, (r, g, b) -> r < 60 && g > 130 && b > 200) > 1260) tutorialSlot = slot;
+            // RGB565 can push the browser over Tutorial's blue threshold; the globe has more white.
+            else if (icon(slot, WHITE) > 560 && icon(slot, blue) > 850) browserSlot = slot;
+            else if (icon(slot, blue) > 1260) tutorialSlot = slot;
             else if (icon(slot, (r, g, b) -> r > 80 && r < 165 && g > r - 25 && g < r - 4 && b > g && Math.abs(b - r) < 13) > 840) componentsSlot = slot;
             else if (icon(slot, (r, g, b) -> r < 80 && g > 130 && b < 125) > 1500) phoneSlot = slot;
             else if (icon(slot, (r, g, b) -> r > 110 && r < 165 && g > 220 && b > 210) > 800) messagesSlot = slot;
@@ -156,7 +159,7 @@ abstract class DesktopChecks extends Instrumentation {
             else continue;
             found++;
         }
-        return found == 10 && camera && clock && contacts && settingsSlot >= 0 && gallerySlot >= 0
+        return found == 11 && camera && clock && contacts && settingsSlot >= 0 && gallerySlot >= 0 && browserSlot >= 0
                 && componentsSlot >= 0 && tutorialSlot >= 0 && storeSlot >= 0 && phoneSlot >= 0 && messagesSlot >= 0;
     }
 
@@ -171,7 +174,26 @@ abstract class DesktopChecks extends Instrumentation {
         settle();
     }
 
-    void checkBundledApps() throws Exception {
+    void checkBundledApps(ProcessBuilder session) throws Exception {
+        tapLauncher(browserSlot);
+        await("browser controls", () -> count(12, 80, 314, 170, (r, g, b) -> r < 140 && g > 115 && b > 150) > 530
+                && count(10, 215, 340, 365, WHITE) > 2200);
+        settle();
+        var cmd = new java.util.ArrayList<>(session.command());
+        cmd.set(2, new java.io.File(session.directory(), "networkcheck").getPath());
+        cmd.add("--browser-test");
+        var probe = new ProcessBuilder(cmd).directory(session.directory()).redirectErrorStream(true);
+        probe.environment().clear();
+        probe.environment().putAll(session.environment());
+        probe.environment().put("SFOS_DEVICE_TESTS", "1");
+        if (!execute(probe, null, "browsercheck").contains("SFOS_BROWSER_REQUEST=sent"))
+            throw new AssertionError("browser did not accept the page");
+        Pixel green = (r, g, b) -> r < 50 && g > 160 && b < 100;
+        Pixel violet = (r, g, b) -> r > 120 && g < 80 && b > 200;
+        await("browser content", () -> count(36, 185, 152, 398, green) > 17000 && count(208, 185, 324, 398, violet) > 17000);
+        await("browser repaint", () -> count(36, 185, 152, 398, violet) > 17000 && count(208, 185, 324, 398, green) > 17000);
+        report.putString("browser", "original Browser rendered local HTML and JavaScript style change");
+        returnToDrawer("browser cover");
         Pixel prompt = (r, g, b) -> r > 65 && r < 130 && g > 130 && g < 195 && b > 160 && b < 220;
         for (int pass = 0; pass < 2; pass++) {
             tapLauncher(phoneSlot);

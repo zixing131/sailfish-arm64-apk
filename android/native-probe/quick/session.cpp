@@ -235,6 +235,7 @@ bool SessionBus::start() {
             "<allow own=\"org.freedesktop.Notifications\"/><allow own=\"com.jolla.settings\"/><allow own=\"ui.jolla.startupwizard\"/>"
             "<allow own=\"com.jolla.clock\"/><allow own=\"com.jolla.gallery\"/><allow own=\"com.jolla.camera\"/>"
             "<allow own=\"com.jolla.jollastore\"/><allow own=\"org.freedesktop.PackageKit\"/>"
+            "<allow own=\"org.sailfishos.browser.ui\"/><allow own=\"org.sailfishos.browser\"/>"
             "<allow own=\"org.freedesktop.Telepathy.MissionControl5\"/><allow own=\"org.freedesktop.Telepathy.AccountManager\"/>"
             "<allow own=\"org.freedesktop.Telepathy.ChannelDispatcher\"/><allow own=\"org.freedesktop.Telepathy.Client.CommHistory\"/>"
             "<allow own=\"org.freedesktop.Telepathy.Client.qmlmessages\"/><allow own=\"org.nemomobile.CommHistory\"/>"

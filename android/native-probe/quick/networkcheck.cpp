@@ -13,6 +13,7 @@
 #include <memory>
 #include <QtCore/qcryptographichash.h>
 #include <QtCore/qtimer.h>
+#include <QtCore/qtemporaryfile.h>
 #include <QtNetwork/qhostinfo.h>
 #include <QtNetwork/qnetworkaccessmanager.h>
 #include <QtNetwork/qnetworkreply.h>
@@ -20,7 +21,26 @@
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    if (!configureNetwork()) return 1;
+    if (argc == 2 && QByteArray(argv[1]) == "--browser-test" && qgetenv("SFOS_DEVICE_TESTS") == "1") {
+        qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + QDir::current().absoluteFilePath("user-bus").toUtf8());
+        auto request = QDBusMessage::createMethodCall("org.sailfishos.browser.ui", "/ui", "org.sailfishos.browser.ui", "openUrl");
+        const QString html = "<!doctype html><meta name='viewport' content='width=device-width'><title>SFOS page</title>"
+                             "<style>body{margin:0;background:#12c544}div{position:fixed;right:0;top:0;width:50%;height:100%;background:#a825e8}"
+                             "body.flip{background:#a825e8}body.flip div{background:#12c544}</style><div></div>"
+                             "<script>let count=0;const t=setInterval(()=>{document.body.classList.toggle('flip');"
+                             "if(++count===7)clearInterval(t)},900)</script>";
+        QTemporaryFile page(QDir::current().absoluteFilePath("browser-test/local-XXXXXX.html"));
+        const auto bytes = html.toUtf8();
+        if (!page.open() || page.write(bytes) != bytes.size() || !page.flush()) return 21;
+        page.setAutoRemove(false); // The browser loads asynchronously. The isolated work directory owns the page.
+        page.close();
+        request << QStringList{QUrl::fromLocalFile(page.fileName()).toString()};
+        const auto reply = QDBusConnection::sessionBus().call(request, QDBus::Block, 4000);
+        if (reply.type() != QDBusMessage::ReplyMessage) return 20;
+        puts("SFOS_BROWSER_REQUEST=sent");
+        return 0;
+    }
+    if (argc != 1 || !configureNetwork()) return 1;
     qputenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + QDir::current().absoluteFilePath("device-bus").toUtf8());
     qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + QDir::current().absoluteFilePath("user-bus").toUtf8());
     QQmlEngine engine;

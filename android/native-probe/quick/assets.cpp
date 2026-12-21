@@ -78,6 +78,7 @@ public:
 class Resources final : public QObject, public QAbstractFileEngineHandler {
     const QString root = QDir::currentPath();
     PictureIndex index;
+    bool browser = false;
 public:
     Resources() {
         if (qgetenv("WAYLAND_DISPLAY") != "sfos-desktop") {
@@ -104,6 +105,7 @@ public:
         }
         // Load fallback catalogs from their real path so qtTrId does not show untranslated keys.
         const auto app = QFileInfo(QCoreApplication::arguments().first()).fileName();
+        browser = app == "sailfish-browser";
         if (app == "jolla-gallery" && !index.start()) fprintf(stderr, "SFOS_PICTURES=unavailable\n");
         if (app == "jolla-camera") qmlRegisterType<CameraStorage>("Sailfish.Native", 1, 0, "CameraStorage");
         auto translate = [this](const QString &catalog) {
@@ -134,7 +136,9 @@ public:
         auto *display = static_cast<wl_display *>(iface->nativeResourceForIntegration("wl_display"));
         if (!display) return false;
         window->setProperty("sfosFlushing", true);
-        if (window->color() == QColor(Qt::white)) window->setColor(QColor("#10283b"));
+        // Browser chrome overlays a separate Gecko surface; the normal opaque fallback hides that surface.
+        if (browser) window->setColor(Qt::transparent);
+        else if (window->color() == QColor(Qt::white)) window->setColor(QColor("#10283b"));
         connect(window, &QQuickWindow::frameSwapped, window, [display] {
             int n = wl_display_flush(display);
             static int reports = 0;

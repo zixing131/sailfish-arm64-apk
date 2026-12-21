@@ -14,7 +14,8 @@ import rpmfile
 import rpm_apps
 from prepare import ANDROID, fetch
 from native_payload import (APPS, COMM_CATALOGS, COMM_DATA, COMM_PATHS, HISTORY_DIR, HISTORY_PLUGIN,
-                            VINCE_SHA256, ROOTFS, check_communications, check_store, private_communication, private_ofonod)
+                            GLIBC, MOZEMBED, NSS_CHECKED, WEB_DATA, WEB_QML, XUL, XUL_ELF, VINCE_SHA256, ROOTFS,
+                            check_browser, check_communications, check_store, private_communication, private_ofonod)
 
 
 def mesa(lib):
@@ -41,6 +42,7 @@ OFONO_ACCESS = 'ofono/dbusaccess.conf'
 STORE_ACCOUNTS = ('usr/share/accounts/providers/jolla.provider', 'usr/share/accounts/services/jolla-store.service')
 PROGRAMS = ('usr/bin/lipstick', 'usr/bin/jolla-settings', 'usr/bin/dbus-daemon', 'usr/sbin/mce')
 HISTORY_SOURCE = 'usr/lib64/voicecall/plugins/' + HISTORY_PLUGIN
+TRUST_MODULE = 'usr/lib64/pkcs11/p11-kit-trust.so'
 
 
 def write_resource(archive, path, binary):
@@ -118,11 +120,16 @@ def main():
                      'usr/lib64/gio/modules/libdconfsettings.so', 'usr/bin/pulseaudio', 'usr/bin/pacat', 'usr/bin/curl')
         programs += tuple('usr/lib64/pulse-17.0/modules/' + name for name in modules)
         programs += tuple('usr/bin/' + app for app in APPS if 'usr/bin/' + app not in PROGRAMS)
+        # Gecko and NSS load some of these by filename, not via DT_NEEDED.
+        programs += tuple(XUL + name for name in XUL_ELF)
+        programs += tuple('usr/lib64/' + name + '.so' for name in NSS_CHECKED) + ('usr/lib64/libnssckbi.so',)
     app_dirs = tuple('usr/share/' + ('voicecall-ui-jolla' if app == 'voicecall-ui' else app) + '/' for app in APPS)
     comm_zh = {f'usr/share/translations/{name}-zh_CN.qm' for name in COMM_CATALOGS}
     app_inputs = {path for app in APPS for path in rpm_apps.paths(app)} | {rpm_apps.DB}
     originals = {}
     plugins = {}
+    web_plugins = {}
+    trust_link = False
     aliases = {}
     resources = {}
     with args.vince.open('rb') as source:
@@ -142,6 +149,22 @@ def main():
                     originals[path] = archive.extractfile(member).read()
                     if path not in programs:
                         continue
+                if args.desktop and path == 'usr/lib64/libnssckbi.so':
+                    if trust_link or not member.issym() or member.linkname != 'pkcs11/p11-kit-trust.so':
+                        raise ValueError('unexpected NSS trust module link')
+                    trust_link = True
+                    continue
+                if args.desktop and (path in WEB_DATA or path.startswith(MOZEMBED)):
+                    if member.isdir():
+                        continue
+                    if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.sparse is not None
+                            or '..' in path or '\\' in path or path in resources):
+                        raise ValueError(f'invalid browser resource: {path}')
+                    content = archive.extractfile(member).read()
+                    if content.startswith(b'\x7fELF'):
+                        raise ValueError(f'unexpected browser ELF resource: {path}')
+                    resources[path] = content
+                    continue
                 if args.desktop and path.startswith('usr/share/zoneinfo/'):
                     if '..' in path or '\\' in path:
                         raise ValueError(path)
@@ -175,8 +198,7 @@ def main():
                         'usr/lib64/qt5/plugins/sqldrivers/', 'usr/share/glib-2.0/schemas/')):
                     if '..' in PurePosixPath(path).parts or '\\' in path:
                         raise ValueError(path)
-                    if path.startswith(('usr/lib64/qt5/qml/Qt5Mozilla/', 'usr/lib64/qt5/qml/Sailfish/Web',
-                                        'usr/lib64/qt5/qml/QtQuick.2/')):
+                    if path.startswith(('usr/lib64/qt5/qml/Sailfish/Web', 'usr/lib64/qt5/qml/QtQuick.2/')) and not path.startswith(WEB_QML):
                         continue
                     if (path.startswith('usr/share/translations/') and path not in comm_zh
                             and not path.endswith(('_zh_CN.qm', '_en.qm', '_en_US.qm', '_en_GB.qm'))):
@@ -192,9 +214,10 @@ def main():
                         'etc/dconf/db/vendor', 'etc/dconf/db/vendor-variant', 'etc/dconf/db/nemo')):
                     resources[path] = archive.extractfile(member).read()
                     continue
-                elif args.desktop and path == HISTORY_SOURCE:
-                    if HISTORY_PLUGIN in providers:
-                        raise ValueError('duplicate voicecall history plugin')
+                elif args.desktop and path in (HISTORY_SOURCE, TRUST_MODULE):
+                    name = HISTORY_PLUGIN if path == HISTORY_SOURCE else 'libnssckbi.so'
+                    if name in providers:
+                        raise ValueError(f'duplicate plugin: {name}')
                 elif path not in programs and not re.fullmatch(r'(usr/)?lib64/(pulseaudio/)?[^/]+\.so(\.[^/]+)?', path):
                     continue
                 data = originals[path] if path in originals else archive.extractfile(member).read()
@@ -207,15 +230,29 @@ def main():
                 soname = next((tag.soname for tag in dynamic.iter_tags('DT_SONAME')), PurePosixPath(path).name)
                 if not re.fullmatch(r'[a-zA-Z0-9_+.-]+', soname) or soname in ('.', '..'):
                     raise ValueError(soname)
+                provider = (data, {tag.needed for tag in dynamic.iter_tags('DT_NEEDED')})
+                if plugin and path.startswith(WEB_QML):
+                    if path in web_plugins:
+                        raise ValueError(f'duplicate browser plugin: {path}')
+                    web_plugins[path] = provider
+                    continue
                 if plugin:
                     soname = f'plugin{len(plugins)}'
                     plugins[soname] = path
-                providers[soname] = (data, {tag.needed for tag in dynamic.iter_tags('DT_NEEDED')})
+                elif path == TRUST_MODULE:
+                    soname = 'libnssckbi.so'
+                providers[soname] = provider
     if args.desktop:
         # Append after Qt plugins so their existing IDs stay stable. DesktopFiles binds this one private link.
         history = f'plugin{len(plugins)}'
         plugins[history] = HISTORY_DIR + '/' + HISTORY_PLUGIN
         providers[history] = providers.pop(HISTORY_PLUGIN)
+        if not trust_link or 'libnssckbi.so' not in providers:
+            raise ValueError('missing NSS trust module')
+        for path in sorted(web_plugins):
+            name = f'plugin{len(plugins)}'
+            plugins[name] = path
+            providers[name] = web_plugins[path]
     resolved = {p.name for p in lib.iterdir()} | {'ld-linux-aarch64.so.1', 'libc.so.6', 'libm.so.6'}
     needed = {PurePosixPath(p).name for p in programs} | set(plugins)
     extra = {}
@@ -223,6 +260,8 @@ def main():
         name = needed.pop()
         if name in resolved:
             continue
+        if GLIBC.match(name):
+            raise ValueError(f'unexpected glibc dependency: {name}')
         if name not in providers:
             raise ValueError(f'missing runtime dependency: {name}')
         extra[name], deps = providers[name]
@@ -274,6 +313,7 @@ def main():
                     write_resource(data, path, resources[target])
             check_store(data)
             check_communications(data, lib)
+            check_browser(data, lib)
             names = set(data.namelist())
             for zone in ('UTC', 'Etc/GMT', 'Asia/Shanghai', 'America/Anchorage'):
                 if 'usr/share/zoneinfo/' + zone not in names:

@@ -91,6 +91,17 @@ final class QuickRuntime {
             };
             Os.symlink(file.getPath(), new File(folder, base).getPath());
         }
+        if (desktop) {
+            var root = work.toPath();
+            var xul = root.resolve(DesktopFiles.XUL);
+            Files.createSymbolicLink(root.resolve("mozembed"), root.resolve("usr/lib64/mozembedlite"));
+            for (String lib : new String[]{"libxul.so", "liblgpllibs.so", "libmozavcodec.so", "libmozavutil.so", "plugin-container"})
+                Files.createSymbolicLink(xul.resolve(lib), root.resolve(lib));
+            for (String asset : new String[]{"omni.ja", "dependentlibs.list", "platform.ini"})
+                Files.createSymbolicLink(root.resolve(asset), xul.resolve(asset));
+            for (String lib : new String[]{"libfreebl3", "libfreeblpriv3", "libnssdbm3", "libsoftokn3"})
+                Files.createSymbolicLink(root.resolve(lib + ".chk"), root.resolve("usr/lib64/" + lib + ".chk"));
+        }
         var pb = new ProcessBuilder(new File(work, "ld-linux-aarch64.so.1").getPath(),
             "--inhibit-cache", new File(work, "quick").getPath()).directory(work);
         var env = pb.environment();

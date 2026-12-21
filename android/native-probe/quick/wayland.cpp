@@ -52,6 +52,7 @@ const struct { const char *binary; const char *original; } bundled[] = {
     {"store-client", "invoker --type=silica-qt5 /usr/bin/store-client show"},
     {"jolla-messages", "/usr/bin/sailjail -- /usr/bin/jolla-messages"},
     {"voicecall-ui", "/usr/bin/voicecall-ui"},
+    {"sailfish-browser", "/usr/bin/invoker --type=browser,silica-qt5 -A -- /usr/bin/sailfish-browser %U"},
     {"sailfish-tutorial", "invoker -s --type=silica-qt5 /usr/bin/sailfish-tutorial"},
     {"silicacomponentgallery-qt5", "invoker --type=silica-qt5 -n -d 5 -s /usr/bin/silicacomponentgallery-qt5"},
 };
@@ -161,6 +162,13 @@ void configureCommands() {
                 R"qml(id: clock
                 onTextChanged: if (visible && updatesEnabled) console.warn("\nSFOS_STATUS_TICK")
 )qml");
+    }
+    if (qEnvironmentVariableIsSet("SFOS_DEVICE_TESTS")) {
+        const QString web = "usr/share/sailfish-browser/shared/WebView.qml";
+        replace(web, "onLoadedChanged: {", R"qml(onLoadedChanged: {
+                if (loaded) console.warn("\nSFOS_WEB_LOADED", domContentLoaded, painted, throttlePainting))qml");
+        replace(web, "onAfterRendering: {", R"qml(onAfterRendering: {
+                if (frameCounter < 3) console.warn("\nSFOS_WEB_COMPOSITE", frameCounter, painted))qml");
     }
     // Compile both pages without creating a contact. Silica prepares the post-save page at the end of the slide.
     const auto contacts = rootUrl + "/usr/lib64/qt5/qml/Sailfish/Contacts/";
@@ -490,6 +498,19 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("ACCOUNTS", dir.absoluteFilePath("store-data"));
         env.insert("AG_PROVIDERS", dir.absoluteFilePath("usr/share/accounts/providers"));
         env.insert("AG_SERVICES", dir.absoluteFilePath("usr/share/accounts/services"));
+    }
+    if (binary == "sailfish-browser") {
+        env.insert("GRE_HOME", dir.absolutePath());
+        env.insert("MOZILLA_FIVE_HOME", dir.absolutePath());
+        env.insert("XRE_LIBXPCOM_PATH", dir.absoluteFilePath("libxul.so"));
+        if (dir.exists("networkcheck")) {
+            if (!dir.mkpath("browser-test")) return;
+            const auto root = dir.absoluteFilePath("browser-test");
+            env.insert("HOME", root);
+            env.insert("XDG_CONFIG_HOME", root + "/.config");
+            env.insert("XDG_CACHE_HOME", root + "/.cache");
+            env.insert("XDG_DATA_HOME", root + "/.local/share");
+        }
     }
     if (binary == "jolla-gallery" && env.contains("SFOS_DEVICE_TESTS"))
         env.insert("HOME", dir.absoluteFilePath("gallery-test"));

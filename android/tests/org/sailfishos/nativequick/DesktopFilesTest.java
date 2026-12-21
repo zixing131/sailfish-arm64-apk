@@ -65,7 +65,17 @@ public final class DesktopFilesTest {
                 DesktopFiles.unpack(bundle(row, "import \"../..\""), Files.createTempDirectory(base, "bad"), base);
                 throw new AssertionError("keyboard import outside its tree");
             } catch (IOException expected) { }
+            var browser = Files.createDirectory(base.resolve("browser"));
+            String web = "usr/share/sailfish-browser/browser.qml";
+            DesktopFiles.unpack(bundle(web, "import \"shared\"\nItem {}"), browser, base);
+            assert Files.readString(browser.resolve(web)).contains(browser.resolve(web).getParent().resolve("shared").toUri().toASCIIString());
+            for (String data : new String[]{DesktopFiles.XUL + "omni.ja", "usr/lib64/mozembedlite/chrome/test.manifest", "usr/lib64/libsoftokn3.chk"}) {
+                var target = Files.createTempDirectory(base, "webdata");
+                DesktopFiles.unpack(bundle(data, "ok"), target, base);
+                assert Files.readString(target.resolve(data)).equals("ok");
+            }
             for (String path : new String[]{"usr/share/../../../escape", "/absolute", "usr/lib64/qt5/qml/a.so",
+                    DesktopFiles.XUL + "other", "usr/lib64/other.chk", "usr/lib64/mozembedlite/../bad",
                     "usr/lib64/maliit/plugins/untrusted.qml"}) {
                 try {
                     DesktopFiles.unpack(bundle(path, "../outside"), Files.createTempDirectory(base, "bad"), base);
