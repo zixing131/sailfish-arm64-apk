@@ -24,7 +24,7 @@ final class NativeAudio implements AutoCloseable {
     private final Thread reader;
     private volatile boolean resumed, closing, focused;
     private volatile float volume = 1;
-    volatile int playedFrames, signalFrames;
+    volatile int playedFrames, signalFrames, outputType;
     volatile boolean paused;
 
     NativeAudio(Context context, File work, Map<String, String> env) throws IOException {
@@ -63,6 +63,23 @@ final class NativeAudio implements AutoCloseable {
 
     void setResumed(boolean active) { resumed = active; }
 
+    static AudioTrack write(AudioTrack track, float volume, byte[] data, int length) {
+        try {
+            boolean start = track == null;
+            if (start) track = PcmOutput.create();
+            if (track.setVolume(QuickActivity.deviceChecks ? 0 : volume) != AudioTrack.SUCCESS)
+                throw new IOException("无法设置播放音量");
+            if (start) track.play();
+            PcmOutput.write(track, data, 0, length);
+            return track;
+        } catch (IOException | IllegalStateException | UnsupportedOperationException e) {
+            // A route change can invalidate the output without invalidating the PulseAudio pipe.
+            if (track != null) track.release();
+            Log.w(QuickActivity.TAG, "音频输出中断，等待重建", e);
+            return null;
+        }
+    }
+
     private void pump(File pipe) {
         FileDescriptor fd = null;
         AudioTrack track = null;
@@ -77,7 +94,7 @@ final class NativeAudio implements AutoCloseable {
             poll.fd = fd;
             poll.events = (short)OsConstants.POLLIN;
             var descriptors = new android.system.StructPollfd[]{poll};
-            long lastSound = 0;
+            long lastSound = 0, retryAt = 0;
             int used = 0;
             Log.i(QuickActivity.TAG, "SFOS_AUDIO=pipe-ready");
             while (!closing && pulse.isAlive()) {
@@ -112,16 +129,11 @@ final class NativeAudio implements AutoCloseable {
                     focused = manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
                     Log.i(QuickActivity.TAG, "SFOS_PCM focus=" + focused + " format=48000x2s16");
                 }
-                if (length > 0 && resumed && requested && focused) {
-                    if (track == null) {
-                        track = PcmOutput.create();
-                        if (track.setVolume(QuickActivity.deviceChecks ? 0 : volume) != AudioTrack.SUCCESS)
-                            throw new IOException("无法设置播放音量");
-                        previousHead = 0;
-                        track.play();
-                    }
-                    if (!QuickActivity.deviceChecks) track.setVolume(volume);
-                    PcmOutput.write(track, data, 0, length);
+                if (length > 0 && resumed && requested && focused && now >= retryAt && (track != null || sound)) {
+                    if (track == null) previousHead = 0;
+                    track = write(track, volume, data, length);
+                    // Keep draining at real time. Never replay a block that may already be partly audible.
+                    if (track == null) retryAt = now + 250;
                 } else {
                     if (track != null && !focused) { track.release(); track = null; }
                     // A pipe sink advances as quickly as it is drained. Pace it even when silent.
@@ -129,6 +141,10 @@ final class NativeAudio implements AutoCloseable {
                 }
                 if (QuickActivity.deviceChecks && track != null) {
                     int head = track.getPlaybackHeadPosition();
+                    if (head > previousHead) {
+                        var device = track.getRoutedDevice();
+                        if (device != null) outputType = device.getType();
+                    }
                     playedFrames += head - previousHead;
                     previousHead = head;
                 }

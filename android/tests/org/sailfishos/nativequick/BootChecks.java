@@ -144,6 +144,7 @@ public final class BootChecks extends DesktopChecks {
                 muted.setResumed(false);
                 check(session);
             }
+            checkAudioRecovery();
             result = Activity.RESULT_OK;
         } catch (Throwable failure) { report.putString("failure", failure.toString()); }
         finally {

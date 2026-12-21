@@ -7,6 +7,7 @@ import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.media.AudioDeviceInfo;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
@@ -463,8 +464,11 @@ public final class SessionChecks extends DesktopChecks {
             if (audio == null || audio.playedFrames < 12000) throw new AssertionError("insufficient PCM playback");
             report.putInt("mutedPlaybackFrames", audio.playedFrames);
             SystemClock.sleep(500);
+            checkAudioRecovery();
+            audio.outputType = AudioDeviceInfo.TYPE_UNKNOWN;
             int foreground = qtAudio(audio, pcm.array(), nonzero);
-            if (foreground < 12000) throw new AssertionError("no Qt audio playback: " + foreground);
+            int route = audio.outputType;
+            if (foreground < 12000 || route == AudioDeviceInfo.TYPE_UNKNOWN) throw new AssertionError("no routed Qt audio playback: " + foreground);
             var cover = startActivitySync(new Intent().setComponent(new ComponentName(
                     getTargetContext().getPackageName(), PauseCover.class.getName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             try {
@@ -472,8 +476,10 @@ public final class SessionChecks extends DesktopChecks {
                 if (qtAudio(audio, pcm.array(), nonzero) != 0 || !audio.paused) throw new AssertionError("playback continued in background");
             } finally { runOnMainSync(cover::finish); }
             waitForAudio(audio, false);
+            audio.outputType = AudioDeviceInfo.TYPE_UNKNOWN;
             int restored = qtAudio(audio, pcm.array(), nonzero);
-            if (restored < 12000) throw new AssertionError("no resumed playback: " + restored);
+            if (restored < 12000 || audio.outputType == AudioDeviceInfo.TYPE_UNKNOWN) throw new AssertionError("no resumed playback: " + restored);
+            report.putString("audioRouteTypes", "Android output before/after pause=" + route + "/" + audio.outputType);
             report.putString("qtAudio", "non-silent frames per input=" + nonzero + ", muted playback before/pause/after="
                     + foreground + "/0/" + restored);
             checkPhotoStorage();

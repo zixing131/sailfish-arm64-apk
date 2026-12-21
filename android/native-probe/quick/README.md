@@ -101,7 +101,9 @@ Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`�
 
 移动网络页面在无客体调制解调器时，显示 Android 的默认路由以及已观测到的辅助移动数据连接。只被动订阅网络变化：蜂窝网络同时满足可访问互联网、通过 Android 验证、未暂停且应用未被阻止时，才计为可用的辅助连接。它不会抢占默认路由或主动启用数据。`Internet settings in Android` 由操作者在系统面板选择网络；自检包会拦截该请求。`SessionChecks` 的 `cellular` 结果分别标明默认、辅助或未观测到；只有默认路由是蜂窝时，当前 HTTPS 检查才能用作蜂窝路径的证据。它不提供电话、短信或 SIM 管理。
 
-`audiocheck` 使用旗鱼 `QAudioOutput` 送入 24,000 帧。测试用私有 Activity 触发前后台切换，分别检查前台、暂停、恢复时到达管道的非零音频帧和静音 AudioTrack 播放头增量。暂停时应仍有管道输入、但释放音频焦点和播放器，播放头增量为零。设置静音失败时中止，不以可听声音继续测试。
+`audiocheck` 使用旗鱼 `QAudioOutput` 送入 24,000 帧。测试用私有 Activity 触发前后台切换，分别检查前台、暂停、恢复时到达管道的非零音频帧和静音 AudioTrack 播放头增量。暂停时应仍有管道输入、但释放音频焦点和播放器，播放头增量为零。`audioRouteTypes` 只记录前后台切换前后播放头实际推进时 Android 对应的输出设备类型，不记录名称、地址。设置静音失败时不启动播放。
+
+如果系统切换输出设备等原因使 AudioTrack 失效，保留原有 PulseAudio 管道，继续按实时节奏消费数据，至少 250 ms 后在有前台焦点和非静音数据时重建输出，不重复发送可能只播放了一部分的数据块。`SessionChecks` 和 `BootChecks` 都会把已释放的 AudioTrack 交给输出函数，验证失败后用新轨道静音播放全零数据，`mutedFramesAfterOutputLoss` 必须至少为 12000。这项独立检查不请求焦点，不代表已发生真实蓝牙切换或可听播放。
 
 下列测试需要空闲的已解锁手机和可访问 Jolla 的网络。日常桌面为 `org.sailfishos.nativedesktop`，两个回归构建共用独立的 `org.sailfishos.nativechecks`（Sailfish Native Test）。测试时只替换回归包，不读取或清空日常桌面的配置、图库和联系人。首次运行回归包需要正常完成其首次设置，然后退出。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、用旗鱼 `Connman 0.2` QML 组件读取默认路由及联网状态，与 Android 当前网络逐项比较，并从旗鱼 Qt 访问固定 HTTPS 地址、校验元数据。`cameracheck` 通过 Qt 的 `QCameraInfo`、`QCamera` 和 `QCameraImageCapture` 读取设备并检查加载、输出尺寸及卸载；JPEG 测试使用在临时目录生成的 8×6 纯色图，不拍照。`gallerycheck` 通过原版 `QtDocGallery` 模型读取该图的属性、解码像素并验证移出及重新加入时的更新。成功为 `INSTRUMENTATION_CODE: -1`。
 

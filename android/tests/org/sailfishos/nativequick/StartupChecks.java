@@ -31,6 +31,26 @@ abstract class DesktopChecks extends Instrumentation {
         start();
     }
 
+    void checkAudioRecovery() {
+        if (!QuickActivity.deviceChecks) throw new AssertionError("expected muted instrumentation");
+        byte[] silence = new byte[24000 * 4];
+        var track = org.sailfishos.vmprobe.PcmOutput.create();
+        track.release();
+        track = NativeAudio.write(track, 0, silence, 3840);
+        if (track != null) {
+            track.release();
+            throw new AssertionError("accepted released audio output");
+        }
+        track = NativeAudio.write(track, 0, silence, silence.length);
+        if (track == null) throw new AssertionError("audio output not rebuilt");
+        try {
+            for (int i = 0; i < 50 && track.getPlaybackHeadPosition() < 12000; i++) SystemClock.sleep(20);
+            int head = track.getPlaybackHeadPosition();
+            if (head < 12000) throw new AssertionError("rebuilt output did not advance: " + head);
+            report.putInt("mutedFramesAfterOutputLoss", head);
+        } finally { track.release(); }
+    }
+
     interface Pixel { boolean matches(int r, int g, int b); }
     static final Pixel WHITE = (r, g, b) -> Math.min(r, Math.min(g, b)) > 215;
     static final Pixel CYAN = (r, g, b) -> r < 171 && g > 174 && b > 194;
