@@ -17,16 +17,19 @@ import android.os.SystemClock;
 import android.util.Size;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -66,6 +69,10 @@ public final class SessionChecks extends DesktopChecks {
     }
 
     private String runChild(String program, byte[] input, String... options) throws Exception {
+        return execute(childBuilder(program, options), input, program);
+    }
+
+    private ProcessBuilder childBuilder(String program, String... options) {
         var session = activity.checkRuntime;
         var cmd = new ArrayList<>(session.command());
         cmd.set(2, new File(session.directory(), program).getPath());
@@ -87,7 +94,78 @@ public final class SessionChecks extends DesktopChecks {
             builder.environment().put("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + new File(session.directory(), "user-bus"));
             builder.environment().put("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + new File(session.directory(), "device-bus"));
         }
-        return execute(builder, input, program);
+        if (program.equals("contactscheck")) {
+            builder.environment().put("SFOS_CONTACTS_IPC", "1");
+            builder.environment().put("TMPDIR", builder.environment().get("HOME"));
+        }
+        return builder;
+    }
+
+    private final class ContactChild implements AutoCloseable {
+        final Process process;
+        final CompletableFuture<Boolean> ready = new CompletableFuture<>();
+        final FutureTask<Boolean> verified;
+
+        ContactChild(String mode, String marker) throws IOException {
+            process = childBuilder("contactscheck", mode).start();
+            verified = new FutureTask<>(() -> {
+                boolean seen = false;
+                try (var lines = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                    for (String line; (line = lines.readLine()) != null;) {
+                        if (line.equals("SFOS_CONTACT_READY")) ready.complete(true);
+                        if (line.equals(marker)) seen = true;
+                    }
+                } finally { ready.complete(false); }
+                return seen;
+            });
+            new Thread(verified, "Contacts-" + mode).start();
+        }
+
+        void finish() throws Exception {
+            if (!process.waitFor(12, TimeUnit.SECONDS)) throw new AssertionError("contactscheck timeout");
+            if (process.exitValue() != 0 || !verified.get(2, TimeUnit.SECONDS))
+                throw new AssertionError("contactscheck failed: " + process.exitValue());
+        }
+
+        @Override public void close() throws Exception {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+                if (!process.waitFor(3, TimeUnit.SECONDS)) throw new AssertionError("contactscheck still alive");
+            }
+        }
+    }
+
+    private void checkContacts() throws Exception {
+        var session = activity.checkRuntime;
+        var work = session.directory().toPath().toRealPath();
+        if (!QuickActivity.deviceChecks || !"1".equals(session.environment().get("SFOS_DEVICE_TESTS"))
+                || session.environment().containsKey("SFOS_CONTACTS_IPC")
+                || !activity.getCacheDir().toPath().toRealPath().equals(work.getParent()))
+            throw new AssertionError("contactscheck outside private test session");
+        var home = work.resolve("contacts-test");
+        var ipc = work.resolve("ipc");
+        android.system.Os.mkdir(home.toString(), 0700);
+        try {
+            android.system.Os.mkdir(ipc.toString(), 0700);
+            try {
+                android.system.Os.chmod(ipc.toString(), 0700); // Clear any setgid bit inherited from Android's cache.
+                // QtContacts creates the schema before it takes the database write lock.
+                try (var warm = new ContactChild("warm", "SFOS_CONTACT_EMPTY")) { warm.finish(); }
+                if (!Files.isRegularFile(ipc.resolve("contacts-v1"), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    throw new AssertionError("contactscheck did not initialize shared IPC");
+                try (var first = new ContactChild("watch", "SFOS_CONTACT_READ");
+                     var second = new ContactChild("watch", "SFOS_CONTACT_READ")) {
+                    if (!first.ready.thenCombine(second.ready, (a, b) -> a && b).get(9, TimeUnit.SECONDS)
+                            || !first.process.isAlive() || !second.process.isAlive())
+                        throw new AssertionError("contacts readers did not load an empty model");
+                    try (var writer = new ContactChild("write", "SFOS_CONTACT_WRITTEN")) { writer.finish(); }
+                    first.finish();
+                    second.finish();
+                }
+                try (var reopen = new ContactChild("read", "SFOS_CONTACT_READ")) { reopen.finish(); }
+            } finally { QuickRuntime.clean(ipc.toFile()); }
+        } finally { QuickRuntime.clean(home.toFile()); }
+        report.putString("contacts", "PeopleModel: two live readers observed the private fixture, verified after reopen");
     }
 
     private void waitForAudio(NativeAudio audio, boolean paused) {
@@ -490,11 +568,7 @@ public final class SessionChecks extends DesktopChecks {
                 throw new AssertionError("gallery readback: " + gallery);
             report.putString("gallery", "QtDocGallery: " + (videoDurationMs > 0 ? "JPEG, MP4, poster" : "JPEG")
                     + ", metadata, removal and reappearance verified");
-            Files.createDirectory(activity.checkRuntime.directory().toPath().resolve("contacts-test"));
-            if (!runChild("contactscheck", null, "write").contains("SFOS_CONTACT_WRITTEN")
-                    || !runChild("contactscheck", null, "read").contains("SFOS_CONTACT_READ"))
-                throw new AssertionError("contacts database did not persist");
-            report.putString("contacts", "PeopleModel persisted a private fixture across two processes");
+            checkContacts();
             NetworkChecks.run(activity, activity.checkRuntime, report, null);
             if (videoDurationMs > 0) checkGalleryUi();
             checkRecovery();

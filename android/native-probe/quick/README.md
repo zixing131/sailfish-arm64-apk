@@ -58,7 +58,9 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 
 首个内层应用或向导启动时，监督进程在会话私有路径启动一个 `maliit-server`，运行镜像中的原版 Jolla 键盘。应用通过 Maliit 输入上下文接收按键，未接入 Android 剪贴板、实体键盘或系统输入法。当前只验证了英文布局。
 
-People 使用原版 QtContacts SQLite 引擎，数据在 APK 私有目录内，不要求手机通讯录权限。Android 不提供所需的 System V 进程间通信接口。只有联系人进程使用 `libsfoscontacts.so`，为数据库的同步和异步线程提供进程内信号量、临时内存和附加计数。它不提供跨进程共享；在接入消息或其他并发联系人写入方之前必须扩展此实现。仪器测试在临时目录分两次启动 `contactscheck`，验证同一个测试联系人在退出和重开后仍可读取。
+People 使用原版 QtContacts SQLite 引擎，数据在 APK 私有目录内，不要求手机通讯录权限。Android 不提供所需的 System V 进程间通信接口。日常的单客户端使用 `libsfoscontacts.so` 的进程内存储。另有 `SFOS_CONTACTS_IPC=1` 模式，仅支持 QtContacts 所用的操作子集，要求当前用户独占的 `0700 ipc/` 目录。它以共享映射、文件记录锁和 futex 协调客户端，进程退出后撤销该客户端的锁和附加计数。目录随会话清理，不跨会话复用。
+
+原版引擎首次创建数据库早于其写锁，空库同时打开可能因 WAL 初始化竞争失败。仪器测试必须先让真实 `PeopleModel` 完成空库初始化，然后并发启动两个读取进程，分别通过输出管道确认已经读取空列表，再启动独立写入进程。两个读取方都须收到同一合成联系人，进程全部退出后重新读取也须成功。此测试不接入日常联系人库，也不等于启用了实际电话或短信。
 
 在 Linux 构建机上可独立检查信号量、超时和临时映射：
 
