@@ -13,6 +13,8 @@ import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.PixelCopy;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -29,6 +31,19 @@ abstract class DesktopChecks extends Instrumentation {
         super.onCreate(args);
         QuickActivity.deviceChecks = true;
         start();
+    }
+
+    static String execute(ProcessBuilder builder, byte[] input, String program) throws Exception {
+        var process = builder.start();
+        try {
+            try (var stdin = process.getOutputStream()) { if (input != null) stdin.write(input); }
+            if (!process.waitFor(28, TimeUnit.SECONDS)) throw new IOException(program + " timeout");
+            var bytes = new byte[2048];
+            int n = process.getInputStream().read(bytes);
+            var result = new String(bytes, 0, Math.max(0, n), StandardCharsets.UTF_8);
+            if (process.exitValue() != 0) throw new IOException(program + " exit=" + process.exitValue() + " " + result);
+            return result;
+        } finally { if (process.isAlive()) process.destroyForcibly(); }
     }
 
     void checkAudioRecovery() {

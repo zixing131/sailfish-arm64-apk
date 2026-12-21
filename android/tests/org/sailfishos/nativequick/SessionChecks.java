@@ -3,7 +3,6 @@ package org.sailfishos.nativequick;
 import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -14,10 +13,6 @@ import android.media.MediaMetadataRetriever;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
-import android.net.ConnectivityManager;
-import android.net.NetworkCapabilities;
-import android.os.BatteryManager;
-import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Size;
 import android.view.InputDevice;
@@ -29,7 +24,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -93,16 +87,7 @@ public final class SessionChecks extends DesktopChecks {
             builder.environment().put("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + new File(session.directory(), "user-bus"));
             builder.environment().put("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + new File(session.directory(), "device-bus"));
         }
-        var process = builder.start();
-        try {
-            try (var stdin = process.getOutputStream()) { if (input != null) stdin.write(input); }
-            if (!process.waitFor(28, TimeUnit.SECONDS)) throw new IOException(program + " timeout");
-            var bytes = new byte[2048];
-            int n = process.getInputStream().read(bytes);
-            var result = new String(bytes, 0, Math.max(0, n), StandardCharsets.UTF_8);
-            if (process.exitValue() != 0) throw new IOException(program + " exit=" + process.exitValue() + " " + result);
-            return result;
-        } finally { if (process.isAlive()) process.destroyForcibly(); }
+        return execute(builder, input, program);
     }
 
     private void waitForAudio(NativeAudio audio, boolean paused) {
@@ -495,57 +480,7 @@ public final class SessionChecks extends DesktopChecks {
                     || !runChild("contactscheck", null, "read").contains("SFOS_CONTACT_READ"))
                 throw new AssertionError("contacts database did not persist");
             report.putString("contacts", "PeopleModel persisted a private fixture across two processes");
-            String network = runChild("networkcheck", null);
-            if (!network.contains("SFOS_DNS_TLS=verified")) throw new AssertionError("HTTPS not verified");
-            var manager = activity.getSystemService(ConnectivityManager.class);
-            var caps = manager.getNetworkCapabilities(manager.getActiveNetwork());
-            if (caps == null) throw new AssertionError("Android default network lost");
-            String transport = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ? "vpn"
-                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "wifi"
-                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? "cellular"
-                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? "ethernet"
-                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) ? "bluetooth" : "unknown";
-            String state = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED) ? "online" : "ready";
-            if (!network.contains("SFOS_NETWORK_STATE=" + state + " type=" + transport + "\n"))
-                throw new AssertionError("ConnMan and Android disagree: " + network);
-            report.putString("ConnMan", transport + " " + state + " verified by Sailfish QML");
-            var status = Files.readAllBytes(activity.checkRuntime.directory().toPath().resolve("connectivity/network"));
-            if (status.length != 4) throw new AssertionError("invalid Android network snapshot");
-            boolean mobileDefault = transport.equals("cellular");
-            boolean mobile = mobileDefault || (status[1] & 16) != 0;
-            if (!network.contains("SFOS_CELLULAR=" + (mobile ? 1 : 0) + " default=" + (mobileDefault ? 1 : 0) + "\n"))
-                throw new AssertionError("cellular transport does not match Android snapshot");
-            report.putString("cellular", mobileDefault ? "default" : mobile ? "secondary, not used for HTTPS" : "not observed");
-            int bluetooth = HostNetwork.bluetooth(activity);
-            String expected = "SFOS_BLUETOOTH_STATE=" + bluetooth + " adapters=" + (bluetooth >= 2 ? 1 : 0);
-            if (!network.contains(expected + "\n") || !network.contains("SFOS_BLUETOOTH_PRIVATE=empty"))
-                throw new AssertionError("BluezQt and Android disagree or test package exposed devices: " + network);
-            report.putString("Bluetooth", switch (bluetooth) {
-                case 0 -> "no adapter";
-                case 1 -> "hardware present, permission not granted, no adapter exposed";
-                case 2 -> "adapter off";
-                case 3 -> "adapter on";
-                default -> throw new AssertionError("invalid adapter state");
-            });
-            if (HostPower.percent(1, 3) != 33 || HostPower.percent(3, 8) != 38 || HostPower.percent(0, 100) != 0
-                    || HostPower.percent(1, 0) != -1 || HostPower.percent(101, 100) != -1 || HostPower.percent(-1, 100) != -1)
-                throw new AssertionError("battery percentage conversion");
-            var battery = activity.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-            int percent = activity.getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-            int power = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1) - 1;
-            int source = switch (battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)) {
-                case 0 -> 0;
-                case BatteryManager.BATTERY_PLUGGED_USB -> 1;
-                case BatteryManager.BATTERY_PLUGGED_WIRELESS -> 5;
-                default -> 6;
-            };
-            boolean saving = activity.getSystemService(PowerManager.class).isPowerSaveMode();
-            String powerState = percent + ":" + power + ":" + source + ":" + saving;
-            if (!network.contains("SFOS_POWER=" + powerState + "\n")) throw new AssertionError("battery mismatch: " + network);
-            report.putString("power", "Sailfish and Android agree: percent:state:source:saver=" + powerState);
-            report.putString("HTTPS", "Sailfish Qt: DNS, peer certificate, HTTP 200, repository digest verified");
+            NetworkChecks.run(activity, activity.checkRuntime, report, null);
             if (videoDurationMs > 0) checkGalleryUi();
             checkRecovery();
             checkBundledApps();

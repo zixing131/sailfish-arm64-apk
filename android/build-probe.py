@@ -205,7 +205,7 @@ def main():
             sources.append(ROOT / 'src/main/java/org/sailfishos/vmprobe' / shared)
     if args.device_tests or args.boot_test:
         tests = ROOT / 'tests/org/sailfishos/nativequick'
-        sources.append(tests / 'StartupChecks.java')
+        sources += [tests / 'StartupChecks.java', tests / 'NetworkChecks.java']
         if args.boot_test:
             sources += [tests / 'BootChecks.java', tests / 'BootPixels.java']
         else:
@@ -274,8 +274,9 @@ def main():
                                 'pool/stable/g/glibc/glibc_2.44_aarch64.deb',
                                 '5392d254e84c436e96783bcb6ffffe429d6b24c7ad00490f23f06f66c4769fb6')
             add_native(apk, args.vince, src, verify_elf, deb_payload(runtime) if runtime else None, args.quick)
-            if args.device_tests:
-                for check in ('networkcheck', 'cameracheck', 'gallerycheck', 'contactscheck', 'audiocheck'):
+            if args.device_tests or args.boot_test:
+                checks = ('networkcheck',) if args.boot_test else ('networkcheck', 'cameracheck', 'gallerycheck', 'contactscheck', 'audiocheck')
+                for check in checks:
                     binary = (args.quick / 'tools' / check).read_bytes()
                     verify_elf(binary, check)
                     apk.writestr('lib/arm64-v8a/libsf_' + check + '.so', binary, zipfile.ZIP_DEFLATED)

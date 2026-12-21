@@ -26,6 +26,12 @@ public final class BootChecks extends DesktopChecks {
     private OutputStream out;
     private volatile boolean lipstick, wizard, wizardExited, components, tutorial;
     private int frames;
+    private String transport;
+
+    @Override public void onCreate(android.os.Bundle args) {
+        transport = args == null ? null : args.getString("transport");
+        super.onCreate(args);
+    }
 
     private int state() {
         var context = getTargetContext();
@@ -115,6 +121,10 @@ public final class BootChecks extends DesktopChecks {
             checkBundledApps();
             if (!components || !tutorial || !setupDone()) throw new AssertionError("missing launch or setup state");
             report.putInt("frames", frames);
+            if (transport != null) {
+                state();
+                NetworkChecks.run(getTargetContext(), session, report, transport);
+            }
             out.close();
             if (!child.waitFor(5, TimeUnit.SECONDS) || child.exitValue() != 0) throw new AssertionError("unclean exit");
         } finally {

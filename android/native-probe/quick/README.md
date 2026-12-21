@@ -135,6 +135,15 @@ adb shell am instrument -w org.sailfishos.nativeboot/org.sailfishos.nativequick.
 
 首次运行应核对 `firstStart=true`、`wizard=true`、`wizardExited=true`，且只在向导已有正常完成标记后才开始应用操作。后续运行检查正常锁屏。两者都需要 `components`、`tutorial`、`frames` 和 `INSTRUMENTATION_CODE: -1`。如果安装尚未完成、宿主未解锁、向导等待人工操作或 UI 校验失败，不计入启动验收。
 
+无窗口包默认不发起联网探测。需要验证当前网络时，按 Android 已选择的默认网络运行下列其中一条。二者都不会申请切换网络、绑定接口或开启移动数据；不匹配时在启动请求前失败。蜂窝检查会消耗少量移动流量。
+
+```sh
+adb shell am instrument -w -e transport wifi org.sailfishos.nativeboot/org.sailfishos.nativequick.BootChecks
+adb shell am instrument -w -e transport cellular org.sailfishos.nativeboot/org.sailfishos.nativequick.BootChecks
+```
+
+检查 `ConnMan`、`HTTPS`、`transfer` 和 `INSTRUMENTATION_CODE: -1`。两个仪器包共用旗鱼 Qt 请求、域名解析、证书、响应摘要、蓝牙空名单和电源状态检查。`transfer` 记录请求期间该 Android 应用身份下的收发字节增量，并核对默认网络及其类型未变，发现断网、被阻止或切换时判失败。这是应用合计流量，不是接口抓包，也不保证网络在测试期间没有其他流量。辅助蜂窝可用但默认仍是 Wi-Fi 时不能作为蜂窝传输证据。
+
 ### 桌面真机回归
 
 在独立回归包中正常完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出后回到 Android 启动器。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认的四列两行布局、空白的私有联系人和图库、时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本按图标特征定位七个入口，遇到缺失或不唯一的图标会停止，不假定升级后的顺序。第一轮还会启动时钟、图库和联系人，使用原版键盘输入 `Test`、退格并取消编辑，再恢复原设置进程。五轮均检查退出清理。默认不打开相机；测试截图只放在新的本地目录，不要上传。

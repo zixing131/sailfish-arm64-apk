@@ -360,6 +360,10 @@ Android 电池广播和省电模式通过私有 MCE 设备服务提供给原版�
 
 旧版只根据 GATT 及可用的音频输出推断连接，可能漏掉尚未参与播放的耳机。日常包在获准并打开已配对名单后，还从 Android 的 A2DP、通话耳机、助听器和低功耗音频服务读取连接状态。没有新增扫描、定位或自动配对。JVM 测试覆盖两个服务并存、暂时断开、重连、替换、重复关闭和迟到回调。新版无窗口测试在一加 13 复启到教程第一课，首帧 1260 ms，退出无残留；该包没有蓝牙权限，不能据此验收真实配对、连接或音频路由。
 
+#### 在无窗口会话中核对传输网络
+
+独立无窗口包可选运行与前台自检相同的 `networkcheck`。真机正常复启、指定 Wi-Fi 复启均通过。后者旗鱼 Qt 校验了域名、证书、HTTP 200 和 Jolla 仓库元数据摘要，ConnMan 显示 `wifi online`，Android 默认网络稳定，自检包收发字节增量分别为 7650 和 2183；这不是单连接计数。当时没有观测到辅助蜂窝。另指定 `cellular` 时，因默认网络仍是 Wi-Fi，检查在请求前明确失败；未切网，也未完成蜂窝传输。三次均未改变原有窗口、输入时间及原有进程，退出后无残留原生进程。
+
 ## 4. 仓库边界与回退
 
 - 可复用入口：`android/src/main/java/org/sailfishos/vmprobe/`、`android/native/sfos_gpu.c`、`guest/build-stage2-rootfs.sh`、`guest/configure-desktop.sh`。`overlay/ubuntu/usr/local/bin/sailfish-session` 只作 Linux 容器设计参考，不能照搬其宿主权限与设备绑定。
