@@ -319,6 +319,10 @@ Android 电池广播和省电模式通过私有 MCE 设备服务提供给原版�
 
 在编译机的独立 D-Bus 上，ARM64 原版 BluezQt 的配对列表模型已验证合成设备加入、重命名、连接变化、移除，以及重复、截断和地址格式错误的记录被拒绝。测试曾复现断连后原状态残留，改为显式发送 `Connected=false` 后通过。实际替换后的蓝牙和 WLAN 页面已通过 Qt 编译检查。尚未在获准访问附近设备的真机上完成配对、重连、输入设备和音频路由验收；GATT 和音频端点不能覆盖所有经典蓝牙协议。
 
+#### 无窗口启动检查的验证边界
+
+`--boot-test` 使用独立的 `org.sailfishos.nativeboot` 数据目录和无 Activity 的仪器入口。与日常包共用启动准备、锁屏状态检查和双缓冲映射代码，核对了 436 个原生文件和资源的逐字节一致性，并在 JVM 验证了三种像素布局。首次向设备安装该测试包的命令在 44.5 秒后超时，包管理器没有列出该包。此轮仅完成构建、签名、对齐、安装包内容和主机测试，尚无该测试的手机启动结果。旧回归会话未被主动终止。
+
 ## 4. 仓库边界与回退
 
 - 可复用入口：`android/src/main/java/org/sailfishos/vmprobe/`、`android/native/sfos_gpu.c`、`guest/build-stage2-rootfs.sh`、`guest/configure-desktop.sh`。`overlay/ubuntu/usr/local/bin/sailfish-session` 只作 Linux 容器设计参考，不能照搬其宿主权限与设备绑定。

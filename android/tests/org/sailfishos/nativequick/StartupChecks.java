@@ -20,7 +20,7 @@ import java.util.function.BooleanSupplier;
 /** Both instruments dispatch touch and read pixels only on this app's SurfaceView. */
 abstract class DesktopChecks extends Instrumentation {
     QuickActivity activity;
-    private final int[] pixels = new int[360 * 720];
+    final int[] pixels = new int[360 * 720];
     final Bitmap frame = Bitmap.createBitmap(360, 720, Bitmap.Config.ARGB_8888);
     final Bundle report = new Bundle();
     long start;
@@ -110,7 +110,7 @@ abstract class DesktopChecks extends Instrumentation {
                     && icon(slot, (r, g, b) -> r > 236 && g > 225 && b > 164 && b < 211) > 350) settingsSlot = slot;
             else if (icon(slot, (r, g, b) -> r > 190 && g > 35 && g < 108 && b < 106) > 830) gallerySlot = slot;
             else if (icon(slot, (r, g, b) -> r < 60 && g > 130 && b > 200) > 1260) tutorialSlot = slot;
-            else if (icon(slot, (r, g, b) -> r > 80 && r < 165 && g > r-25 && g < r-4 && b > g && Math.abs(b-r) < 13) > 840) componentsSlot = slot;
+            else if (icon(slot, (r, g, b) -> r > 80 && r < 165 && g > r - 25 && g < r - 4 && b > g && Math.abs(b - r) < 13) > 840) componentsSlot = slot;
             else continue;
             found++;
         }
@@ -118,10 +118,38 @@ abstract class DesktopChecks extends Instrumentation {
                 && count(24, 24, 337, 201, (r, g, b) -> r > 180 && g < 65 && b > 40 && b < 110) > 1650;
     }
 
+    void settle() { SystemClock.sleep(350); }
+
+    void checkBundledApps() throws Exception {
+        tapLauncher(componentsSlot);
+        await("components list", () -> count(14, 148, 325, 514, WHITE) > 2500 && count(144, 18, 348, 68, CYAN) > 720);
+        settle();
+        gesture(180, 412, 180, 412, 55);
+        await("slider page", () -> count(60, 90, 310, 130, CYAN) > 620 && count(166, 157, 194, 186, WHITE) > 85);
+        settle();
+        gesture(180, 171, 276, 171, 500);
+        await("moved slider", () -> count(166, 157, 194, 186, WHITE) < 75 && count(226, 157, 283, 186, WHITE) > 92);
+        report.putString("components", "list, slider and drag verified");
+        gesture(356, 350, 55, 350, 395);
+        await("components cover", () -> count(0, 75, 360, 718, PINK) > 14000);
+        showApps();
+        tapLauncher(tutorialSlot);
+        await("tutorial start", () -> count(30, 196, 333, 325, WHITE) > 2800 && count(114, 533, 248, 581, WHITE) > 160);
+        settle();
+        gesture(180, 557, 180, 557, 55);
+        await("first tutorial lesson", () -> count(114, 533, 248, 581, WHITE) < 80
+                && count(0, 510, 360, 713, (r, g, b) -> r < 150 && g > 135 && b > 100) > 6000);
+        report.putString("tutorial", "original welcome and first lesson verified");
+    }
+
+    boolean homeVisible() {
+        return count(0, 75, 360, 718, PINK) > 25000 && count(20, 88, 340, 230, WHITE) < 2400;
+    }
+
     void openDrawer() throws Exception {
         await("lockMs", () -> count(20, 88, 340, 230, WHITE) > 2900 && count(0, 75, 360, 718, PINK) > 3500);
         gesture(311, 330, 29, 330, 360);
-        await("homeMs", () -> count(0, 75, 360, 718, PINK) > 25000 && count(20, 88, 340, 230, WHITE) < 2400);
+        await("homeMs", this::homeVisible);
         showApps();
     }
 

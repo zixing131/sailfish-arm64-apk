@@ -359,28 +359,6 @@ public final class SessionChecks extends DesktopChecks {
         report.putString("movieUi", "Gallery: green-blue-green, rotation marker, end, replay, pause and resume verified");
     }
 
-    private void checkBundledApps() throws Exception {
-        tapLauncher(componentsSlot);
-        await("components list", () -> count(14, 148, 325, 514, WHITE) > 2500 && count(144, 18, 348, 68, CYAN) > 720);
-        SystemClock.sleep(350);
-        gesture(180, 412, 180, 412, 55);
-        await("slider page", () -> count(60, 90, 310, 130, CYAN) > 620 && count(166, 157, 194, 186, WHITE) > 85);
-        SystemClock.sleep(350);
-        gesture(180, 171, 276, 171, 500);
-        await("moved slider", () -> count(166, 157, 194, 186, WHITE) < 75 && count(226, 157, 283, 186, WHITE) > 92);
-        report.putString("components", "list, slider and drag verified");
-        gesture(356, 350, 55, 350, 395);
-        await("components cover", () -> count(0, 75, 360, 718, (r, g, b) -> r > 190 && b > 85 && g < 95) > 14000);
-        showApps();
-        tapLauncher(tutorialSlot);
-        await("tutorial start", () -> count(30, 196, 333, 325, WHITE) > 2800 && count(114, 533, 248, 581, WHITE) > 160);
-        SystemClock.sleep(350);
-        gesture(180, 557, 180, 557, 55);
-        await("first tutorial lesson", () -> count(114, 533, 248, 581, WHITE) < 80
-                && count(0, 510, 360, 713, (r, g, b) -> r < 150 && g > 135 && b > 100) > 6000);
-        report.putString("tutorial", "original welcome and first lesson verified");
-    }
-
     private void checkRecovery() throws Exception {
         if (!QuickActivity.deviceChecks || !"org.sailfishos.nativechecks".equals(activity.getPackageName())
                 || !activity.videoForeground() || activity.checkRuntime == null) throw new AssertionError("not the isolated session");

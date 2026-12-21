@@ -1,0 +1,138 @@
+package org.sailfishos.nativequick;
+
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.os.UserManager;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.util.Log;
+import java.io.File;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+
+/** Shared setup for the foreground application and the separate windowless boot test. */
+final class QuickRuntime {
+    private QuickRuntime() {}
+
+    static int keyguard(Context context) {
+        var manager = context.getSystemService(KeyguardManager.class);
+        boolean secure = manager != null && manager.isDeviceSecure();
+        boolean locked = !secure || manager.isDeviceLocked() || manager.isKeyguardLocked()
+                || !context.getSystemService(UserManager.class).isUserUnlocked();
+        return (secure ? 1 : 0) | (locked ? 2 : 0);
+    }
+
+    static ProcessBuilder prepare(Context context, File work, boolean desktop) throws IOException, ErrnoException {
+        File libraryDirectory = new File(context.getApplicationInfo().nativeLibraryDir);
+        if (desktop) {
+            DesktopFiles.unpack(context.getAssets().open("desktop.zip"), work.toPath(), libraryDirectory.toPath());
+            var mounts = work.toPath().resolve("my-mtab");
+            var table = new File("/proc/self/mounts").toPath();
+            if (Files.isReadable(table)) Files.createSymbolicLink(mounts, table);
+            else Files.createFile(mounts); // No guest partitions to enumerate if Android hides the mount list.
+            var symbols = Files.createDirectories(work.toPath().resolve("xkb/symbols/jolla_vndr"));
+            try (var input = context.getAssets().open("sbj")) { Files.copy(input, symbols.resolve("sbj")); }
+        }
+        File module = new File(work, "QtQuick.2");
+        Files.createDirectory(module.toPath());
+        for (String asset : new String[]{"Main.qml", "Panel.qml", "qmldir", "LiberationSans-Regular.ttf"}) {
+            try (var input = context.getAssets().open(asset)) {
+                Files.copy(input, new File(asset.equals("qmldir") ? module : work, asset).toPath());
+            }
+        }
+        for (String section : context.getAssets().list("xkb")) {
+            String base = "xkb/" + section;
+            File dir = new File(work, base);
+            Files.createDirectories(dir.toPath());
+            for (String file : context.getAssets().list(base)) {
+                try (var input = context.getAssets().open(base + "/" + file)) {
+                    Files.copy(input, new File(dir, file).toPath());
+                }
+            }
+        }
+        var config = new File(work, "fonts.conf");
+        Files.write(config.toPath(), ("<fontconfig><dir>/system/fonts</dir><cachedir>" + context.getCacheDir() + "</cachedir></fontconfig>")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        File integration = new File(work, "wayland-graphics-integration-server");
+        Files.createDirectory(integration.toPath());
+        File clientPlugin = new File(work, "wayland-graphics-integration-client");
+        Files.createDirectory(clientPlugin.toPath());
+        File gio = new File(work, "gio");
+        Files.createDirectory(gio.toPath());
+        File media = new File(work, "mediaservice");
+        if (desktop) Files.createDirectory(media.toPath());
+        File generic = new File(work, "generic");
+        Files.createDirectory(generic.toPath());
+        for (File file : libraryDirectory.listFiles()) {
+            String name = file.getName();
+            if (!name.startsWith("libsf_") || !name.endsWith(".so")) continue;
+            String base = name.substring(6, name.length() - 3);
+            if (base.equals("dconf")) base = "dconf-cli"; // XDG_RUNTIME_DIR/dconf is the runtime directory.
+            File folder = switch (base) {
+                case "libqtquick2plugin.so" -> module;
+                case "libsfosshm.so" -> integration;
+                case "libwayland-egl.so" -> clientPlugin;
+                case "libsfosdata.so" -> generic;
+                case "libsfoscamera.so" -> media;
+                case "libdconfsettings.so" -> gio;
+                default -> work;
+            };
+            Os.symlink(file.getPath(), new File(folder, base).getPath());
+        }
+        var pb = new ProcessBuilder(new File(work, "ld-linux-aarch64.so.1").getPath(),
+            "--inhibit-cache", new File(work, "quick").getPath()).directory(work);
+        var env = pb.environment();
+        env.clear();
+        for (String name : new String[]{"LD_LIBRARY_PATH", "HOME", "TMPDIR", "XDG_RUNTIME_DIR", "QT_QPA_PLATFORM_PLUGIN_PATH"})
+            env.put(name, work.getPath());
+        env.put("XKB_CONFIG_ROOT", new File(work, "xkb").getPath());
+        env.put("FONTCONFIG_FILE", config.getPath());
+        env.put("QT_QPA_PLATFORM", "offscreen");
+        env.put("QML_DISABLE_DISK_CACHE", "1");
+        env.put("QT_PLUGIN_PATH", work.getPath());
+        env.put("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "sfos-shm");
+        if (desktop) {
+            env.put("SFOS_DESKTOP", "1");
+            // NativeTouch already coalesces moves before Wayland delivery.
+            env.put("QML_NO_TOUCH_COMPRESSION", "1");
+            env.put("HOME", context.getFilesDir().getPath());
+            env.put("XDG_CONFIG_HOME", context.getFilesDir() + "/.config");
+            env.put("XDG_CACHE_HOME", context.getCacheDir().getPath());
+            env.put("GIO_EXTRA_MODULES", gio.getPath());
+            env.put("QT_LOGGING_TO_CONSOLE", "1");
+            var profile = new File(work, "profile");
+            String databases = "user-db:user\nfile-db:" + work + "/etc/dconf/db/vendor-variant\nfile-db:" + work
+                + "/etc/dconf/db/vendor\nfile-db:" + work + "/etc/dconf/db/nemo\nfile-db:" + work + "/display.db\n";
+            Files.write(profile.toPath(), databases.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            env.put("DCONF_PROFILE", profile.getPath());
+            env.put("XDG_DATA_DIRS", work + "/usr/share");
+            env.put("GSETTINGS_SCHEMA_DIR", work + "/usr/share/glib-2.0/schemas");
+            env.put("QML2_IMPORT_PATH", work + "/usr/lib64/qt5/qml:" + work);
+            env.put("QT_PLUGIN_PATH", work + ":" + work + "/usr/lib64/qt5/plugins");
+            env.put("LANG", "C.UTF-8");
+            env.put("LANGUAGE", "zh_CN:en");
+            // POSIX TZ expresses the offset west of UTC, the inverse of Android's offset.
+            int minutes = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000;
+            env.put("TZ", String.format(java.util.Locale.ROOT, "UTC%s%d:%02d", minutes < 0 ? "+" : "-",
+                    Math.abs(minutes) / 60, Math.abs(minutes) % 60));
+        }
+        return pb;
+    }
+
+    static ByteBuffer[] mapFrames(File work) throws IOException {
+        int length = QuickSurface.WIDTH * QuickSurface.HEIGHT * 4;
+        try (var file = new java.io.RandomAccessFile(new File(work, "frames"), "rw")) {
+            file.setLength(2L * length);
+            var channel = file.getChannel();
+            var mode = java.nio.channels.FileChannel.MapMode.READ_ONLY;
+            return new ByteBuffer[]{channel.map(mode, 0, length), channel.map(mode, length, length)};
+        }
+    }
+
+    static void clean(File work) {
+        try (var paths = Files.walk(work.toPath())) {
+            paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
+        } catch (IOException e) { Log.w(QuickActivity.TAG, "临时目录未清理", e); }
+    }
+}

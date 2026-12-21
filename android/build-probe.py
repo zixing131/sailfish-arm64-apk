@@ -151,13 +151,16 @@ def main():
     parser.add_argument('--quick', type=Path, help='构建独立原生 Qt Quick 窗口，传入已编译的 Qt 目录')
     parser.add_argument('--test-profile', action='store_true', help='构建与日常桌面数据隔离、无仪器代码的回归包')
     parser.add_argument('--device-tests', action='store_true', help='在独立回归包中加入仪器自检和显示计时')
+    parser.add_argument('--boot-test', action='store_true', help='构建独立的无窗口启动自检包，不向 Android 屏幕发送输入')
     parser.add_argument('--termux-mirror', default=TERMUX)
     parser.add_argument('--alpine-mirror', default=ALPINE)
     args = parser.parse_args()
     desktop = args.quick and (args.quick / 'desktop.zip').is_file()
     test_profile = args.test_profile or args.device_tests
-    if test_profile and not desktop:
-        parser.error('--test-profile and --device-tests require a --quick desktop kit')
+    if (test_profile or args.boot_test) and not desktop:
+        parser.error('native tests require a --quick desktop kit')
+    if test_profile and args.boot_test:
+        parser.error('--boot-test runs in a separate package')
     if args.quick and (args.vince or args.image or args.virgl or args.test_from):
         parser.error('--quick is a separate native build')
     if args.termux_glibc and not args.vince:
@@ -200,14 +203,29 @@ def main():
     if args.quick:
         for shared in ('TouchSlots.java', 'PcmOutput.java'):
             sources.append(ROOT / 'src/main/java/org/sailfishos/vmprobe' / shared)
-    if args.device_tests:
-        sources += [ROOT / 'tests/org/sailfishos/nativequick' / f'{name}.java' for name in ('SessionChecks', 'StartupChecks')]
+    if args.device_tests or args.boot_test:
+        tests = ROOT / 'tests/org/sailfishos/nativequick'
+        sources.append(tests / 'StartupChecks.java')
+        if args.boot_test:
+            sources += [tests / 'BootChecks.java', tests / 'BootPixels.java']
+        else:
+            sources.append(tests / 'SessionChecks.java')
     run('javac', '-encoding', 'UTF-8', '--release', '17', '-cp', platform, '-d', 'classes', *sources)
     run('java', '-cp', tools / 'lib/d8.jar', 'com.android.tools.r8.D8', '--lib', platform,
         '--min-api', MIN_API, '--output', '.', *sorted(classes.rglob('*.class')))
     manifest = src / 'AndroidManifest.xml'
     rename = []
-    if desktop:
+    if args.boot_test:
+        manifest = WORK / 'AndroidManifest.xml'
+        manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.sailfishos.nativeboot" android:versionCode="1" android:versionName="0.6-test">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <application android:allowBackup="false" android:extractNativeLibs="true" android:label="Sailfish Boot Test"/>
+    <instrumentation android:name="org.sailfishos.nativequick.BootChecks" android:targetPackage="org.sailfishos.nativeboot"/>
+</manifest>''', encoding='utf-8')
+    elif desktop:
         package = 'org.sailfishos.nativechecks' if test_profile else 'org.sailfishos.nativedesktop'
         label = 'Sailfish Native Test' if test_profile else 'Sailfish Native'
         rename = ['--rename-manifest-package', package]
@@ -277,7 +295,9 @@ def main():
     run(*signing, 'verify', 'probe-signed.apk')
     run(tool('zipalign'), '-c', '16384', 'probe-signed.apk')
     output = 'sailfish-arm64.apk' if args.image else 'sailfish-arm64-probe.apk'
-    if args.device_tests:
+    if args.boot_test:
+        output = 'sailfish-native-boot-test.apk'
+    elif args.device_tests:
         output = 'sailfish-native-checks.apk'
     elif args.test_profile:
         output = 'sailfish-native-profile.apk'

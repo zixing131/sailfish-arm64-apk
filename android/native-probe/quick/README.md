@@ -116,6 +116,18 @@ adb shell am instrument -w org.sailfishos.nativechecks/org.sailfishos.nativequic
 
 `SessionChecks` 还会在异常恢复后的新会话里检查两个新增的原版程序：从 Components 进入 Slider，拖动后比较滑块的位置；滑回桌面，再从 Tutorial 点击 Start 进入第一课。分别查找 `components` 和 `tutorial` 结果。教程中的教学画面不是桌面、电话、锁屏或其他系统功能的验收证据。
 
+### 独立无窗口启动检查
+
+普通包和无窗口自检使用同一份会话准备代码。自检包为单独的 `org.sailfishos.nativeboot`，只有仪器入口，没有 Android Activity。它要求宿主已安全解锁且屏幕亮着，仅向自己的私有 Wayland 会话发送触摸包；不采集 Android 屏幕、不打开相机和麦克风、不请求蓝牙或音频焦点。首次启动等待原版向导自行正常退出并产生完成标记。需要用户选择时自检失败，不自动接受条款或填入账户。随后验证应用列表、组件滑块、教程第一课和会话退出。帧数及耗时来自应用私有缓冲区，不能替代前台显示时序和硬件验收。
+
+```sh
+python3 android/build-probe.py --quick android/.probe-build/desktop --boot-test
+adb install -r android/.probe-build/sailfish-native-boot-test.apk
+adb shell am instrument -w org.sailfishos.nativeboot/org.sailfishos.nativequick.BootChecks
+```
+
+首次运行应核对 `firstStart=true`、`wizard=true`、`wizardExited=true`，且只在向导已有正常完成标记后才开始应用操作。后续运行检查正常锁屏。两者都需要 `components`、`tutorial`、`frames` 和 `INSTRUMENTATION_CODE: -1`。如果安装尚未完成、宿主未解锁、向导等待人工操作或 UI 校验失败，不计入启动验收。
+
 ### 桌面真机回归
 
 在独立回归包中正常完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出后回到 Android 启动器。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认的四列两行布局、空白的私有联系人和图库、时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本按图标特征定位七个入口，遇到缺失或不唯一的图标会停止，不假定升级后的顺序。第一轮还会启动时钟、图库和联系人，使用原版键盘输入 `Test`、退格并取消编辑，再恢复原设置进程。五轮均检查退出清理。默认不打开相机；测试截图只放在新的本地目录，不要上传。
@@ -188,6 +200,6 @@ python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/na
 纯 Java 协议检查：
 
 ```sh
-javac -encoding UTF-8 --release 17 -d android/.probe-build/test-classes android/native-probe/quick/java/QuickFrame.java android/tests/org/sailfishos/nativequick/QuickFrameTest.java
+javac -encoding UTF-8 --release 17 -d android/.probe-build/test-classes android/native-probe/quick/java/QuickFrame.java android/tests/org/sailfishos/nativequick/BootPixels.java android/tests/org/sailfishos/nativequick/QuickFrameTest.java
 java -ea -cp android/.probe-build/test-classes org.sailfishos.nativequick.QuickFrameTest
 ```

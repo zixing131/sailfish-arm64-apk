@@ -1,14 +1,11 @@
 package org.sailfishos.nativequick;
 
 import android.app.Activity;
-import android.app.KeyguardManager;
 import android.content.Intent;
 import android.provider.Settings;
 import android.os.SystemClock;
-import android.os.UserManager;
 import android.graphics.Color;
 import android.os.Bundle;
-import android.system.Os;
 import android.util.Log;
 import android.view.Choreographer;
 import android.view.Gravity;
@@ -58,11 +55,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
 
     private void checkKeyguard() {
         if (!desktop) return;
-        var manager = getSystemService(KeyguardManager.class);
-        boolean secure = manager != null && manager.isDeviceSecure();
-        boolean locked = !secure || manager.isDeviceLocked() || manager.isKeyguardLocked()
-                || !getSystemService(UserManager.class).isUserUnlocked();
-        keyguard = (secure ? 1 : 0) | (locked ? 2 : 0);
+        keyguard = QuickRuntime.keyguard(this);
+        boolean locked = (keyguard & 2) != 0;
         if (retry != null) retry.setVisibility(locked ? android.view.View.GONE : android.view.View.VISIBLE);
         if (locked) {
             screen.setVisibility(android.view.View.INVISIBLE);
@@ -291,80 +285,11 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         HostPower power = null;
         try {
             work = Files.createTempDirectory(getCacheDir().toPath(), "quick-").toFile();
-            File libraryDirectory = new File(getApplicationInfo().nativeLibraryDir);
-            if (desktop) {
-                DesktopFiles.unpack(getAssets().open("desktop.zip"), work.toPath(), libraryDirectory.toPath());
-                var mounts = work.toPath().resolve("my-mtab");
-                var table = new File("/proc/self/mounts").toPath();
-                if (Files.isReadable(table)) Files.createSymbolicLink(mounts, table);
-                else Files.createFile(mounts); // No guest partitions to enumerate if Android hides the mount list.
-                var symbols = Files.createDirectories(work.toPath().resolve("xkb/symbols/jolla_vndr"));
-                try (var input = getAssets().open("sbj")) { Files.copy(input, symbols.resolve("sbj")); }
-                runOnUiThread(() -> status.setText("正在启动 Sailfish Lipstick…"));
-            }
-            File module = new File(work, "QtQuick.2");
-            Files.createDirectory(module.toPath());
-            for (String asset : new String[]{"Main.qml", "Panel.qml", "qmldir", "LiberationSans-Regular.ttf"}) {
-                try (var input = getAssets().open(asset)) {
-                    Files.copy(input, new File(asset.equals("qmldir") ? module : work, asset).toPath());
-                }
-            }
-            for (String section : getAssets().list("xkb")) {
-                String base = "xkb/" + section;
-                File dir = new File(work, base);
-                Files.createDirectories(dir.toPath());
-                for (String file : getAssets().list(base)) {
-                    try (var input = getAssets().open(base + "/" + file)) {
-                        Files.copy(input, new File(dir, file).toPath());
-                    }
-                }
-            }
-            var config = new File(work, "fonts.conf");
-            Files.write(config.toPath(), ("<fontconfig><dir>/system/fonts</dir><cachedir>" + getCacheDir() + "</cachedir></fontconfig>")
-                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            File integration = new File(work, "wayland-graphics-integration-server");
-            Files.createDirectory(integration.toPath());
-            File clientPlugin = new File(work, "wayland-graphics-integration-client");
-            Files.createDirectory(clientPlugin.toPath());
-            File gio = new File(work, "gio");
-            Files.createDirectory(gio.toPath());
-            File media = new File(work, "mediaservice");
-            if (desktop) Files.createDirectory(media.toPath());
-            File generic = new File(work, "generic");
-            Files.createDirectory(generic.toPath());
-            for (File file : libraryDirectory.listFiles()) {
-                String name = file.getName();
-                if (!name.startsWith("libsf_") || !name.endsWith(".so")) continue;
-                String base = name.substring(6, name.length() - 3);
-                if (base.equals("dconf")) base = "dconf-cli"; // XDG_RUNTIME_DIR/dconf is the runtime directory.
-                File folder = switch (base) {
-                    case "libqtquick2plugin.so" -> module;
-                    case "libsfosshm.so" -> integration;
-                    case "libwayland-egl.so" -> clientPlugin;
-                    case "libsfosdata.so" -> generic;
-                    case "libsfoscamera.so" -> media;
-                    case "libdconfsettings.so" -> gio;
-                    default -> work;
-                };
-                Os.symlink(file.getPath(), new File(folder, base).getPath());
-            }
-            var pb = new ProcessBuilder(new File(work, "ld-linux-aarch64.so.1").getPath(),
-                "--inhibit-cache", new File(work, "quick").getPath()).directory(work);
+            var pb = QuickRuntime.prepare(this, work, desktop);
             var env = pb.environment();
-            env.clear();
-            for (String name : new String[]{"LD_LIBRARY_PATH", "HOME", "TMPDIR", "XDG_RUNTIME_DIR", "QT_QPA_PLATFORM_PLUGIN_PATH"})
-                env.put(name, work.getPath());
-            env.put("XKB_CONFIG_ROOT", new File(work, "xkb").getPath());
-            env.put("FONTCONFIG_FILE", config.getPath());
-            env.put("QT_QPA_PLATFORM", "offscreen");
-            env.put("QML_DISABLE_DISK_CACHE", "1");
-            env.put("QT_PLUGIN_PATH", work.getPath());
-            env.put("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "sfos-shm");
             ByteBuffer[] buffers = null;
             if (desktop) {
-                env.put("SFOS_DESKTOP", "1");
-                // NativeTouch already coalesces moves before Wayland delivery.
-                env.put("QML_NO_TOUCH_COMPRESSION", "1");
+                runOnUiThread(() -> status.setText("正在启动 Sailfish Lipstick…"));
                 float width = screen.bounds.width();
                 if (width > 0) {
                     int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
@@ -379,33 +304,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 try {
                     videos = new HostVideos(this, deviceChecks ? work.toPath().resolve("gallery-test") : getFilesDir().toPath(), work.toPath());
                 } catch (IOException | RuntimeException e) { Log.w(TAG, "视频索引不可用", e); }
-                env.put("HOME", getFilesDir().getPath());
-                env.put("XDG_CONFIG_HOME", getFilesDir() + "/.config");
-                env.put("XDG_CACHE_HOME", getCacheDir().getPath());
-                env.put("GIO_EXTRA_MODULES", gio.getPath());
-                env.put("QT_LOGGING_TO_CONSOLE", "1");
-                var profile = new File(work, "profile");
-                String databases = "user-db:user\nfile-db:" + work + "/etc/dconf/db/vendor-variant\nfile-db:" + work
-                    + "/etc/dconf/db/vendor\nfile-db:" + work + "/etc/dconf/db/nemo\nfile-db:" + work + "/display.db\n";
-                Files.write(profile.toPath(), databases.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                env.put("DCONF_PROFILE", profile.getPath());
-                env.put("XDG_DATA_DIRS", work + "/usr/share");
-                env.put("GSETTINGS_SCHEMA_DIR", work + "/usr/share/glib-2.0/schemas");
-                env.put("QML2_IMPORT_PATH", work + "/usr/lib64/qt5/qml:" + work);
-                env.put("QT_PLUGIN_PATH", work + ":" + work + "/usr/lib64/qt5/plugins");
-                env.put("LANG", "C.UTF-8");
-                env.put("LANGUAGE", "zh_CN:en");
-                // POSIX TZ expresses the offset west of UTC, the inverse of Android's offset.
-                int minutes = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000;
-                env.put("TZ", String.format(java.util.Locale.ROOT, "UTC%s%d:%02d", minutes < 0 ? "+" : "-",
-                        Math.abs(minutes) / 60, Math.abs(minutes) % 60));
-                int length = QuickSurface.WIDTH * QuickSurface.HEIGHT * 4;
-                try (var file = new java.io.RandomAccessFile(new File(work, "frames"), "rw")) {
-                    file.setLength(2L * length);
-                    var channel = file.getChannel();
-                    var mode = java.nio.channels.FileChannel.MapMode.READ_ONLY;
-                    buffers = new ByteBuffer[]{channel.map(mode, 0, length), channel.map(mode, length, length)};
-                }
+                buffers = QuickRuntime.mapFrames(work);
             }
             if (closing) return;
             if (desktop) {
@@ -480,11 +379,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             if (audio != null) audio.close();
             if (power != null) power.close();
             if (network != null) network.close();
-            if (work != null) {
-                try (var paths = Files.walk(work.toPath())) {
-                    paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
-                } catch (IOException e) { Log.w(TAG, "临时目录未清理", e); }
-            }
+            if (work != null) QuickRuntime.clean(work);
         }
     }
 }
