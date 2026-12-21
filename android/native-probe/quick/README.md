@@ -74,7 +74,9 @@ android/.probe-build/contacts-ipc-test
 
 `jolla-gallery` 按需启动 `pictures` 子进程，使用 5.2.0.22 的 TinySPARQL 和 ICU 解析器在内存中建立 `tracker:Pictures` 和 `tracker:Video` 索引，在私有会话总线上提供 `org.freedesktop.Tracker3.Miner.Files`。只接收 APK 私有 `Pictures/Camera` 中的 JPEG 和 `Videos/Camera` 中的 MP4，按相机命名规则筛选，忽略临时文件和符号链接。查询端点只读，禁用跨服务查询。图库退出时结束索引进程；重开时重新读取文件，不保存额外的持久数据库。不读取 Android 公共相册或云相册。
 
-`HostVideos` 仅为同一应用的本地请求解析固定格式的文件名，使用 Android 媒体接口读取时长、尺寸、旋转角度和首帧，生成会话目录中的 JPEG 封面。旗鱼图库的分类、网格及全屏预览使用封面，文件操作仍指向 MP4。此处只实现索引和预览，未提供播放后端。
+`HostVideos` 仅为同一应用的本地请求解析固定格式的文件名，使用 Android 媒体接口读取时长、尺寸、旋转角度和首帧，生成会话目录中的 JPEG 封面。旗鱼图库的分类、网格及全屏预览使用封面，文件操作仍指向 MP4。
+
+原版图库的播放界面仍使用 `QtMultimedia`。`player.h` 为 `jolla-gallery` 提供 Qt 播放和视频输出控件。Android 核对前台状态和图库的进程号，只打开私有相机视频，用 `MediaPlayer` 解码，通过独立的 OpenGL ES 表面缩放到 360×640 或 640×360，再把帧交给旗鱼。一次只请求一帧，保留播放器时钟。失焦或暂停 Activity 会中断播放并释放资源。没有开放外部文件、网络视频或通用格式播放。
 
 ### 蓝牙和无线面板（实验性）
 
@@ -90,7 +92,7 @@ Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`�
 
 下列测试需要空闲的已解锁手机和可访问 Jolla 的网络。日常桌面为 `org.sailfishos.nativedesktop`，两个回归构建共用独立的 `org.sailfishos.nativechecks`（Sailfish Native Test）。测试时只替换回归包，不读取或清空日常桌面的配置、图库和联系人。首次运行回归包需要正常完成其首次设置，然后退出。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、用旗鱼 `Connman 0.2` QML 组件读取默认路由及联网状态，与 Android 当前网络逐项比较，并从旗鱼 Qt 访问固定 HTTPS 地址、校验元数据。`cameracheck` 通过 Qt 的 `QCameraInfo`、`QCamera` 和 `QCameraImageCapture` 读取设备并检查加载、输出尺寸及卸载；JPEG 测试使用在临时目录生成的 8×6 纯色图，不拍照。`gallerycheck` 通过原版 `QtDocGallery` 模型读取该图的属性、解码像素并验证移出及重新加入时的更新。成功为 `INSTRUMENTATION_CODE: -1`。
 
-有可用视频规格时，`cameracheck` 在临时目录接入独立的测试 socket，用真实 Qt 录像控件验证无预览、请求拒绝、取消、静音开始、停止和切回拍照。`SessionChecks` 仅生成预览数据和红绿画面，将色块画到 Android `MediaRecorder` 编码表面，核对唯一视频轨、尺寸、旋转、时长及首尾附近两帧颜色。`gallerycheck` 核对视频元数据、首帧、文件移出与恢复及损坏文件过滤。然后仪器在默认桌面布局上解锁、进入原版图库，通过应用自身的 `PixelCopy` 检查分类、视频网格和全屏封面。视频自检需要保持默认壁纸及图标顺序，使用临时图库，不把生成的媒体写入日常版。确认同时有 `SFOS_VIDEO_CHECK`、`video=synthetic` 和 `galleryUi` 输出。这不验证相机传感器、Camera2 多路流、录音、音画同步或持续帧率。
+有可用视频规格时，`cameracheck` 在临时目录接入独立的测试 socket，用真实 Qt 录像控件验证无预览、请求拒绝、取消、静音开始、停止和切回拍照。`SessionChecks` 仅生成预览数据和红、绿、蓝色块及角标，将画面送到 Android `MediaRecorder` 编码表面，核对唯一视频轨、尺寸、旋转、时长及首尾附近两帧颜色。`gallerycheck` 核对视频元数据、首帧、文件移出与恢复及损坏文件过滤。然后仪器在默认桌面布局上解锁、进入原版图库，通过应用自身的 `PixelCopy` 检查分类、视频网格和全屏封面。视频自检需要保持默认壁纸及图标顺序，使用临时图库，不把生成的媒体写入日常版。点击原版播放键后依次检查绿色、蓝色、绿色和旋转后的角标，再操作重播、暂停、继续。确认同时有 `SFOS_VIDEO_CHECK`、`video=synthetic`、`galleryUi` 和 `movieUi` 输出。静音短片不验证相机传感器、Camera2 多路流、录音、音画同步或持续帧率。
 
 ```sh
 python3 android/build-probe.py --quick android/.probe-build/desktop --device-tests

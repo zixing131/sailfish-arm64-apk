@@ -42,6 +42,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     final StringBuffer checkTouches = new StringBuffer();
     volatile NativeAudio audio;
     volatile HostCamera camera;
+    private volatile HostVideos videos;
     private volatile HostNetwork network;
     private volatile long lastRelease;
     private volatile boolean resumed;
@@ -104,8 +105,12 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         Choreographer.getInstance().postFrameCallback(this);
     }
 
+    boolean videoForeground() {
+        return resumed && focused && keyguard == 1 && !closing;
+    }
+
     boolean cameraForeground() {
-        return resumed && focused && keyguard == 1 && !closing && !deviceChecks
+        return videoForeground() && !deviceChecks
                 && "org.sailfishos.nativedesktop".equals(getPackageName());
     }
 
@@ -171,6 +176,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (!focused) {
             lastRelease = 0;
             if (camera != null) camera.pause();
+            if (videos != null) videos.pause();
         }
     }
 
@@ -185,6 +191,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         resumed = false;
         lastRelease = 0;
         if (camera != null) camera.pause();
+        if (videos != null) videos.pause();
         if (audio != null) audio.setResumed(false);
         touch.cancel();
         if (desktop) {
@@ -249,7 +256,6 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private void runSession() {
         File work = null;
         HostPower power = null;
-        HostVideos videos = null;
         try {
             work = Files.createTempDirectory(getCacheDir().toPath(), "quick-").toFile();
             File libraryDirectory = new File(getApplicationInfo().nativeLibraryDir);
@@ -338,7 +344,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 try { camera = new HostCamera(this, work); }
                 catch (IOException | RuntimeException e) { Log.w(TAG, "相机服务不可用", e); }
                 try {
-                    videos = new HostVideos(deviceChecks ? work.toPath().resolve("gallery-test") : getFilesDir().toPath(), work.toPath());
+                    videos = new HostVideos(this, deviceChecks ? work.toPath().resolve("gallery-test") : getFilesDir().toPath(), work.toPath());
                 } catch (IOException | RuntimeException e) { Log.w(TAG, "视频索引不可用", e); }
                 env.put("HOME", getFilesDir().getPath());
                 env.put("XDG_CONFIG_HOME", getFilesDir() + "/.config");

@@ -59,7 +59,7 @@ int checkRecording(const QCameraInfo &lens) {
     recorder.stop();
     if (recorder.state() != QMediaRecorder::StoppedState || !recorder.actualLocation().isEmpty()) return 18;
     recorder.record();
-    if (!waitFor([&] { return recorder.status() == QMediaRecorder::RecordingStatus && recorder.duration() >= 1800; })
+    if (!waitFor([&] { return recorder.status() == QMediaRecorder::RecordingStatus && recorder.duration() >= 3600; })
             || recorder.error() != QMediaRecorder::NoError || !recorder.isMuted() || preview.frames < 12) return 15;
     recorder.stop();
     if (recorder.status() != QMediaRecorder::FinalizingStatus

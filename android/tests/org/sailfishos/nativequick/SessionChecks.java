@@ -179,6 +179,8 @@ public final class SessionChecks extends DesktopChecks {
             VideoClip clip = null;
             long start = 0;
             var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+            var marker = new android.graphics.Paint();
+            marker.setColor(Color.WHITE);
             try {
                 while (true) {
                     int cmd = in.read();
@@ -186,8 +188,11 @@ public final class SessionChecks extends DesktopChecks {
                         if (clip != null) {
                             var surface = clip.surface();
                             var canvas = surface.lockHardwareCanvas();
-                            try { canvas.drawColor(SystemClock.elapsedRealtime() - start < 600 ? Color.RED : Color.GREEN); }
-                            finally { surface.unlockCanvasAndPost(canvas); }
+                            try {
+                                long elapsed = SystemClock.elapsedRealtime() - start;
+                                canvas.drawColor(elapsed < 1000 ? Color.RED : elapsed >= 1950 && elapsed < 2750 ? Color.BLUE : Color.GREEN);
+                                if (elapsed >= 1000) canvas.drawRect(0, 0, size.getWidth() / 4f, size.getHeight() / 4f, marker);
+                            } finally { surface.unlockCanvasAndPost(canvas); }
                         }
                         SystemClock.sleep(33);
                         out.writeInt(yuv.length);
@@ -260,7 +265,26 @@ public final class SessionChecks extends DesktopChecks {
         SystemClock.sleep(350);
         gesture(84, 172, 84, 172, 55);
         await("video poster", () -> count(35, 160, 325, 560, red) > 80000);
+        await("full-screen red poster", () -> count(100, 95, 260, 185, red) > 11000 && count(100, 540, 260, 630, red) > 11000);
         report.putString("galleryUi", "original categories, video grid and full-screen poster verified");
+        SystemClock.sleep(350);
+        gesture(180, 360, 180, 360, 55);
+        Pixel green = (r, g, b) -> g > 137 && r < 80 && b < 80;
+        await("decoded green video", () -> count(35, 160, 325, 560, green) > 80000);
+        await("clockwise video marker", () -> count(278, 58, 351, 188, WHITE) > 8100);
+        await("decoded blue video", () -> count(35, 160, 325, 560, (r, g, b) -> b > 165 && r < 80 && g < 80) > 80000);
+        await("green end frame", () -> count(35, 160, 325, 560, green) > 80000 && count(160, 330, 200, 390, WHITE) > 140);
+        gesture(180, 360, 180, 360, 55);
+        await("replay from beginning", () -> count(35, 160, 325, 560, red) > 80000 && count(160, 330, 200, 390, WHITE) < 30);
+        await("replay advanced", () -> count(35, 160, 325, 560, green) > 80000);
+        gesture(77, 344, 77, 344, 55);
+        await("pause control", () -> count(160, 330, 200, 390, WHITE) > 140);
+        gesture(180, 360, 180, 360, 55);
+        SystemClock.sleep(1400);
+        await("paused green video", () -> count(35, 160, 325, 560, green) > 80000 && count(160, 330, 200, 390, WHITE) > 140);
+        gesture(180, 360, 180, 360, 55);
+        await("resumed blue video", () -> count(35, 160, 325, 560, (r, g, b) -> b > 165 && r < 80 && g < 80) > 80000);
+        report.putString("movieUi", "Gallery: green-blue-green, rotation marker, end, replay, pause and resume verified");
     }
 
     @Override public void onStart() {

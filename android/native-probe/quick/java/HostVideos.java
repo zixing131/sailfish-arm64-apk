@@ -1,7 +1,11 @@
 package org.sailfishos.nativequick;
 
 import android.graphics.Bitmap;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
@@ -17,17 +21,22 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
-/** Extract only private camera MP4s requested by the gallery index, never the Android media library. */
+/** I: private MP4 metadata and poster. P: one foreground Gallery player. No Android media library access. */
 final class HostVideos implements AutoCloseable {
     private static final Pattern NAME = Pattern.compile("[0-9]{8}_[0-9]{6}_[0-9]{3}[.]mp4");
     private final LocalSocket bound = new LocalSocket();
     private final LocalServerSocket server;
     private final Path home, work;
+    private final QuickActivity activity;
+    private final AtomicReference<LocalSocket> playback = new AtomicReference<>();
     private volatile boolean closed;
 
-    HostVideos(Path home, Path work) throws IOException {
+    HostVideos(QuickActivity activity, Path home, Path work) throws IOException {
+        this.activity = activity;
         this.home = home;
         this.work = work;
         try {
@@ -39,15 +48,32 @@ final class HostVideos implements AutoCloseable {
 
     private void serve() {
         while (!closed) {
-            try (var client = server.accept()) {
-                if (client.getPeerCredentials().getUid() != android.os.Process.myUid()) continue;
+            LocalSocket client = null;
+            try {
+                client = server.accept();
+                var peer = client.getPeerCredentials();
+                if (peer.getUid() != android.os.Process.myUid()) continue;
                 client.setSoTimeout(3000);
+                var in = new DataInputStream(client.getInputStream());
+                int op = in.readUnsignedByte();
                 byte[] bytes = new byte[23];
-                new DataInputStream(client.getInputStream()).readFully(bytes);
+                in.readFully(bytes);
                 String name = new String(bytes, StandardCharsets.US_ASCII);
                 if (!NAME.matcher(name).matches()) continue;
                 Path file = home.toRealPath().resolve("Videos/Camera").resolve(name);
                 if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !file.equals(file.toRealPath())) continue;
+                if (op == 'P') {
+                    Path pid = work.resolve("gallery.pid");
+                    if (closed || !activity.videoForeground() || Files.size(pid) > 10 || !Integer.toString(peer.getPid())
+                            .equals(new String(Files.readAllBytes(pid), StandardCharsets.US_ASCII))) continue;
+                    pause();
+                    var connection = client;
+                    playback.set(connection);
+                    new Thread(() -> play(connection, file), "SailfishMovie").start();
+                    client = null; // The playback thread now owns the connection.
+                    continue;
+                }
+                if (op != 'I') continue;
                 var fd = Os.open(file.toString(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW, 0);
                 try (var media = new MediaMetadataRetriever()) {
                     media.setDataSource(fd);
@@ -55,6 +81,8 @@ final class HostVideos implements AutoCloseable {
                 } finally { Os.close(fd); }
             } catch (IOException | ErrnoException | RuntimeException e) {
                 if (!closed) Log.w(QuickActivity.TAG, "读取私有视频失败: " + e.getClass().getSimpleName());
+            } finally {
+                if (client != null) try { client.close(); } catch (IOException ignored) { }
             }
         }
     }
@@ -92,8 +120,106 @@ final class HostVideos implements AutoCloseable {
         } finally { Files.deleteIfExists(temp); }
     }
 
+    private void play(LocalSocket socket, Path file) {
+        try (socket) {
+            var fd = Os.open(file.toString(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW, 0);
+            try {
+                boolean portrait, audio;
+                try (var metadata = new MediaMetadataRetriever()) {
+                    metadata.setDataSource(fd);
+                    int rotation = Integer.parseInt(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION));
+                    portrait = rotation == 90 || rotation == 270;
+                    audio = "yes".equals(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO));
+                }
+                try (var frames = new VideoFrames(portrait)) {
+                    stream(socket, fd, frames, audio);
+                }
+            } finally { Os.close(fd); }
+        } catch (IOException | ErrnoException | InterruptedException | RuntimeException e) {
+            if (playback.get() == socket) Log.w(QuickActivity.TAG, "视频播放中断: " + e.getClass().getSimpleName());
+        } finally { playback.compareAndSet(socket, null); }
+    }
+
+    private void stream(LocalSocket socket, java.io.FileDescriptor fd, VideoFrames frames, boolean audio)
+            throws IOException, InterruptedException {
+        var in = new DataInputStream(socket.getInputStream());
+        var out = new DataOutputStream(socket.getOutputStream());
+        var manager = activity.getSystemService(AudioManager.class);
+        var attrs = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build();
+        var focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(change -> { if (change < 0 && playback.get() == socket) pause(); }).build();
+        boolean focused = false, playing = false;
+        var ended = new AtomicBoolean();
+        var player = new MediaPlayer();
+        try {
+            player.setAudioAttributes(attrs);
+            player.setVolume(0, 0);
+            player.setOnCompletionListener(p -> ended.set(true));
+            player.setOnErrorListener((p, what, extra) -> { if (playback.get() == socket) pause(); return true; });
+            player.setDataSource(fd);
+            player.setSurface(frames.surface());
+            player.prepare();
+            int duration = player.getDuration();
+            if (duration <= 0 || player.getVideoWidth() <= 0) throw new IOException("Missing video track");
+            out.writeInt(frames.width);
+            out.writeInt(frames.height);
+            out.writeInt(duration);
+            out.writeInt(audio ? 1 : 0);
+            socket.setSoTimeout(0);
+            int lastVolume = -1;
+            while (!closed && playback.get() == socket && activity.videoForeground()) {
+                int run = in.read();
+                if (run == -1) break;
+                int level = in.readUnsignedByte(), seek = in.readInt();
+                if (run > 1 || level > 100 || seek < -1 || seek > duration || !activity.videoForeground()
+                        || closed || playback.get() != socket) break;
+                boolean play = run == 1;
+                if (!audio || QuickActivity.deviceChecks) level = 0;
+                if (level > 0 && play && !focused) {
+                    focused = manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+                    if (!focused) throw new IOException("No playback focus");
+                }
+                if (level != lastVolume) {
+                    player.setVolume(level / 100f, level / 100f);
+                    lastVolume = level;
+                }
+                if (seek >= 0) {
+                    ended.set(false);
+                    player.seekTo(seek, MediaPlayer.SEEK_CLOSEST);
+                }
+                if (play != playing) {
+                    if (play) player.start(); else player.pause();
+                    playing = play;
+                    socket.setSoTimeout(playing ? 4000 : 0);
+                }
+                boolean ready = (playing || seek >= 0) && frames.read();
+                boolean complete = playing && !ready && ended.getAndSet(false);
+                if (complete) playing = false;
+                if ((!playing || level == 0) && focused) {
+                    manager.abandonAudioFocusRequest(focus);
+                    focused = false;
+                }
+                out.writeInt(complete ? duration : Math.max(0, player.getCurrentPosition()));
+                out.writeInt(ready ? frames.bgra.length : complete ? -1 : 0);
+                if (ready) out.write(frames.bgra);
+                if (complete) socket.setSoTimeout(0);
+            }
+        } finally {
+            player.release();
+            if (focused) manager.abandonAudioFocusRequest(focus);
+        }
+    }
+
+    void pause() {
+        var socket = playback.getAndSet(null);
+        if (socket == null) return;
+        try { socket.shutdownInput(); } catch (IOException ignored) { }
+        try { socket.shutdownOutput(); } catch (IOException ignored) { }
+    }
+
     @Override public void close() {
         closed = true;
+        pause();
         try { Os.shutdown(bound.getFileDescriptor(), OsConstants.SHUT_RDWR); }
         catch (ErrnoException ignored) { }
         try { server.close(); } catch (IOException ignored) { }

@@ -133,8 +133,8 @@ public:
         target = s;
     }
     void stop() { if (target && target->isActive()) target->stop(); }
-    bool present(QLocalSocket &socket, QSize size, int length) {
-        QVideoFrame frame(length, size, size.width(), QVideoFrame::Format_YUV420P);
+    bool present(QLocalSocket &socket, QSize size, int length, QVideoFrame::PixelFormat format = QVideoFrame::Format_YUV420P) {
+        QVideoFrame frame(length, size, size.width() * (format == QVideoFrame::Format_RGB32 ? 4 : 1), format);
         if (!frame.map(QAbstractVideoBuffer::WriteOnly)) return false;
         bool read = frame.mappedBytes() == length && socket.read(reinterpret_cast<char *>(frame.bits()), length) == length;
         frame.unmap();
@@ -352,6 +352,8 @@ public:
 };
 }
 
+#include "player.h"
+
 class CameraPlugin final : public QMediaServiceProviderPlugin, public QMediaServiceSupportedDevicesInterface,
         public QMediaServiceDefaultDeviceInterface, public QMediaServiceCameraInfoInterface {
     Q_OBJECT
@@ -360,6 +362,8 @@ class CameraPlugin final : public QMediaServiceProviderPlugin, public QMediaServ
     const QList<Lens> lenses = readLenses();
 public:
     QMediaService *create(const QString &key) override {
+        if (key == Q_MEDIASERVICE_MEDIAPLAYER && QFileInfo(QCoreApplication::arguments().first()).fileName() == "jolla-gallery")
+            return new PlayerService;
         return key == Q_MEDIASERVICE_CAMERA && !lenses.isEmpty() ? new CameraService(lenses) : nullptr;
     }
     void release(QMediaService *service) override { delete service; }

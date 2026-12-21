@@ -35,8 +35,8 @@ struct Album {
         if (video) {
             QLocalSocket socket;
             socket.connectToServer(QDir::current().absoluteFilePath("video"));
-            const auto name = entry.fileName().toLatin1();
-            if (!socket.waitForConnected(1000) || socket.write(name) != name.size() || !socket.flush()) return false;
+            const auto request = QByteArray(1, 'I') + entry.fileName().toLatin1();
+            if (!socket.waitForConnected(1000) || socket.write(request) != request.size() || !socket.flush()) return false;
             while (socket.bytesAvailable() < 20) if (!socket.waitForReadyRead(4000)) return false;
             qint32 width, height, rotation;
             QDataStream data(&socket);

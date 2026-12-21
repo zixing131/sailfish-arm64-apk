@@ -1,4 +1,4 @@
 {
     "Keys": ["sfoscamera"],
-    "Services": ["org.qt-project.qt.camera"]
+    "Services": ["org.qt-project.qt.camera", "org.qt-project.qt.mediaplayer"]
 }

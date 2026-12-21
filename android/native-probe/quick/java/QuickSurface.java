@@ -57,7 +57,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         requestRender();
     }
 
-    private static int shader(int type, String source) {
+    static int shader(int type, String source) {
         int id = glCreateShader(type);
         glShaderSource(id, source);
         glCompileShader(id);
