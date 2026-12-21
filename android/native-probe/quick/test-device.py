@@ -13,6 +13,7 @@ from PIL import Image
 # Never drive the personal desktop, even if a test package is absent.
 APP = 'org.sailfishos.nativechecks'
 COMPONENT = APP + '/org.sailfishos.nativequick.QuickActivity'
+BINARIES = {'components': 'silicacomponentgallery-qt5', 'tutorial': 'sailfish-tutorial'}
 
 
 def count(image, box, condition):
@@ -54,7 +55,7 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--timings', action='store_true', help='Measure changed frames with the device-test APK and SurfaceFlinger')
     parser.add_argument('--soak', action='store_true', help='Scroll Settings for 30 minutes with per-swipe presentation checks')
-    parser.add_argument('--mixed', action='store_true', help='Time all five apps, keyboard and covers; combine with --soak to repeat for 30 minutes')
+    parser.add_argument('--mixed', action='store_true', help='Time all seven apps, keyboard and covers; combine with --soak to repeat for at least 30 minutes')
     args = parser.parse_args()
     if args.mixed:
         args.timings = True
@@ -114,7 +115,7 @@ def main():
             single = name.startswith('key-')
             raw = timings.swipe_intervals(before[-1], after, discrete=single)
             event = timings.correlate(shell, pid, after, period, before[-1], discrete=single)
-            record = dict(session=iteration, lap=lap, name=name, intervals_ms=raw, gesture=event)
+            record = dict(session=iteration, lap=lap, name=name, intervals_ms=raw, gesture=event, apps=7)
             with (args.output / 'actions.jsonl').open('a', encoding='utf-8') as output:
                 print(json.dumps(record), file=output)
         if image:
@@ -124,7 +125,7 @@ def main():
         x, y = launcher_icons(drawer)[app]
         image = action('open-' + app, 2.5, 'tap', round(x * 1216 / drawer.width), round(y * 2640 / drawer.height),
                        save=None if app == 'contacts' or tracing else stage or app)
-        assert sum(row.endswith('/jolla-' + app) for row in processes()) == 1, f'{app} did not start exactly once'
+        assert sum(row.endswith('/' + BINARIES.get(app, 'jolla-' + app)) for row in processes()) == 1, f'{app} did not start exactly once'
         return image
 
     def check_keyboard(people):
@@ -150,13 +151,27 @@ def main():
     blue = lambda r, g, b: r < 46 and 20 < g < 82 and 35 < b < 106 and b > g
     display = (0, 70, 430, 906)
 
+    def check_components(image):
+        def controls(page):
+            return (count(page, (16, 227, 386, 664), white) > 2700
+                    and count(page, (170, 69, 417, 132), cyan) > 920)
+
+        assert controls(image), 'Components list missing'
+        slider = action('slider', 1.25, 'tap', 608, 1534)
+        center, right = (197, 239, 233, 276), (270, 238, 340, 276)
+        assert count(slider, (71, 158, 371, 207), cyan) > 640 and count(slider, center, white) > 92
+        moved = action('slider-drag', 1.25, 'swipe', 608, 717, 932, 717, 500)
+        assert count(moved, center, white) < 72 and count(moved, right, white) > 94, 'slider did not move'
+        assert controls(action('slider-back', 1.25, 'swipe', 261, 1364, 1017, 1364, 355)), 'component page did not pop'
+
+    cyan = lambda r, g, b: r < 158 and g > 178 and b > 219
+
     def applications():
-        apps = ('clock', 'gallery', 'contacts', 'camera', 'settings') if tracing else ('clock', 'gallery', 'contacts', 'settings')
+        apps = ('clock', 'gallery', 'contacts', 'camera', 'components', 'tutorial', 'settings') if tracing else ('clock', 'gallery', 'contacts', 'settings')
         for app in apps:
             drawer = action('drawer-' + app, 1.5, 'swipe', 605, 2510, 600, 440, 350, save=None if tracing else 'before-' + app)
             image = open_app(drawer, app, 'switch-' + app)
             if app == 'clock':
-                cyan = lambda r, g, b: r < 158 and g > 178 and b > 219
                 assert count(image, (20, 155, 402, 312), cyan) > 3500, 'clock did not render'
                 if tracing:
                     watch = action('stopwatch', 1.25, 'tap', 924, 280)
@@ -167,6 +182,11 @@ def main():
                 assert count(image, (120, 295, 245, 415), white) > 1000, 'gallery categories missing'
             elif app == 'contacts':
                 check_keyboard(image)
+            elif app == 'components':
+                check_components(image)
+            elif app == 'tutorial':
+                # The lesson owns edge gestures. Test the lesson separately after all switcher cycles.
+                assert count(image, (30, 277, 394, 438), white) > 2900 and count(image, (135, 681, 296, 745), white) > 170
             elif app == 'camera':
                 # Only switch modes on the permission-blocked instrumentation build. Never press the shutter.
                 box = (176, 777, 253, 856)
@@ -185,7 +205,7 @@ def main():
         active = processes()
         assert original in active, 'Settings was restarted instead of reactivated'
         for app in apps:
-            assert sum(row.endswith('/jolla-' + app) for row in active) == 1, f'{app} not retained'
+            assert sum(row.endswith('/' + BINARIES.get(app, 'jolla-' + app)) for row in active) == 1, f'{app} not retained'
         assert sum('/maliit-server -override-address unix:path=' in row for row in active) == 1, 'missing or duplicate keyboard'
         gallery = next(row.split()[0] for row in active if row.endswith('/jolla-gallery'))
         assert [row.split()[1] for row in active if row.endswith('/pictures')] == [gallery], 'missing or detached picture index'
@@ -235,20 +255,28 @@ def main():
             applications()
             print('clock, gallery, picture index, People, keyboard and settings reactivation: OK', flush=True)
             if tracing and args.soak and iteration == 5:
-                baseline, initial = soak.sample(APP, shell, expected=14)
+                baseline, initial = soak.sample(APP, shell, expected=16)
                 begin = time.monotonic()
                 with (args.output / 'mixed.jsonl').open('x', encoding='utf-8') as log:
                     print(json.dumps(dict(seconds=0, lap=lap, cpu_seconds=0, **initial)), file=log, flush=True)
-                    while time.monotonic() - begin < 1800:
+                    while time.monotonic() - begin < 1800 or lap < 21:
                         lap += 1
                         applications()
-                        cpu, stats = soak.sample(APP, shell, expected=14)
+                        cpu, stats = soak.sample(APP, shell, expected=16)
                         assert cpu.keys() == baseline.keys(), 'mixed session process set changed'
                         record = dict(seconds=round(time.monotonic() - begin, 2), lap=lap,
                                       cpu_seconds=sum(cpu.values()) - sum(baseline.values()), **stats)
                         print(json.dumps(record), file=log, flush=True)
                         print(record, flush=True)
                     assert lap >= 21, 'fewer than 20 mixed application cycles in 30 minutes'
+            if tracing:
+                drawer = action('lesson-drawer', 1.5, 'swipe', 605, 2510, 600, 440, 350)
+                welcome = open_app(drawer, 'tutorial')
+                assert count(welcome, (30, 277, 394, 438), white) > 2900 and count(welcome, (135, 681, 296, 745), white) > 170
+                lesson = action('lesson-start', 1.32, 'tap', 606, 2030)
+                assert count(lesson, (135, 681, 296, 745), white) < 80
+                assert count(lesson, (0, 655, 430, 904), lambda r, g, b: r < 150 and g > 135 and b > 100) > 6000
+                print('Components slider, tutorial and seven retained apps: OK', flush=True)
             tracing = False
         print(f'{iteration}/5 lock, home, drawer, settings, cover: OK; {time.monotonic() - start:.1f}s including waits', flush=True)
         gesture('keyevent', '4')

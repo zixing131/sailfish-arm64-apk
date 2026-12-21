@@ -81,12 +81,12 @@ public:
 void configureCommands() {
     const auto dir = QDir::current();
     if (dir.absolutePath().contains('\'')) qFatal("Invalid runtime path");
-    auto replace = [](const QString &path, const QByteArray &from, const QByteArray &to) {
+    auto replace = [](const QString &path, const QByteArray &from, const QByteArray &to, int expected = 1) {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly)) qFatal("Could not open %s", qPrintable(path));
         auto bytes = file.readAll();
         file.close();
-        if (bytes.count(from) != 1) qFatal("Unexpected desktop data: %s", qPrintable(path));
+        if (bytes.count(from) != expected) qFatal("Unexpected desktop data: %s", qPrintable(path));
         bytes.replace(from, to);
         if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(bytes) != bytes.size() || !file.flush())
             qFatal("Could not configure %s", qPrintable(path));
@@ -143,6 +143,14 @@ void configureCommands() {
             "var pageUrl = String(source), base = '/usr/lib64/qt5/qml/'\n"
             "if (pageUrl.indexOf('file://' + base) === 0 || pageUrl.indexOf(base) === 0)\n"
             "    source = '" + rootUrl + "' + pageUrl.slice(pageUrl.indexOf(base))");
+    if (qEnvironmentVariableIsSet("SFOS_TRACE_TIMERS")) {
+        // Timestamp actual Silica blink and wall-clock signals, not an assumed idle cutoff.
+        replace("usr/lib64/qt5/qml/Sailfish/Silica/private/Cursor.qml", "onTriggered: toggled = !toggled",
+                R"qml(onTriggered: { toggled = !toggled; console.warn("\nSFOS_CURSOR_TICK") })qml");
+        replace("usr/share/jolla-clock/pages/main/Clock.qml", "time: wallClock.time",
+                R"qml(time: wallClock.time
+    onTimeChanged: if (Qt.application.active) console.warn("\nSFOS_CLOCK_TICK"))qml");
+    }
     // Compile both pages without creating a contact. Silica prepares the post-save page at the end of the slide.
     const auto contacts = rootUrl + "/usr/lib64/qt5/qml/Sailfish/Contacts/";
     replace("usr/share/jolla-contacts/pages/ContactsListPage.qml", "property Person selectedContact",
@@ -246,6 +254,11 @@ void configureCommands() {
     replace(bluetooth, "root._connectToDevice(deviceObj)", "hostRadio.call('ManageBluetooth', [])");
     replace("usr/lib64/qt5/qml/Sailfish/Bluetooth/BluetoothDeviceColumnView.qml", "text: model.FriendlyName",
             "textFormat: Text.PlainText\n                text: model.FriendlyName");
+    // Settings hides its built-in mobile path without an oFono modem. Keep the page, toggle and links together.
+    const QByteArray mobileKey = "system_settings/connectivity/mobile", androidKey = "system_settings/connectivity/androidcellular";
+    replace("usr/share/jolla-settings/entries/mobile.json", mobileKey, androidKey, 3);
+    replace(home + "statusarea/MobileDataStatus.qml", mobileKey, androidKey);
+    replace("usr/lib64/qt5/qml/Sailfish/Settings/Networking/SimDependentSettingsToggle.qml", mobileKey, androidKey);
     // Android owns the SIMs. Report the real data route instead of claiming that no SIM is installed.
     const QString mobile = "usr/share/jolla-settings/pages/mobile/mainpage.qml";
     replace(mobile, "import Connman 0.2", "import Connman 0.2\nimport Nemo.DBus 2.0");
@@ -291,6 +304,11 @@ void configureCommands() {
                         ? qsTrId("settings_network-la-connected_state") : qsTrId("settings_network-la-limited_state")
                 return label + "\n" + route.name
             })qml");
+    // Compile the two multi-service pages off the UI thread, without opening them or starting discovery.
+    const auto pages = rootUrl + "/usr/share/jolla-settings/pages/";
+    replace("usr/share/jolla-settings/pages/MainPage.qml", "id: mainPage", "id: mainPage\n"
+            "    readonly property var mobileType: Qt.createComponent('" + pages + "mobile/mainpage.qml', Component.Asynchronous)\n"
+            "    readonly property var bluetoothType: Qt.createComponent('" + pages + "bluetooth/bluetoothSettings.qml', Component.Asynchronous)");
     const auto wallpaper = QUrl::fromLocalFile(dir.absoluteFilePath("usr/share/ambience/sailfish5-2/images/ambience_sailfish5-2.jpg")).toEncoded();
     replace(home + "backgrounds/HomeWallpaperLoader.qml", "return Lipstick.compositor.wallpaper.ambience.wallpaperUrl",
             "return String(Lipstick.compositor.wallpaper.ambience.wallpaperUrl) || '" + wallpaper + "'");

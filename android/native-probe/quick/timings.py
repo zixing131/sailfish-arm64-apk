@@ -123,6 +123,12 @@ def correlate(shell, pid, rows, period, anchor=None, *, discrete=False):
         r'SFOS_DRAW=(\d+) [^\r\n]*? base=(\d+) area=(\d+)x(\d+)', log)}
     result = measure(rows, draws, down, discrete=discrete, damage=damage)
     result['release_ms'] = (up - down) / 1e6
+    # Report independent timer events inside long gaps, without subtracting them from the measurements.
+    if result['long_gaps']:
+        ticks = [(kind, (int(t) - down) / 1e6) for kind, t in re.findall(r'SFOS_(CURSOR|CLOCK)_TICK=(\d+)', log)]
+        for gap in result['long_gaps']:
+            end = gap['start_ms'] + gap['gap_ms']
+            gap['timer_events'] = [(kind, end - t) for kind, t in ticks if gap['start_ms'] < t <= end]
     if anchor is not None:
         if anchor[0] >= down or sum(kind == 'DOWN' and int(t) > anchor[0] for kind, t in events) != 1:
             raise ValueError('expected one new touch after the swipe anchor')
@@ -178,8 +184,16 @@ def verify_mixed(directory):
                 or any(a['seconds'] >= b['seconds'] for a, b in zip(samples, samples[1:]))):
             raise ValueError('incomplete mixed soak')
         print(f"{laps - 1} warm cycles in {samples[-1]['seconds']}s, peak PSS={max(row['pss_kib'] for row in samples)} KiB")
+    # Keep old five-app recordings verifiable, but never accept a partial seven-app cycle as one.
+    versions = {row.get('apps', 5) for row in records}
+    if versions not in ({5}, {7}):
+        raise ValueError('missing or inconsistent application coverage')
+    seven = versions == {7}
     names = []
-    for app in ('clock', 'gallery', 'contacts', 'camera', 'settings'):
+    apps = ['clock', 'gallery', 'contacts', 'camera']
+    if seven:
+        apps.extend(('components', 'tutorial'))
+    for app in apps + ['settings']:
         names.extend(('drawer-' + app, 'open-' + app))
         if app == 'clock':
             names.extend(('stopwatch', 'alarms'))
@@ -187,12 +201,20 @@ def verify_mixed(directory):
             names.extend(('people-menu', 'people-editor', 'key-0', 'key-1', 'key-2', 'key-3', 'key-erase', 'people-cancel'))
         elif app == 'camera':
             names.extend(('video-mode', 'photo-mode'))
+        elif app == 'components':
+            names.extend(('slider', 'slider-drag', 'slider-back'))
         names.append('cover-' + app)
-    expected = [(i, j, name) for i in range(1, 6) for j in range(1, laps + 1 if i == 5 else 2) for name in names]
+    expected = []
+    for session in range(1, 6):
+        last = laps if session == 5 else 1
+        for lap in range(1, last + 1):
+            expected.extend((session, lap, name) for name in names)
+        if seven:
+            expected.extend((session, last, name) for name in ('lesson-drawer', 'open-tutorial', 'lesson-start'))
     if [(r['session'], r['lap'], r['name']) for r in records] != expected:
         raise ValueError('missing, repeated or out-of-order application actions')
     first, changes, dragging = [], [], []
-    gaps = {}
+    gaps, timers = {}, {}
     for record in records:
         name = record['name']
         check_timeline(record, discrete=name.startswith('key-'))
@@ -211,11 +233,17 @@ def verify_mixed(directory):
                     raise ValueError('missing long interval')
                 key = (name, region, tuple(gap.get('area', ())))
                 gaps[key] = gaps.get(key, 0) + 1
+                for timer, delay in gap.get('timer_events', []):
+                    if timer not in ('CLOCK', 'CURSOR') or not 0 <= delay < v:
+                        raise ValueError('invalid timer event')
+                    timers.setdefault((name, timer), []).append(delay)
             t += v
         if next(items, None) is not None:
             raise ValueError('unexpected long interval')
         changes.extend(g['intervals_ms'])
-    print(f'{len(records)} application actions verified; >=100ms by action/region/area: {gaps}')
+    print(f'{len(records)} application actions verified ({len(apps) + 1} apps); >=100ms by action/region/area: {gaps}')
+    for (name, timer), delays in timers.items():
+        print(f'{name}: {len(delays)} {timer} events inside long gaps, event-to-presentation={min(delays):.2f}–{max(delays):.2f}ms')
     for label, values in [('first response', first), ('all changes', changes), ('starting before release', dragging)]:
         if not values:
             raise ValueError('missing ' + label)
@@ -304,6 +332,12 @@ if __name__ == '__main__':
     log = 'SFOS_DOWN=28\nSFOS_UP=43\n' + '\n'.join(f'SFOS_DRAW={t} content={c} body={b} center={m}' for t, c, b, m in draws)
     event = correlate(lambda *args: log, 1, rows, 10, rows[0])
     assert event['release_ms'] == 15 / 1e6
+    timer_log = log + '\nSFOS_CURSOR_TICK=90000000\nSFOS_DRAW=150000059 content=5 body=8 center=7\nSFOS_CLOCK_TICK=170000000'
+    timed = correlate(lambda *args: timer_log, 1, rows + [(150000060, 150000065)], 10, rows[0])
+    assert timed['intervals_ms'][-1] == 150000010 / 1e6
+    assert len(timed['long_gaps'][0]['timer_events']) == 1
+    kind, delay = timed['long_gaps'][0]['timer_events'][0]
+    assert kind == 'CURSOR' and abs(delay - 60.000065) < .000001
     for invalid in (log.replace('SFOS_UP=43', ''), log.replace('SFOS_UP=43', 'SFOS_UP=27')):
         try:
             correlate(lambda *args: invalid, 1, rows, 10, rows[0])
@@ -339,7 +373,7 @@ if __name__ == '__main__':
         pass
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--verify-soak', type=Path, help='Check recorded frame times against the original presentations')
-    parser.add_argument('--verify-mixed', type=Path, help='Verify the five application sequences and their display timestamps')
+    parser.add_argument('--verify-mixed', type=Path, help='Verify application sequences and their display timestamps')
     args = parser.parse_args()
     if args.verify_soak:
         verify_soak(args.verify_soak)

@@ -297,6 +297,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     env.put("SFOS_DRAG_DISTANCE", Integer.toString(Math.max(1, Math.round(slop * QuickSurface.WIDTH / width))));
                 }
                 if (deviceChecks) env.put("SFOS_DEVICE_TESTS", "1");
+                else if (testPackage) env.put("SFOS_TRACE_TIMERS", "1");
                 network = new HostNetwork(this, work, env);
                 try { power = new HostPower(this, work, network.handler); }
                 catch (IOException | SecurityException e) { Log.w(TAG, "电池状态不可用", e); }
@@ -321,7 +322,9 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     for (String line; (line = reader.readLine()) != null;) {
                         if (deviceChecks && line.startsWith("SFOS_TOUCH_MASK="))
                             checkTouches.append(line.substring("SFOS_TOUCH_MASK=".length())).append(',');
-                        if (line.startsWith("SFOS_") || deviceChecks) Log.i(TAG, line);
+                        if (testPackage && (line.equals("SFOS_CURSOR_TICK") || line.equals("SFOS_CLOCK_TICK")))
+                            Log.i(TAG, line + "=" + System.nanoTime());
+                        else if (line.startsWith("SFOS_") || deviceChecks) Log.i(TAG, line);
                     }
                 } catch (IOException e) { if (!closing) Log.w(TAG, "Qt 日志中断", e); }
             }, "QuickLog").start();
