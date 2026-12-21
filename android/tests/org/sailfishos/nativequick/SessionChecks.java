@@ -34,12 +34,16 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /** Opt-in instrumentation. Only dispatches touch to our own Activity; the test AudioTrack is muted. */
 public final class SessionChecks extends DesktopChecks {
     public static final class PauseCover extends Activity { }
 
     private long videoDurationMs;
+    private int firstTag, lastTag, encodedFrames, seenTag;
+    private final boolean[] encodedTags = new boolean[256];
+    private final ArrayList<Long> frameTimes = new ArrayList<>();
 
     private void event(long start, int action, int... points) {
         runOnMainSync(() -> {
@@ -135,6 +139,24 @@ public final class SessionChecks extends DesktopChecks {
         } catch (IOException expected) { }
     }
 
+    // The test MP4 carries an 8-bit frame number followed by its complement. Solid colors are not valid tags.
+    private static int readTag(Bitmap image) {
+        int w = image.getWidth(), h = image.getHeight();
+        boolean rotated = h > w;
+        int height = rotated ? w * 16 / 9 : h;
+        int word = 0;
+        for (int bit = 0; bit < 16; bit++) {
+            int offset = (2 * bit + 17) * (rotated ? height : w) / 64;
+            int rgb = rotated ? image.getPixel(3 * w / 16, (h - height) / 2 + offset)
+                    : image.getPixel(offset, 13 * h / 16);
+            int lo = Math.min(Color.red(rgb), Math.min(Color.green(rgb), Color.blue(rgb)));
+            int hi = Math.max(Color.red(rgb), Math.max(Color.green(rgb), Color.blue(rgb)));
+            if (lo > 165) word |= 1 << bit;
+            else if (hi > 80) return 0;
+        }
+        return ((word & 255) ^ (word >> 8)) == 255 ? word & 255 : 0;
+    }
+
     private String checkVideo(Path path, Size size) throws IOException {
         var extractor = new MediaExtractor();
         try {
@@ -151,6 +173,19 @@ public final class SessionChecks extends DesktopChecks {
                 throw new AssertionError("duration or rotation");
             int frames = Integer.parseInt(decoder.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT));
             if (frames < 12) throw new AssertionError("too few MP4 frames: " + frames);
+            encodedFrames = frames;
+            for (int i = 0; i < frames; i += 4) {
+                var batch = decoder.getFramesAtIndex(i, Math.min(4, frames - i));
+                if (batch == null || batch.size() != Math.min(4, frames - i)) throw new AssertionError("MP4 frame batch " + i);
+                for (var sample : batch) {
+                    int tag = readTag(sample);
+                    sample.recycle();
+                    if (tag <= lastTag) throw new AssertionError("unordered MP4 frame tags " + lastTag + " -> " + tag);
+                    if (firstTag == 0) firstTag = tag;
+                    encodedTags[tag] = true;
+                    lastTag = tag;
+                }
+            }
             for (int i = 0; i < 2; i++) {
                 var frame = decoder.getFrameAtIndex(i == 0 ? 1 : frames - 2);
                 if (frame == null) throw new AssertionError("MP4 decode");
@@ -180,7 +215,7 @@ public final class SessionChecks extends DesktopChecks {
             long start = 0;
             var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
             var marker = new android.graphics.Paint();
-            marker.setColor(Color.WHITE);
+            int sequence = 0;
             try {
                 while (true) {
                     int cmd = in.read();
@@ -191,7 +226,16 @@ public final class SessionChecks extends DesktopChecks {
                             try {
                                 long elapsed = SystemClock.elapsedRealtime() - start;
                                 canvas.drawColor(elapsed < 1000 ? Color.RED : elapsed >= 1950 && elapsed < 2750 ? Color.BLUE : Color.GREEN);
+                                marker.setColor(Color.WHITE);
                                 if (elapsed >= 1000) canvas.drawRect(0, 0, size.getWidth() / 4f, size.getHeight() / 4f, marker);
+                                if (++sequence > 255) throw new AssertionError("video tag overflow");
+                                int word = sequence | ((255 ^ sequence) << 8);
+                                float step = size.getWidth() / 32f;
+                                for (int bit = 0; bit < 16; bit++) {
+                                    marker.setColor((word & (1 << bit)) != 0 ? Color.WHITE : Color.BLACK);
+                                    canvas.drawRect((8 + bit) * step, size.getHeight() * .8f, (9 + bit) * step,
+                                            size.getHeight() * .825f, marker);
+                                }
                             } finally { surface.unlockCanvasAndPost(canvas); }
                         }
                         SystemClock.sleep(33);
@@ -253,6 +297,20 @@ public final class SessionChecks extends DesktopChecks {
         }
     }
 
+    private void awaitMovie(String stage, BooleanSupplier matches) throws Exception {
+        await(stage, () -> {
+            long now = SystemClock.elapsedRealtimeNanos();
+            int tag = readTag(frame);
+            // The first image could still be the static poster. Only later IDs establish motion.
+            if (tag > firstTag && tag != seenTag) {
+                if (tag < seenTag || !encodedTags[tag]) throw new AssertionError("unexpected screen tag " + seenTag + " -> " + tag);
+                frameTimes.add(now);
+                seenTag = tag;
+            }
+            return matches.getAsBoolean();
+        }, 4);
+    }
+
     private void checkGalleryUi() throws Exception {
         openDrawer();
         gesture(223, 53, 223, 53, 55);
@@ -268,12 +326,26 @@ public final class SessionChecks extends DesktopChecks {
         await("full-screen red poster", () -> count(100, 95, 260, 185, red) > 11000 && count(100, 540, 260, 630, red) > 11000);
         report.putString("galleryUi", "original categories, video grid and full-screen poster verified");
         SystemClock.sleep(350);
+        await("poster and play button before start", () -> count(35, 160, 325, 560, red) > 80000
+                && count(160, 330, 200, 390, WHITE) > 140);
         gesture(180, 360, 180, 360, 55);
+        long playRelease = SystemClock.elapsedRealtimeNanos();
         Pixel green = (r, g, b) -> g > 137 && r < 80 && b < 80;
-        await("decoded green video", () -> count(35, 160, 325, 560, green) > 80000);
-        await("clockwise video marker", () -> count(278, 58, 351, 188, WHITE) > 8100);
-        await("decoded blue video", () -> count(35, 160, 325, 560, (r, g, b) -> b > 165 && r < 80 && g < 80) > 80000);
-        await("green end frame", () -> count(35, 160, 325, 560, green) > 80000 && count(160, 330, 200, 390, WHITE) > 140);
+        awaitMovie("decoded green video", () -> count(35, 160, 325, 560, green) > 80000);
+        awaitMovie("clockwise video marker", () -> count(278, 58, 351, 188, WHITE) > 8100);
+        awaitMovie("decoded blue video", () -> count(35, 160, 325, 560, (r, g, b) -> b > 165 && r < 80 && g < 80) > 80000);
+        awaitMovie("green end frame", () -> count(35, 160, 325, 560, green) > 80000 && count(160, 330, 200, 390, WHITE) > 140);
+        int n = frameTimes.size();
+        if (n < 2 || n >= encodedFrames) throw new AssertionError("missing or extra video samples: " + n);
+        var gaps = new ArrayList<Long>();
+        for (int i = 1; i < n; i++) gaps.add(frameTimes.get(i) - frameTimes.get(i - 1));
+        gaps.sort(null);
+        report.putString("movieTiming", "PixelCopy distinct after poster=" + n + "/" + (encodedFrames - 1)
+                + ", first movement ms=" + (frameTimes.get(0) - playRelease) / 1e6
+                + ", span ms=" + (frameTimes.get(n - 1) - frameTimes.get(0)) / 1e6
+                + ", p95/max ms=" + gaps.get((int)Math.ceil(gaps.size() * .95) - 1) / 1e6 + "/" + gaps.get(n - 2) / 1e6);
+        if (n * 10 < (encodedFrames - 1) * 9 || seenTag < lastTag - 1 || gaps.get(n - 2) >= 100_000_000L)
+            throw new AssertionError("video cadence or coverage");
         gesture(180, 360, 180, 360, 55);
         await("replay from beginning", () -> count(35, 160, 325, 560, red) > 80000 && count(160, 330, 200, 390, WHITE) < 30);
         await("replay advanced", () -> count(35, 160, 325, 560, green) > 80000);

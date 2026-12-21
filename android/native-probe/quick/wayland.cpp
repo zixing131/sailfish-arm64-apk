@@ -179,17 +179,27 @@ void configureCommands() {
     replace(overlay, "Settings.refreshMaxFileSize()", "maxVideoBytes = recordingStorage.available()");
     replace(overlay, "_startTime = clock.time", "_startTime = clock.time\n                maxVideoBytes = recordingStorage.available()");
     // Give only the thumbnail delegates a session-local JPEG. Playback and file actions keep the original URL.
+    const QByteArray cameraVideo = R"qml(/^file:.*\/Videos\/Camera\/[0-9]{8}_[0-9]{6}_[0-9]{3}\.mp4$/)qml";
     auto poster = [&](const QString &path, const QByteArray &item) {
         const QByteArray url = item + (item == "model" ? ".url" : ".source");
         const QByteArray type = item + ".mimeType";
         replace(path, "source: " + url + "\n" + (item == "model" ? "            " : "        ") + "mimeType: " + type,
-                "readonly property bool localVideo: " + type + " === 'video/mp4' && /^file:.*\\/Videos\\/Camera\\/[0-9]{8}_[0-9]{6}_[0-9]{3}\\.mp4$/.test(String(" + url + "))\n"
+                "readonly property bool localVideo: " + type + " === 'video/mp4' && " + cameraVideo + ".test(String(" + url + "))\n"
                 "        source: localVideo ? '" + rootUrl + "/' + String(" + url + ").split('/').pop() + '.jpg' : " + url + "\n"
                 "        mimeType: localVideo ? 'image/jpeg' : " + type);
     };
     poster("usr/share/jolla-gallery/pages/GalleryMediaIcon.qml", "model");
     poster("usr/lib64/qt5/qml/Sailfish/Gallery/ThumbnailImage.qml", "thumbnailBase");
     poster("usr/lib64/qt5/qml/Sailfish/Gallery/VideoPoster.qml", "root");
+    // Prepare only the selected full-screen clip. Keep its poster until playback, without starting audio.
+    const QString viewer = "usr/share/jolla-gallery/pages/FlickableImageView.qml";
+    replace(viewer, "property bool autoPlay", "property bool autoPlay\n"
+            "    readonly property bool privateVideo: !!currentItem && !currentItem.isImage && "
+            + cameraVideo + ".test(String(currentItem.source))");
+    replace(viewer, "active: false", "active: root.privateVideo && !root.moving && Qt.application.active");
+    replace(viewer, "autoPlay: root.autoPlay", "autoPlay: root.autoPlay\n                autoLoad: root.privateVideo");
+    replace(viewer, "loaded: player && player.loaded",
+            "loaded: player && player.loaded && player.playbackState !== MediaPlayer.StoppedState");
     // The Android device has no Sailfish hardware profile. Let the real battery reading determine visibility.
     replace("usr/lib64/qt5/qml/Sailfish/Lipstick/BatteryStatusIndicator.qml",
             "visible: deviceInfo.hasFeature(DeviceInfo.FeatureBattery)", "visible: batteryStatus.chargePercentage >= 0");

@@ -21,7 +21,7 @@ import java.util.function.BooleanSupplier;
 abstract class DesktopChecks extends Instrumentation {
     QuickActivity activity;
     private final int[] pixels = new int[360 * 720];
-    private final Bitmap frame = Bitmap.createBitmap(360, 720, Bitmap.Config.ARGB_8888);
+    final Bitmap frame = Bitmap.createBitmap(360, 720, Bitmap.Config.ARGB_8888);
     final Bundle report = new Bundle();
     long start;
 
@@ -46,6 +46,10 @@ abstract class DesktopChecks extends Instrumentation {
     }
 
     void await(String stage, BooleanSupplier matches) throws Exception {
+        await(stage, matches, 20);
+    }
+
+    void await(String stage, BooleanSupplier matches, int pollMs) throws Exception {
         var screen = activity.screen;
         var handler = new Handler(Looper.getMainLooper());
         long deadline = SystemClock.elapsedRealtime() + 12000;
@@ -64,7 +68,7 @@ abstract class DesktopChecks extends Instrumentation {
                     }
                 } else if (status != PixelCopy.ERROR_SOURCE_NO_DATA) throw new AssertionError("PixelCopy: " + status);
             }
-            SystemClock.sleep(20);
+            SystemClock.sleep(pollMs);
         }
         throw new AssertionError("screen did not reach " + stage);
     }

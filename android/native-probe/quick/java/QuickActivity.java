@@ -225,6 +225,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_CANCEL || rect.isEmpty()) {
             touch.cancel();
+            if (ticks.availablePermits() == 0) ticks.release();
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN) {
@@ -423,9 +424,11 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             boolean started = false;
             try (var in = new DataInputStream(new BufferedInputStream(process.getInputStream()));
                  var out = process.getOutputStream()) {
+                boolean pending = false;
                 while (!closing) {
-                    ticks.acquire();
-                    touch.write(request, desktop ? keyguard : 0);
+                    // A quick press and release can share one wakeup. Send both packets without waiting for another vsync.
+                    if (!pending) ticks.acquire();
+                    pending = touch.write(request, desktop ? keyguard : 0);
                     out.write(request.array());
                     out.flush();
                     if (desktop) {

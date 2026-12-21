@@ -49,10 +49,11 @@ public final class NativeTouch {
         queue.add(words);
     }
 
-    public synchronized void write(ByteBuffer buffer, int keyguard) {
+    public synchronized boolean write(ByteBuffer buffer, int keyguard) {
         int[] words = queue.poll();
         buffer.clear();
         buffer.putInt((keyguard << 8) | (words == null ? 0 : words[0]));
         for (int i = 1; i <= TouchSlots.MAX; i++) buffer.putInt(words == null ? 0 : words[i]);
+        return !queue.isEmpty();
     }
 }
