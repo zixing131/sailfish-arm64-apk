@@ -2,6 +2,7 @@ package org.sailfishos.nativequick;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.graphics.ImageDecoder;
 import android.graphics.ImageFormat;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -31,8 +32,10 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -47,6 +50,9 @@ import java.util.concurrent.TimeUnit;
 
 /** Private Camera2 channel: preview (0), JPEG (1), record (2), stop (3), silent record (4), focus (5), unlock (6). */
 final class HostCamera implements AutoCloseable {
+    private static final int PHOTO_PIXELS = 13_000_000;
+    private static final DateTimeFormatter CAPTURE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS", Locale.ROOT);
+
     private static final class Lens {
         String id;
         int face, rotation;
@@ -83,7 +89,7 @@ final class HostCamera implements AutoCloseable {
                 lens.face = face == CameraCharacteristics.LENS_FACING_BACK ? 1 : face == CameraCharacteristics.LENS_FACING_FRONT ? 2 : 0;
                 lens.rotation = rotation;
                 lens.preview = size(map.getOutputSizes(ImageFormat.YUV_420_888), 640 * 480);
-                lens.photo = size(map.getOutputSizes(ImageFormat.JPEG), 13_000_000);
+                lens.photo = size(map.getOutputSizes(ImageFormat.JPEG), PHOTO_PIXELS);
                 int[] modes = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
                 if (modes != null) for (int mode : modes) {
                     if (mode == CaptureRequest.CONTROL_AF_MODE_AUTO) lens.autoFocus = true;
@@ -171,7 +177,7 @@ final class HostCamera implements AutoCloseable {
                 try { stream.run(lenses.get(index)); }
                 finally { stream.stop(); current = null; }
             } catch (Exception e) {
-                if (!closing && activity.cameraForeground()) Log.w(QuickActivity.TAG, "相机会话已中断", e);
+                if (!closing && activity.cameraForeground()) Log.w(QuickActivity.TAG, "相机会话已中断: " + e.getClass().getSimpleName());
             }
         }
     }
@@ -297,6 +303,7 @@ final class HostCamera implements AutoCloseable {
                                 if (!active()) return;
                                 if (command == 0) {
                                     if (!sendPreview(preview, yuv, out, focus)) return;
+                                    if (clip != null) clip.checkMicrophone();
                                 } else if ((command == 5 || command == 6) && clip == null && lens.autoFocus) {
                                     if (focus != null) {
                                         repeating.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
@@ -385,22 +392,46 @@ final class HostCamera implements AutoCloseable {
         }
     }
 
-    static String save(Path home, java.nio.ByteBuffer data) throws IOException {
-        if (data.remaining() < 4 || data.get(data.position()) != (byte)0xff || data.get(data.position() + 1) != (byte)0xd8)
+    static void discard(Path temp, Throwable failure) {
+        try { Files.deleteIfExists(temp); }
+        catch (IOException | RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+    }
+
+    // Only called for complete captures. If renaming fails, keep the private temporary file for recovery.
+    static Path publish(Path temp, String extension, LocalDateTime time) throws IOException {
+        // Qt only accepts millisecond timestamps. Never replace an earlier capture on a clock collision.
+        for (int i = 0; i < 1000; i++) {
+            var name = CAPTURE_TIME.format(time.plusNanos(i * 1_000_000L)) + extension;
+            try { return Files.move(temp, temp.resolveSibling(name)); }
+            catch (FileAlreadyExistsException collision) { /* Try the next millisecond. */ }
+        }
+        throw new IOException("No free capture name");
+    }
+
+    static String save(Path home, ByteBuffer data) throws IOException {
+        var jpeg = data.slice();
+        int n = jpeg.remaining();
+        if (n < 6 || jpeg.getShort(0) != (short)0xffd8 || jpeg.get(2) != (byte)0xff || jpeg.getShort(n - 2) != (short)0xffd9)
             throw new IOException("Invalid JPEG");
+        // ImageDecoder rejects partial images by default. Sample the whole frame without allocating a full-size bitmap.
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(jpeg.duplicate()), (decoder, info, source) -> {
+            var size = info.getSize();
+            if ((long)size.getWidth() * size.getHeight() > PHOTO_PIXELS) throw new IllegalArgumentException("Oversized JPEG");
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            decoder.setTargetSampleSize(8);
+        }).recycle();
         var root = home.toRealPath();
         var dir = Files.createDirectories(root.resolve("Pictures/Camera")).toRealPath();
         if (!dir.equals(root.resolve("Pictures/Camera"))) throw new IOException("Unexpected photo directory");
-        String name = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS'.jpg'", Locale.ROOT));
         var temp = Files.createTempFile(dir, ".capture-", ".tmp");
-        try {
-            try (var file = FileChannel.open(temp, StandardOpenOption.WRITE)) {
-                while (data.hasRemaining()) file.write(data);
-                file.force(true);
-            }
-            Files.move(temp, dir.resolve(name));
-            return name;
-        } finally { Files.deleteIfExists(temp); }
+        try (var file = FileChannel.open(temp, StandardOpenOption.WRITE)) {
+            while (jpeg.hasRemaining()) file.write(jpeg);
+            file.force(true);
+        } catch (IOException | RuntimeException e) {
+            discard(temp, e);
+            throw e;
+        }
+        return publish(temp, ".jpg", LocalDateTime.now()).getFileName().toString();
     }
 
     void pause() {

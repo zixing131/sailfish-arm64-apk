@@ -111,10 +111,27 @@ public final class SessionChecks extends DesktopChecks {
         var bytes = new ByteArrayOutputStream();
         if (!pixels.compress(Bitmap.CompressFormat.JPEG, 95, bytes)) throw new AssertionError("JPEG encode");
         testPhoto = bytes.toByteArray();
-        String name = HostCamera.save(root, ByteBuffer.wrap(testPhoto));
+        var padded = ByteBuffer.allocateDirect(testPhoto.length + 8);
+        padded.putInt(0x12345678).put(testPhoto).putInt(0x76543210);
+        padded.position(4).limit(4 + testPhoto.length);
+        String name = HostCamera.save(root, padded);
+        if (padded.position() != 4 || padded.limit() != 4 + testPhoto.length) throw new AssertionError("JPEG buffer range changed");
         if (!name.matches("[0-9]{8}_[0-9]{6}_[0-9]{3}[.]jpg")) throw new AssertionError("unexpected JPEG name");
         var directory = root.resolve("Pictures/Camera");
-        var saved = BitmapFactory.decodeFile(directory.resolve(name).toString());
+        // Valid SOI and EOI, but the APP0 length is smaller than its own length field.
+        var corrupt = ByteBuffer.allocate(8).putInt(0xffd8ffe0).putInt(0x0001ffd9).flip();
+        for (var invalid : new ByteBuffer[]{ByteBuffer.allocate(4), corrupt}) {
+            try {
+                HostCamera.save(root, invalid);
+                throw new AssertionError("Invalid JPEG accepted");
+            } catch (IOException expected) { }
+        }
+        var file = directory.resolve(name);
+        try (var entries = Files.list(directory)) {
+            if (entries.anyMatch(path -> !path.equals(file))) throw new AssertionError("Unexpected JPEG or temporary file");
+        }
+        if (!java.util.Arrays.equals(Files.readAllBytes(file), testPhoto)) throw new AssertionError("JPEG bytes changed");
+        var saved = BitmapFactory.decodeFile(file.toString());
         // The model must ignore non-camera names, incomplete files and links, even to a valid fixture.
         Files.copy(directory.resolve(name), directory.resolve("unrelated.jpg"));
         Files.write(directory.resolve("20000101_000000_000.jpg"), new byte[]{1, 2, 3});
@@ -126,10 +143,6 @@ public final class SessionChecks extends DesktopChecks {
             Files.delete(directory.resolve("20000101_000000_001.jpg"));
             Files.delete(directory.resolve(name));
         }
-        try {
-            HostCamera.save(root, ByteBuffer.allocate(4));
-            throw new AssertionError("invalid JPEG header accepted");
-        } catch (IOException expected) { }
     }
 
     // The test MP4 carries an 8-bit frame number followed by its complement. Solid colors are not valid tags.

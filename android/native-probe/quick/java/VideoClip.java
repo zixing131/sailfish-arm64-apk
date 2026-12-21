@@ -2,29 +2,33 @@ package org.sailfishos.nativequick;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaRecorder;
 import android.os.Build;
+import android.os.SystemClock;
+import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
+import android.widget.Toast;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
-import java.util.Locale;
 
 /** A foreground recording. Only the host chooses paths, and only a finalized MP4 becomes visible. */
 final class VideoClip implements AutoCloseable {
     static final int FPS = 30, BITRATE = 12_000_000;
+    private final QuickActivity activity;
     private final Path temp;
     private final boolean audio;
     private final MediaRecorder recorder;
     private Surface surface;
-    private boolean started, released;
+    private boolean started, released, warnedMuted;
+    private long nextMicCheck;
     long durationMs;
 
     static Size supportedSize(Size[] choices) {
@@ -44,11 +48,16 @@ final class VideoClip implements AutoCloseable {
         return selected;
     }
 
-    @SuppressWarnings("deprecation") // Android 11 has no MediaRecorder(Context) constructor.
-    VideoClip(QuickActivity activity, Path home, Size size, int rotation, boolean audio) throws IOException {
+    private void requireMicrophone() {
         if (audio && (!activity.cameraForeground() || activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED)) throw new SecurityException("Microphone unavailable");
+    }
+
+    @SuppressWarnings("deprecation") // Android 11 has no MediaRecorder(Context) constructor.
+    VideoClip(QuickActivity activity, Path home, Size size, int rotation, boolean audio) throws IOException {
+        this.activity = activity;
         this.audio = audio;
+        requireMicrophone();
         Path root = home.toRealPath();
         Path dir = Files.createDirectories(root.resolve("Videos/Camera")).toRealPath();
         if (!dir.equals(root.resolve("Videos/Camera"))) throw new IOException("Unexpected video directory");
@@ -78,7 +87,7 @@ final class VideoClip implements AutoCloseable {
             surface = recorder.getSurface();
         } catch (IOException | RuntimeException error) {
             release();
-            if (file != null) Files.deleteIfExists(file);
+            if (file != null) HostCamera.discard(file, error);
             throw error;
         }
     }
@@ -90,36 +99,86 @@ final class VideoClip implements AutoCloseable {
         recorder.setOnInfoListener((r, what, extra) -> {
             if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) interrupted.run();
         });
+        requireMicrophone();
         recorder.start();
         started = true;
+        checkMicrophone();
+    }
+
+    private void notifyUser(String message) {
+        activity.runOnUiThread(() -> {
+            if (activity.cameraForeground()) Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
+        });
+    }
+
+    // Only query this recording during foreground preview. An audio track alone says nothing about audibility.
+    void checkMicrophone() {
+        if (!audio || !started || warnedMuted || SystemClock.elapsedRealtime() < nextMicCheck) return;
+        nextMicCheck = SystemClock.elapsedRealtime() + 1000;
+        if (!activity.cameraForeground()) return;
+        try {
+            var config = recorder.getActiveRecordingConfiguration();
+            if ((config != null && config.isClientSilenced()) || activity.getSystemService(AudioManager.class).isMicrophoneMute()) {
+                warnedMuted = true;
+                notifyUser("系统已将麦克风静音，本段录像可能部分或全部无声");
+            }
+        } catch (RuntimeException ignored) { } // Optional status may be unavailable on this device.
     }
 
     private void release() {
         released = true;
         try { recorder.release(); }
-        finally { if (surface != null) surface.release(); }
+        catch (RuntimeException e) { Log.w(QuickActivity.TAG, "录像器释放失败"); }
+        if (surface != null) {
+            try { surface.release(); }
+            catch (RuntimeException e) { Log.w(QuickActivity.TAG, "录像表面释放失败"); }
+        }
+    }
+
+    static boolean needsAudioWarning(long duration, boolean hasVideo, boolean requestedAudio, boolean hasAudio) throws IOException {
+        if (duration <= 0 || !hasVideo || (!requestedAudio && hasAudio)) throw new IOException("Invalid MP4 tracks");
+        return requestedAudio && !hasAudio;
+    }
+
+    private boolean inspectRecording() throws IOException {
+        var metadata = new MediaMetadataRetriever();
+        try {
+            metadata.setDataSource(temp.toString());
+            durationMs = Long.parseLong(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+            boolean hasVideo = "yes".equals(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
+            boolean hasAudio;
+            try { hasAudio = "yes".equals(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)); }
+            catch (RuntimeException e) {
+                if (!audio) throw e; // Never publish an unverified silent recording.
+                hasAudio = false;
+            }
+            return needsAudioWarning(durationMs, hasVideo, audio, hasAudio);
+        } finally {
+            // A cleanup failure must not invalidate a clip whose metadata was already verified.
+            try { metadata.release(); }
+            catch (IOException | RuntimeException e) { Log.w(QuickActivity.TAG, "录像元数据读取器释放失败"); }
+        }
     }
 
     Path finish() throws IOException {
         if (!started || released) throw new IOException("No recording in progress");
+        nextMicCheck = 0; // A short clip may end before the first active configuration reached preview.
+        checkMicrophone();
         started = false;
         RuntimeException stopError = null;
         try { recorder.stop(); }
         catch (RuntimeException e) { stopError = e; } // Android may already have stopped at the file size limit.
         finally { release(); }
-        try (var metadata = new MediaMetadataRetriever()) {
-            metadata.setDataSource(temp.toString());
-            durationMs = Long.parseLong(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
-            if (durationMs <= 0 || !"yes".equals(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))
-                    || audio != "yes".equals(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)))
-                throw new IOException("Incomplete MP4");
-        } catch (IOException | RuntimeException e) {
+        boolean warn;
+        try { warn = inspectRecording(); }
+        catch (IOException | RuntimeException e) {
             if (stopError != null) e.addSuppressed(stopError);
-            Files.deleteIfExists(temp);
+            HostCamera.discard(temp, e);
             throw new IOException("Recording could not be finalized", e);
         }
-        String name = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS'.mp4'", Locale.ROOT));
-        return Files.move(temp, temp.resolveSibling(name));
+        Path file = HostCamera.publish(temp, ".mp4", LocalDateTime.now());
+        if (warn) notifyUser("视频已保存，未检测到音轨，可能无声");
+        return file;
     }
 
     @Override public void close() throws IOException {
