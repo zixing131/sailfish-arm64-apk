@@ -92,11 +92,13 @@ Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`�
 
 点击 `Pair or manage in Android`、搜索菜单或已配对设备会打开 Android 蓝牙设置，由操作者选择设备和确认配对、连接或移除。应用不申请扫描权限，不自行开启发现或更改配对。WLAN 开关仍交给 Android 的 WLAN 面板。只接受来自本次 `jolla-settings` 进程、前台解锁且刚发生触摸的请求。测试包将请求记录为 `SFOS_RADIO_TEST_BLOCKED`，不打开系统界面。测试包验证 BluezQt 管理器初始化和设备列表为空，不允许读取手机的配对名单。
 
-`build.sh` 还会生成仅用于编译机的 `tools/bluez-test`，不打入 APK。在已设置匹配的 Qt 库路径和 QML 导入目录的 ARM64 构建环境下使用 `dbus-run-session -- tools/bluez-test --private-test-bus`。它使用独立的临时总线、模拟的适配器状态和合成设备记录，检查原版 BluezQt 的配对列表、名称及连接更新、移除、损坏记录拒绝。它不操作真实适配器，不能代替配对和重连测试。
+`build.sh` 还会生成仅用于编译机的 `tools/bluez-test`，不打入 APK。在已设置匹配的 Qt 库路径和 QML 导入目录的 ARM64 构建环境下使用 `dbus-run-session -- tools/bluez-test --private-test-bus`。它使用独立的临时总线、模拟的适配器状态和合成设备记录，检查原版 BluezQt 的配对列表、名称及连接更新、移除、损坏记录拒绝。它还用同一套原版 ConnMan QML 组件检查 Wi-Fi、并存的移动数据、蜂窝默认路由、未验证的移动数据、VPN、掉线和恢复。这些输入是测试数据，不操作真实适配器或切换网络，不能代替外设和蜂窝实测。
 
 ### 输入、网络、音频和相机自检
 
 桌面 APK 使用 Android 网络、网络状态及 Wi-Fi 状态权限；普通图形测试不需要。`HostNetwork` 监听默认网络、无线开关和飞行模式，将网络类型、校验状态和可用的信号强度写入会话私有目录。私有设备总线上的 `net.connman` 只读适配器向原版设置和桌面发布状态及变更，不保存无线网络名称、密码或地址，不代替 Android 扫描、连接或切换网络。Qt 子进程的主机名查询通过应用私有 socket 转交 Android 当前网络，使用 Android 信任的证书颁发机构，不关闭 TLS 校验。原版 Qt 音频插件通过私有 PulseAudio socket 和 FIFO 输出 48 kHz 双声道 PCM16，不向外部监听，不打开麦克风。普通包不包含仪器测试组件和自检程序。
+
+移动网络页面在无客体调制解调器时，显示 Android 的默认路由以及已观测到的辅助移动数据连接。只被动订阅网络变化：蜂窝网络同时满足可访问互联网、通过 Android 验证、未暂停且应用未被阻止时，才计为可用的辅助连接。它不会抢占默认路由或主动启用数据。`Internet settings in Android` 由操作者在系统面板选择网络；自检包会拦截该请求。`SessionChecks` 的 `cellular` 结果分别标明默认、辅助或未观测到；只有默认路由是蜂窝时，当前 HTTPS 检查才能用作蜂窝路径的证据。它不提供电话、短信或 SIM 管理。
 
 `audiocheck` 使用旗鱼 `QAudioOutput` 送入 24,000 帧。测试用私有 Activity 触发前后台切换，分别检查前台、暂停、恢复时到达管道的非零音频帧和静音 AudioTrack 播放头增量。暂停时应仍有管道输入、但释放音频焦点和播放器，播放头增量为零。设置静音失败时中止，不以可听声音继续测试。
 

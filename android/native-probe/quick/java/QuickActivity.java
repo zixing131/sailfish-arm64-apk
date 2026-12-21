@@ -142,7 +142,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             return;
         }
         try {
-            if (message == -2) startActivity(new Intent(Settings.Panel.ACTION_WIFI));
+            if (message == -6) startActivity(new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY));
+            else if (message == -2) startActivity(new Intent(Settings.Panel.ACTION_WIFI));
             else if (message == -4) startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
             else if (android.os.Build.VERSION.SDK_INT >= 31 && HostNetwork.bluetooth(this) == 1)
                 requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 2);
@@ -339,7 +340,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     if (desktop) {
                         int message = in.readInt();
                         if (message == -1) continue;
-                        if (message >= -5 && message <= -2) {
+                        if (message >= -6 && message <= -2) {
                             runOnUiThread(() -> openRadio(message));
                             continue;
                         }

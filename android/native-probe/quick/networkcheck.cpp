@@ -44,6 +44,8 @@ int main(int argc, char **argv) {
             readonly property int btState: !bluetooth.available ? 0 : !adapters ? 1 : bluetooth.powered ? 3 : 2
             readonly property bool btMatches: !adapters || (adapters === 1 && BluezQt.Manager.adapters[0].powered === bluetooth.powered)
             readonly property string routeType: defaultRoute ? defaultRoute.type : ""
+            property NetworkTechnology cellular: NetworkTechnology { path: Connman.cellularTechnologyPath }
+            readonly property bool mobileConnected: cellular.available && cellular.powered && cellular.connected
             property NetworkTechnology radio: NetworkTechnology { path: Connman.wifiTechnologyPath }
             readonly property bool wifiActive: radio.available && radio.powered && radio.connected
                                                && connectedWifi != null && connectedWifi.connected
@@ -62,6 +64,9 @@ int main(int argc, char **argv) {
     if (!manager->property("valid").toBool() || !manager->property("connected").toBool()
             || (state != "online" && state != "ready") || route.isEmpty()
             || (route == "wifi" && !manager->property("wifiActive").toBool())) return 6;
+    const bool mobile = manager->property("mobileConnected").toBool();
+    if (route == "cellular" && !mobile) return 9;
+    fprintf(stderr, "SFOS_CELLULAR=%d default=%d\n", int(mobile), int(route == "cellular"));
     fprintf(stderr, "SFOS_BLUETOOTH_STATE=%d adapters=%d\n", manager->property("btState").toInt(), manager->property("adapters").toInt());
     auto *bluez = manager->property("bluez").value<QObject *>();
     if (!bluez || !bluez->property("initialized").toBool() || !bluez->property("operational").toBool()

@@ -58,7 +58,8 @@ public:
     QString introspect(const QString &) const override {
         return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"Open\">"
                               "<arg type=\"s\" direction=\"in\"/></method><method name=\"Wifi\"/>"
-                              "<method name=\"Bluetooth\"/><method name=\"ManageBluetooth\"/><method name=\"PairedDevices\"/></interface>");
+                              "<method name=\"Bluetooth\"/><method name=\"ManageBluetooth\"/><method name=\"PairedDevices\"/>"
+                              "<method name=\"Internet\"/></interface>");
     }
     bool handleMessage(const QDBusMessage &message, const QDBusConnection &bus) override {
         if (message.interface() != "org.sailfishos.NativeQuick") return false;
@@ -66,7 +67,8 @@ public:
         if (method == "Open" && message.signature() == "s") {
             if (!open(message.arguments().first().toString())) return false;
         } else if (message.arguments().isEmpty()) {
-            static const QMap<QString, int> requests{{"Wifi", -2}, {"Bluetooth", -3}, {"ManageBluetooth", -4}, {"PairedDevices", -5}};
+            static const QMap<QString, int> requests{{"Wifi", -2}, {"Bluetooth", -3}, {"ManageBluetooth", -4},
+                                                      {"PairedDevices", -5}, {"Internet", -6}};
             if (!requests.contains(method)) return false;
             const auto pid = bus.interface()->servicePid(message.service());
             if (!pid.isValid() || !radio(pid.value(), requests.value(method))) return false;
@@ -244,6 +246,39 @@ void configureCommands() {
     replace(bluetooth, "root._connectToDevice(deviceObj)", "hostRadio.call('ManageBluetooth', [])");
     replace("usr/lib64/qt5/qml/Sailfish/Bluetooth/BluetoothDeviceColumnView.qml", "text: model.FriendlyName",
             "textFormat: Text.PlainText\n                text: model.FriendlyName");
+    // Android owns the SIMs. Report the real data route instead of claiming that no SIM is installed.
+    const QString mobile = "usr/share/jolla-settings/pages/mobile/mainpage.qml";
+    replace(mobile, "import Connman 0.2", "import Connman 0.2\nimport Nemo.DBus 2.0");
+    replace(mobile, "id: root", "id: root" + hostRadio + R"qml(
+    NetworkManager { id: androidNetwork }
+    NetworkTechnology { id: cell; path: Connman.cellularTechnologyPath }
+    readonly property bool hostModems: !modemManager.availableModems || modemManager.availableModems.length === 0
+    readonly property bool mobileDefault: !!androidNetwork.defaultRoute && androidNetwork.defaultRoute.type === 'cellular')qml");
+    replace(mobile, "contentHeight: content.height", "contentHeight: root.hostModems ? mobileStatus.height : content.height");
+    replace(mobile, "visible: true", "visible: !root.hostModems");
+    replace(mobile, "id: mainPlaceholder", "id: mainPlaceholder\n            visible: !root.hostModems");
+    replace(mobile, "id: content", "id: content\n            visible: !root.hostModems");
+    replace(mobile, "        SimViewPlaceholder {", R"qml(        Column {
+            id: mobileStatus
+            visible: root.hostModems
+            width: parent.width
+            spacing: Theme.paddingLarge
+            PageHeader { title: qsTrId("settings_network-he-mobile_network") }
+            InfoLabel {
+                text: root.mobileDefault ? (androidNetwork.globalState === NetworkManager.OnlineState
+                    ? "Mobile data is the default Internet connection"
+                    : "Mobile data is the default route, Internet access not validated")
+                    : cell.available && cell.connected ? "Mobile data available, not the default connection"
+                    : "No validated mobile data connection reported by Android"
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Internet settings in Android"
+                enabled: AccessPolicy.mobileNetworkSettingsEnabled
+                onClicked: hostRadio.call('Internet', [])
+            }
+        }
+        SimViewPlaceholder {)qml");
     const QString wlan = "usr/share/jolla-settings/pages/wlan/mainpage.qml";
     replace(wlan, "id: mainPage", "id: mainPage\n    NetworkManager { id: androidNetwork }" + hostRadio);
     replace(wlan, "wifiTechnology.powered = !wifiTechnology.powered", "hostRadio.call('Wifi', [])");

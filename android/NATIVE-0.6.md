@@ -323,6 +323,12 @@ Android 电池广播和省电模式通过私有 MCE 设备服务提供给原版�
 
 `--boot-test` 使用独立的 `org.sailfishos.nativeboot` 数据目录和无 Activity 的仪器入口。与日常包共用启动准备、锁屏状态检查和双缓冲映射代码，核对了 436 个原生文件和资源的逐字节一致性，并在 JVM 验证了三种像素布局。首次向设备安装该测试包的命令在 44.5 秒后超时，包管理器没有列出该包。此轮仅完成构建、签名、对齐、安装包内容和主机测试，尚无该测试的手机启动结果。旧回归会话未被主动终止。
 
+#### 蜂窝数据与默认路由
+
+`HostNetwork` 使用 Android 的被动网络回调区分默认路由和额外可用的移动数据连接。私有 ConnMan 只发布一个默认服务，辅助蜂窝连接只影响技术状态。未新增电话或定位权限，不请求 Android 开启蜂窝网络。无客体调制解调器时，移动网络页提供实际连接状态和 Android 互联网面板入口；电话、短信和 SIM 管理仍未接入。
+
+独立总线测试曾发现，ConnmanQt 会把 `vpn_` 开头的服务视为叠加在另一条服务上的 VPN，在只有一条 Android 默认路由时返回空路由。现在只调整私有服务标识，保留 `vpn` 类型、Android 默认路由和 DNS 处理。ARM64 原版 ConnMan QML 组件已验证 Wi-Fi → 辅助蜂窝并存 → 蜂窝默认 → 未验证 → VPN → 蜂窝消失 → 离线 → Wi-Fi 恢复；原版移动网络页通过 Qt 编译检查。这是注入网络状态的组件测试，不是手机蜂窝、断网重连或真实 VPN 传输验收。
+
 ## 4. 仓库边界与回退
 
 - 可复用入口：`android/src/main/java/org/sailfishos/vmprobe/`、`android/native/sfos_gpu.c`、`guest/build-stage2-rootfs.sh`、`guest/configure-desktop.sh`。`overlay/ubuntu/usr/local/bin/sailfish-session` 只作 Linux 容器设计参考，不能照搬其宿主权限与设备绑定。

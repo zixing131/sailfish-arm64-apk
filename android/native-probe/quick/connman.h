@@ -55,13 +55,15 @@ class Connman final : public QDBusVirtualObject {
         const auto bytes = file.read(5);
         if (bytes.size() != 4) return;
         const uchar kind = bytes.at(0), flags = bytes.at(1), strength = bytes.at(2), bluetooth = bytes.at(3);
-        if (kind > 6 || flags > 15 || (strength > 100 && strength != 255) || bluetooth > 3) return;
+        if (kind > 6 || flags > 31 || (strength > 100 && strength != 255) || bluetooth > 3) return;
         bluez.update(bluetooth);
         const char *types[] = {"", "wifi", "cellular", "ethernet", "vpn", "bluetooth", "unknown"};
         const char *names[] = {"", "Wi-Fi", "Mobile data", "Ethernet", "VPN", "Bluetooth", "Network"};
         const QString type = types[kind];
         const QString state = !kind ? (flags & 8 ? "offline" : "idle") : (flags & 1 ? "online" : "ready");
-        const QString path = kind ? "/net/connman/service/" + type + "_android" : QString("/");
+        // ConnmanQt treats vpn_* as an overlay on a second service. Android exposes one default route, of type vpn.
+        const QString id = type == "vpn" ? QStringLiteral("android_vpn") : type + "_android";
+        const QString path = kind ? "/net/connman/service/" + id : QString("/");
         QVariantMap properties{{"State", state}, {"OfflineMode", bool(flags & 8)}, {"DefaultService", path}};
         Entries tech, routes;
         if ((flags & 2) || type == "wifi") {
@@ -73,7 +75,10 @@ class Connman final : public QDBusVirtualObject {
             radio = {{"Type", "bluetooth"}, {"Name", "Bluetooth"}, {"Connected", type == "bluetooth"}};
             if (bluetooth >= 2) radio["Powered"] = bluetooth == 3;
         }
-        if (type == "cellular" || type == "ethernet")
+        // A validated secondary bearer is not the default service. Never invent a modem, SIM or IP route.
+        if (type == "cellular" || (flags & 16))
+            tech["/net/connman/technology/cellular"] = {{"Type", "cellular"}, {"Name", "Mobile data"}, {"Connected", true}, {"Powered", true}};
+        if (type == "ethernet")
             tech["/net/connman/technology/" + type] = {{"Type", type}, {"Name", names[kind]}, {"Connected", true}, {"Powered", true}};
         if (kind) {
             routes[path] = {{"Type", type}, {"Name", QString("Android %1").arg(names[kind])}, {"State", state},

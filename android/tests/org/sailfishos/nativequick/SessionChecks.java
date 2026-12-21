@@ -473,6 +473,13 @@ public final class SessionChecks extends DesktopChecks {
             if (!network.contains("SFOS_NETWORK_STATE=" + state + " type=" + transport + "\n"))
                 throw new AssertionError("ConnMan and Android disagree: " + network);
             report.putString("ConnMan", transport + " " + state + " verified by Sailfish QML");
+            var status = Files.readAllBytes(activity.checkRuntime.directory().toPath().resolve("connectivity/network"));
+            if (status.length != 4) throw new AssertionError("invalid Android network snapshot");
+            boolean mobileDefault = transport.equals("cellular");
+            boolean mobile = mobileDefault || (status[1] & 16) != 0;
+            if (!network.contains("SFOS_CELLULAR=" + (mobile ? 1 : 0) + " default=" + (mobileDefault ? 1 : 0) + "\n"))
+                throw new AssertionError("cellular transport does not match Android snapshot");
+            report.putString("cellular", mobileDefault ? "default" : mobile ? "secondary, not used for HTTPS" : "not observed");
             int bluetooth = HostNetwork.bluetooth(activity);
             String expected = "SFOS_BLUETOOTH_STATE=" + bluetooth + " adapters=" + (bluetooth >= 2 ? 1 : 0);
             if (!network.contains(expected + "\n") || !network.contains("SFOS_BLUETOOTH_PRIVATE=empty"))

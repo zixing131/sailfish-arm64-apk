@@ -17,6 +17,7 @@ import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.wifi.WifiManager;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -66,6 +67,25 @@ final class HostNetwork implements AutoCloseable {
             publish();
         }
     };
+    // A passive callback does not bring up mobile data, change the default route or send probe traffic.
+    private final HashSet<Network> mobile = new HashSet<>(), unblocked = new HashSet<>();
+    private final ConnectivityManager.NetworkCallback cellular = new ConnectivityManager.NetworkCallback() {
+        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+            if (validated(caps)) mobile.add(network);
+            else mobile.remove(network);
+            publish();
+        }
+        @Override public void onBlockedStatusChanged(Network network, boolean unavailable) {
+            if (unavailable) unblocked.remove(network);
+            else unblocked.add(network);
+            publish();
+        }
+        @Override public void onLost(Network network) {
+            mobile.remove(network);
+            unblocked.remove(network);
+            publish();
+        }
+    };
     private final BroadcastReceiver radios = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             publish();
@@ -110,6 +130,10 @@ final class HostNetwork implements AutoCloseable {
             handler = new Handler(monitor.getLooper());
             snapshot();
             manager.registerDefaultNetworkCallback(changes, handler);
+            var request = new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
+            try { manager.registerNetworkCallback(request, cellular, handler); }
+            catch (SecurityException | IllegalArgumentException e) { Log.w(QuickActivity.TAG, "无法监测辅助蜂窝网络"); }
             handler.post(this::snapshot); // Cover a loss between the initial read and callback registration.
             var filter = new IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION);
             filter.addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED);
@@ -219,6 +243,12 @@ final class HostNetwork implements AutoCloseable {
         publish();
     }
 
+    private static boolean validated(NetworkCapabilities caps) {
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED);
+    }
+
     // Only publish the default route, radio flags and optional signal strength. Never persist SSIDs or addresses.
     private void publish() {
         if (closing) return;
@@ -231,14 +261,13 @@ final class HostNetwork implements AutoCloseable {
             else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) type = 3;
             else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) type = 5;
             else type = 6;
-            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)) flags |= 1;
+            if (validated(caps)) flags |= 1;
             int dbm = caps.getSignalStrength();
             if (type == 1 && dbm >= -127 && dbm < 0) strength = Math.min(100, Math.max(0, 2 * (dbm + 100)));
         }
         if (wifi != null) flags |= wifi.isWifiEnabled() ? 6 : 2;
         if (Settings.Global.getInt(context.getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0) != 0) flags |= 8;
+        if (!java.util.Collections.disjoint(mobile, unblocked)) flags |= 16;
         byte[] next = {(byte)type, (byte)flags, (byte)strength, (byte)bluetooth(context)};
         if (Arrays.equals(next, published)) return;
         try {
@@ -283,6 +312,7 @@ final class HostNetwork implements AutoCloseable {
     @Override public void close() {
         closing = true;
         try { manager.unregisterNetworkCallback(changes); } catch (IllegalArgumentException ignored) { }
+        try { manager.unregisterNetworkCallback(cellular); } catch (IllegalArgumentException ignored) { }
         try { context.unregisterReceiver(radios); } catch (IllegalArgumentException ignored) { }
         monitor.quitSafely();
         try { android.system.Os.shutdown(bound.getFileDescriptor(), android.system.OsConstants.SHUT_RDWR); }
