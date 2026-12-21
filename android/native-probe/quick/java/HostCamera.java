@@ -9,6 +9,10 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.MeteringRectangle;
+import android.graphics.Rect;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.media.Image;
@@ -23,6 +27,7 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
 
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -40,12 +45,14 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
-/** Private Camera2 channel: preview (0), JPEG (1), record with audio (2), stop (3), silent record (4). */
+/** Private Camera2 channel: preview (0), JPEG (1), record (2), stop (3), silent record (4), focus (5), unlock (6). */
 final class HostCamera implements AutoCloseable {
     private static final class Lens {
         String id;
         int face, rotation;
         Size preview, photo, video;
+        Rect sensor;
+        boolean autoFocus, continuous;
     }
 
     private final QuickActivity activity;
@@ -77,6 +84,16 @@ final class HostCamera implements AutoCloseable {
                 lens.rotation = rotation;
                 lens.preview = size(map.getOutputSizes(ImageFormat.YUV_420_888), 640 * 480);
                 lens.photo = size(map.getOutputSizes(ImageFormat.JPEG), 13_000_000);
+                int[] modes = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+                if (modes != null) for (int mode : modes) {
+                    if (mode == CaptureRequest.CONTROL_AF_MODE_AUTO) lens.autoFocus = true;
+                    if (mode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) lens.continuous = true;
+                }
+                Integer regions = c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+                if (lens.autoFocus && regions != null && regions > 0) {
+                    Rect area = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+                    if (area != null && !area.isEmpty()) lens.sensor = area;
+                }
                 try {
                     lens.video = VideoClip.supportedSize(map.getOutputSizes(MediaRecorder.class));
                     if (lens.video != null && map.getOutputMinFrameDuration(MediaRecorder.class, lens.video) > 34_000_000)
@@ -97,6 +114,7 @@ final class HostCamera implements AutoCloseable {
                 out.writeShort(lens.photo.getHeight());
                 out.writeShort(lens.video == null ? 0 : lens.video.getWidth());
                 out.writeShort(lens.video == null ? 0 : lens.video.getHeight());
+                out.writeByte((lens.autoFocus ? 1 : 0) | (lens.sensor != null ? 2 : 0) | (lens.continuous ? 4 : 0));
             }
         }
         try {
@@ -120,6 +138,11 @@ final class HostCamera implements AutoCloseable {
     }
 
     int count() { return lenses.size(); }
+    int regionCount() {
+        int count = 0;
+        for (var lens : lenses) if (lens.sensor != null) count++;
+        return count;
+    }
     int videoCount() {
         int count = 0;
         for (var lens : lenses) if (lens.video != null) count++;
@@ -210,6 +233,23 @@ final class HostCamera implements AutoCloseable {
             }
         }
 
+        // Each trigger gets its own callback so late results cannot complete a newer request.
+        final class Focus extends CameraCaptureSession.CaptureCallback {
+            volatile int status = 1;
+            MeteringRectangle[] region;
+            @Override public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {
+                Integer state = result.get(CaptureResult.CONTROL_AF_STATE);
+                if (state == null || status != 1) return;
+                if (state == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED) status = 2;
+                if (state == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) status = 3;
+            }
+
+            void apply(CaptureRequest.Builder builder) {
+                builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+                if (region != null) builder.set(CaptureRequest.CONTROL_AF_REGIONS, region);
+            }
+        }
+
         void run(Lens lens) throws Exception {
             if (!active()) return;
             var executor = activity.getMainExecutor();
@@ -229,6 +269,7 @@ final class HostCamera implements AutoCloseable {
                 preview.setOnImageAvailableListener(r -> { if (frames.availablePermits() == 0) frames.release(); }, handler);
                 photo.setOnImageAvailableListener(r -> photos.release(), handler);
                 var out = new DataOutputStream(socket.getOutputStream());
+                var input = new DataInputStream(socket.getInputStream());
                 byte[] yuv = new byte[w * h * 3 / 2];
                 var home = activity.getFilesDir().toPath();
                 VideoClip clip = null;
@@ -241,21 +282,54 @@ final class HostCamera implements AutoCloseable {
                             var repeating = device.createCaptureRequest(clip == null ? CameraDevice.TEMPLATE_PREVIEW : CameraDevice.TEMPLATE_RECORD);
                             repeating.addTarget(preview.getSurface());
                             if (clip != null) repeating.addTarget(target);
-                            session.setRepeatingRequest(repeating.build(), null, null);
+                            if (clip == null && lens.continuous)
+                                repeating.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                            var normal = repeating.build();
+                            Focus focus = null;
+                            session.setRepeatingRequest(normal, null, null);
                             if (clip != null) {
                                 if (!active()) return;
                                 clip.start(this::stop);
                                 reply(out, "recording");
                             }
                             while (active()) {
-                                int command = socket.getInputStream().read();
+                                int command = input.read();
                                 if (!active()) return;
                                 if (command == 0) {
-                                    if (!sendPreview(preview, yuv, out)) return;
+                                    if (!sendPreview(preview, yuv, out, focus)) return;
+                                } else if ((command == 5 || command == 6) && clip == null && lens.autoFocus) {
+                                    if (focus != null) {
+                                        repeating.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+                                        session.capture(repeating.build(), null, null);
+                                        focus = null;
+                                    }
+                                    if (command == 6) {
+                                        session.setRepeatingRequest(normal, null, null);
+                                        reply(out, "reset");
+                                        continue;
+                                    }
+                                    int custom = input.readUnsignedByte(), x = input.readUnsignedShort(), y = input.readUnsignedShort();
+                                    if (!active() || custom > 1 || (custom == 1 && lens.sensor == null)) return;
+                                    focus = new Focus();
+                                    repeating = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                                    repeating.addTarget(preview.getSurface());
+                                    if (custom == 1) {
+                                        Rect crop = normal.get(CaptureRequest.SCALER_CROP_REGION);
+                                        if (crop == null || crop.isEmpty() || !lens.sensor.contains(crop)) crop = lens.sensor;
+                                        int[] box = FocusRegion.map(crop.left, crop.top, crop.width(), crop.height(), w, h, x, y);
+                                        focus.region = new MeteringRectangle[]{new MeteringRectangle(box[0], box[1], box[2], box[2], 1000)};
+                                    }
+                                    focus.apply(repeating);
+                                    repeating.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                                    session.capture(repeating.build(), focus, handler);
+                                    repeating.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                                    session.setRepeatingRequest(repeating.build(), focus, handler);
+                                    reply(out, "searching");
                                 } else if (command == 1 && clip == null) {
                                     var still = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
                                     still.addTarget(photo.getSurface());
                                     still.set(CaptureRequest.JPEG_ORIENTATION, lens.rotation);
+                                    if (focus != null) focus.apply(still);
                                     if (!active()) return;
                                     session.capture(still.build(), null, null);
                                     try (var image = next(photo, photos)) {
@@ -283,7 +357,7 @@ final class HostCamera implements AutoCloseable {
             }
         }
 
-        boolean sendPreview(ImageReader preview, byte[] yuv, DataOutputStream out) throws IOException, InterruptedException {
+        boolean sendPreview(ImageReader preview, byte[] yuv, DataOutputStream out, Focus focus) throws IOException, InterruptedException {
             try (var image = next(preview, frames)) {
                 if (image == null || !active()) return false;
                 int offset = 0;
@@ -297,7 +371,7 @@ final class HostCamera implements AutoCloseable {
                 }
             }
             if (!active()) return false;
-            out.writeInt(yuv.length);
+            out.writeInt(yuv.length | (focus == null ? 0 : focus.status << 24));
             out.write(yuv);
             return true;
         }

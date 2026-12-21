@@ -68,6 +68,7 @@ android/.probe-build/contacts-ipc-test
 桌面版包含 Qt 5.6 的 `mediaservice` 插件，使用 Android Camera2 提供的前后摄像头、传感器朝向和输出尺寸。启动桌面只读设备信息。原版 `jolla-camera` 请求取景时才申请 Android 相机权限。Android 检查私有 socket 的对端用户和进程、Activity 前台及焦点，暂停或失焦时结束相机会话。测试包始终禁止开镜头，不弹出相机授权框。
 
 - 预览用按需传输的平面 YUV420，每个镜头选择不超过 640×480 像素数的一个尺寸；只有 Qt 视频表面成功接收首帧才打印 `SFOS_CAMERA_PREVIEW`。单张 JPEG 使用不超过 1300 万像素的设备输出，宿主生成文件名，保存在 APK 私有 `files/Pictures/Camera`。不访问 Android 公共相册。
+- 拍照模式按镜头的 Camera2 能力报告自动对焦、连续对焦及可选对焦区域。旗鱼取景器先处理旋转和镜像，再将归一化点换算到与预览宽高比一致的传感器裁剪区域。只有收到 Camera2 的锁定结果才显示对焦成功，等待期间继续传输预览，失败或 3 秒超时后取消。切换镜头及退出预览会清除旧状态。
 - 录像只接受已开始取景、前台解锁且最近 1.5 秒有触摸释放的原版相机请求。带声音录制另需 Android 麦克风权限，系统授权后须再次点击，不自动录制。回归包不打开镜头或麦克风。Qt 选择静音时不创建音轨。
 - Camera2 在预览加 JPEG 与预览加编码表面间切换。录像请求 16:9、最高 1280×720、30 帧/秒 H.264，带声音时请求 48 kHz 双声道 AAC。这些是请求参数，不保证真机达到。原版取景页读取 APK 私有分区的可用空间；不足 32 MiB 不开始，录制至少预留 16 MiB 的起始空间。停止或失焦时尝试封装，校验视频轨、音轨和时长后才将临时文件改名到 `files/Videos/Camera`。Qt 只接受宿主返回的有效文件名，最终时长以成片为准。
 - 实拍验收须在正常包、操作者在场且同意拍摄时进行：确认权限拒绝不取景，允许后观察前后取景方向、切换和快门，检查保存、重开、失焦释放、恢复与退出。元数据、自检位图和拒绝路径通过都不能代替实拍。图库索引、对焦与曝光控制、录像和帧率另测。
@@ -105,6 +106,8 @@ Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`�
 下列测试需要空闲的已解锁手机和可访问 Jolla 的网络。日常桌面为 `org.sailfishos.nativedesktop`，两个回归构建共用独立的 `org.sailfishos.nativechecks`（Sailfish Native Test）。测试时只替换回归包，不读取或清空日常桌面的配置、图库和联系人。首次运行回归包需要正常完成其首次设置，然后退出。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、用旗鱼 `Connman 0.2` QML 组件读取默认路由及联网状态，与 Android 当前网络逐项比较，并从旗鱼 Qt 访问固定 HTTPS 地址、校验元数据。`cameracheck` 通过 Qt 的 `QCameraInfo`、`QCamera` 和 `QCameraImageCapture` 读取设备并检查加载、输出尺寸及卸载；JPEG 测试使用在临时目录生成的 8×6 纯色图，不拍照。`gallerycheck` 通过原版 `QtDocGallery` 模型读取该图的属性、解码像素并验证移出及重新加入时的更新。成功为 `INSTRUMENTATION_CODE: -1`。
 
 有可用视频规格时，`cameracheck` 在临时目录接入独立的测试 socket，用真实 Qt 录像控件验证无预览、请求拒绝、取消、静音开始、停止和切回拍照。`SessionChecks` 仅生成预览数据和红、绿、蓝色块及角标，将画面送到 Android `MediaRecorder` 编码表面，核对唯一视频轨、尺寸、旋转、时长及首尾附近两帧颜色。`gallerycheck` 核对视频元数据、首帧、文件移出与恢复及损坏文件过滤。然后仪器在默认桌面布局上解锁、进入原版图库，通过应用自身的 `PixelCopy` 检查分类、视频网格和全屏封面。视频自检需要保持默认壁纸和两行启动器布局，使用临时图库，不把生成的媒体写入日常版。点击原版播放键后依次检查绿色、蓝色、绿色和旋转后的角标，再操作重播、暂停、继续。确认同时有 `SFOS_VIDEO_CHECK`、`video=synthetic`、`galleryUi` 和 `movieUi` 输出。静音短片不验证相机传感器、Camera2 多路流、录音、音画同步或持续帧率。
+
+支持录像时，Qt 自检也会触发一次隔离的 `QCameraImageCapture` 快门请求，检查曝光与保存信号顺序、私有路径、合成 JPEG 的像素和图库读取。若同一测试镜头支持指定区域，另检查归一化坐标、对焦区域、锁定、解锁和失败状态。确认 `SFOS_STILL_CHECK=synthetic-jpeg-readback` 和适用时的 `SFOS_FOCUS_CHECK=synthetic-lock-unlock-failure`。这些结果不代表实拍、光学合焦或真实曝光。
 
 `movieTiming` 报告首次播放的画面抽样。合成片中每帧包含 8 位编号及其逐位反码。先从 MP4 解码出全部实际保留的编号，再用 `PixelCopy` 从原版图库所在的 SurfaceView 读回编号；与封面相同的第一帧单列，不当作运动。后续帧号必须来自成片且递增，抽样覆盖须至少 90%、末尾至多差一帧、相邻不同帧的观测间隔须小于 100 ms。首次运动从播放键抬起返回开始计时。它包含抽样开销，不等于显示器扫描时间，也不把 30 帧/秒的编码请求当成实测帧率。
 
@@ -206,4 +209,6 @@ python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/na
 ```sh
 javac -encoding UTF-8 --release 17 -d android/.probe-build/test-classes android/native-probe/quick/java/QuickFrame.java android/tests/org/sailfishos/nativequick/BootPixels.java android/tests/org/sailfishos/nativequick/QuickFrameTest.java
 java -ea -cp android/.probe-build/test-classes org.sailfishos.nativequick.QuickFrameTest
+javac -encoding UTF-8 --release 17 -d android/.probe-build/test-classes android/native-probe/quick/java/FocusRegion.java android/tests/org/sailfishos/nativequick/FocusRegionTest.java
+java -ea -cp android/.probe-build/test-classes org.sailfishos.nativequick.FocusRegionTest
 ```

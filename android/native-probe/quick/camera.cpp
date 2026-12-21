@@ -24,6 +24,7 @@ struct Lens {
     QCamera::Position face = QCamera::UnspecifiedPosition;
     int orientation = 0;
     QSize preview, photo, video;
+    quint8 focus = 0;
     QString description() const {
         if (face == QCamera::UnspecifiedPosition) return {};
         return face == QCamera::FrontFace ? QStringLiteral("Front camera") : QStringLiteral("Rear camera");
@@ -37,16 +38,18 @@ QList<Lens> readLenses() {
     QDataStream data(&file);
     quint8 count;
     data >> count;
-    if (data.status() != QDataStream::Ok || count > 16 || file.size() != 1 + 15 * count) return {};
+    if (data.status() != QDataStream::Ok || count > 16 || file.size() != 1 + 16 * count) return {};
     QList<Lens> result;
     for (int i = 0; i < count; i++) {
         quint8 face;
         quint16 angle, w, h, pw, ph, vw, vh;
-        data >> face >> angle >> w >> h >> pw >> ph >> vw >> vh;
+        quint8 focus;
+        data >> face >> angle >> w >> h >> pw >> ph >> vw >> vh >> focus;
+        if (data.status() != QDataStream::Ok || focus > 7 || (focus & 3) == 2) return {};
         if (data.status() != QDataStream::Ok || (face != 1 && face != 2) || angle >= 360 || angle % 90
                 || !w || !h || ((w | h) & 1) || uint(w) * h > 640 * 480 || !pw || !ph || uint(pw) * ph > 13000000) return {};
         if ((vw || vh) && (vw < 640 || vw > 1280 || ((vw | vh) & 1) || vw * 9 != vh * 16)) return {};
-        result.append(Lens{face == 1 ? QCamera::BackFace : QCamera::FrontFace, angle, {w, h}, {pw, ph}, {vw, vh}});
+        result.append(Lens{face == 1 ? QCamera::BackFace : QCamera::FrontFace, angle, {w, h}, {pw, ph}, {vw, vh}, focus});
     }
     fprintf(stderr, "SFOS_CAMERA_DEVICES=%d\n", result.size());
     return result;
@@ -74,6 +77,7 @@ public:
 }
 
 #include "recorder.h"
+#include "focus.h"
 
 namespace {
 Lens lookup(const QList<Lens> &list, const QByteArray &id) {
@@ -176,11 +180,13 @@ public:
     }
     bool saved(const QByteArray &name, int id) {
         if (id != pending) return true;
-        static const QRegularExpression pattern("^[0-9]{8}_[0-9]{6}_[0-9]{3}\\.jpg$");
+        static const QRegularExpression pattern("\\A[0-9]{8}_[0-9]{6}_[0-9]{3}\\.jpg\\z");
         const QString leaf = QString::fromLatin1(name);
         if (!pattern.match(leaf).hasMatch()) return false;
         const QString path = QDir::home().absoluteFilePath("Pictures/Camera/" + leaf);
-        if (!QFileInfo(path).isFile()) return false;
+        const QFileInfo file(path);
+        if (!file.isFile() || file.isSymLink() || file.size() == 0
+                || file.canonicalPath() != QDir::home().canonicalPath() + "/Pictures/Camera") return false;
         pending = 0;
         emit imageExposed(id);
         emit imageSaved(id, path);
@@ -234,15 +240,18 @@ class CameraService final : public QMediaService {
     AudioEncoder audio;
     Container container;
     Recorder recorder;
+    FocusControl focus;
+    FocusLock locks;
     Control control;
     QLocalSocket socket;
     QTimer timeout;
-    int length = 0, still = 0, command = 0;
+    int length = 0, still = 0, command = 0, focusResult = 0;
     bool streaming = false;
 
     void updateMode() {
         bool active = streaming && control.status() == QCamera::ActiveStatus;
         capture.setActive(active && control.captureMode() == QCamera::CaptureStillImage);
+        locks.setActive(active && control.captureMode() == QCamera::CaptureStillImage);
         recorder.available(active && control.captureMode() == QCamera::CaptureVideo && !selector.current().video.isEmpty());
     }
 
@@ -252,6 +261,7 @@ class CameraService final : public QMediaService {
         socket.abort();
         length = still = command = 0;
         capture.setActive(false);
+        locks.setActive(false, false);
         recorder.available(false);
         renderer.stop();
     }
@@ -283,8 +293,16 @@ class CameraService final : public QMediaService {
         if (!streaming) return;
         still = capture.pending;
         length = 0;
-        command = still ? 1 : recorder.takeCommand();
+        command = locks.takeCommand();
+        if (!command) command = still ? 1 : recorder.takeCommand();
         if (!socket.putChar(char(command))) return failed();
+        if (command == 5) {
+            auto point = focus.customFocusPoint();
+            QDataStream data(&socket);
+            data << quint8(focus.focusPointMode() == QCameraFocus::FocusPointCustom)
+                 << quint16(qRound(point.x() * 65535)) << quint16(qRound(point.y() * 65535));
+            if (data.status() != QDataStream::Ok) return failed();
+        }
         timeout.start(12000);
     }
     void receive() {
@@ -294,18 +312,27 @@ class CameraService final : public QMediaService {
             if (socket.bytesAvailable() < 4) return;
             qint32 bytes;
             QDataStream(&socket) >> bytes;
+            if (!command) {
+                focusResult = quint32(bytes) >> 24;
+                if (focusResult > 3) return failed();
+                bytes &= 0xffffff;
+            }
             if (bytes <= 0 || (command ? bytes > 64 : bytes != size.width() * size.height() * 3 / 2)) return failed();
             length = bytes;
         }
         if (socket.bytesAvailable() < length) return;
-        if (command >= 2) {
+        if (command == 5 || command == 6) {
+            if (socket.read(length) != (command == 5 ? "searching" : "reset")) return failed();
+        } else if (command >= 2) {
             if (!recorder.reply(command, socket.read(length))) return failed();
         } else if (still) {
             if (!capture.saved(socket.read(length), still)) return failed();
         } else {
             if (!renderer.present(socket, size, length)) return failed();
+            locks.result(focusResult);
             if (control.status() != QCamera::ActiveStatus) {
                 fprintf(stderr, "SFOS_CAMERA_PREVIEW=%dx%d\n", size.width(), size.height());
+                locks.setActive(control.captureMode() == QCamera::CaptureStillImage);
                 control.update(QCamera::ActiveStatus);
                 updateMode();
             }
@@ -314,14 +341,14 @@ class CameraService final : public QMediaService {
     }
 public:
     explicit CameraService(const QList<Lens> &lenses) : QMediaService(nullptr), selector(lenses), info(selector),
-            viewfinder(selector), encoder(selector), video(selector), control(selector, recorder) {
+            viewfinder(selector), encoder(selector), video(selector), focus(selector), locks(focus), control(selector, recorder) {
         socket.setReadBufferSize(640 * 480 * 3 / 2 + 4);
         timeout.setSingleShot(true);
         connect(&timeout, &QTimer::timeout, this, &CameraService::failed);
         connect(&control, &QCameraControl::stateChanged, this, &CameraService::sync);
         connect(&control, &QCameraControl::captureModeChanged, this, &CameraService::updateMode);
         connect(&selector, static_cast<void (QVideoDeviceSelectorControl::*)(int)>(
-                &QVideoDeviceSelectorControl::selectedDeviceChanged), this, &CameraService::sync);
+                &QVideoDeviceSelectorControl::selectedDeviceChanged), this, [this] { sync(); focus.reset(); });
         if (auto *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
             connect(gui, &QGuiApplication::applicationStateChanged, this, &CameraService::sync);
         connect(&socket, &QLocalSocket::connected, this, [this] {
@@ -336,6 +363,8 @@ public:
     ~CameraService() override { stop(); }
     QMediaControl *requestControl(const char *id) override {
         if (!qstrcmp(id, QCameraControl_iid)) return &control;
+        if (!qstrcmp(id, QCameraFocusControl_iid)) return &focus;
+        if (!qstrcmp(id, QCameraLocksControl_iid)) return &locks;
         if (!qstrcmp(id, QCameraInfoControl_iid)) return &info;
         if (!qstrcmp(id, QVideoDeviceSelectorControl_iid)) return &selector;
         if (!qstrcmp(id, QVideoRendererControl_iid)) return &renderer;

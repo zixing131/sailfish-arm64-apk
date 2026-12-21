@@ -41,6 +41,7 @@ public final class SessionChecks extends DesktopChecks {
     public static final class PauseCover extends Activity { }
 
     private long videoDurationMs;
+    private byte[] testPhoto;
     private int firstTag, lastTag, encodedFrames, seenTag;
     private final boolean[] encodedTags = new boolean[256];
     private final ArrayList<Long> frameTimes = new ArrayList<>();
@@ -123,7 +124,8 @@ public final class SessionChecks extends DesktopChecks {
         pixels.eraseColor(0xff00ff00);
         var bytes = new ByteArrayOutputStream();
         if (!pixels.compress(Bitmap.CompressFormat.JPEG, 95, bytes)) throw new AssertionError("JPEG encode");
-        String name = HostCamera.save(root, ByteBuffer.wrap(bytes.toByteArray()));
+        testPhoto = bytes.toByteArray();
+        String name = HostCamera.save(root, ByteBuffer.wrap(testPhoto));
         if (!name.matches("[0-9]{8}_[0-9]{6}_[0-9]{3}[.]jpg")) throw new AssertionError("unexpected JPEG name");
         var directory = root.resolve("Pictures/Camera");
         var saved = BitmapFactory.decodeFile(directory.resolve(name).toString());
@@ -133,6 +135,11 @@ public final class SessionChecks extends DesktopChecks {
         Files.createSymbolicLink(directory.resolve("20000101_000000_001.jpg"), directory.resolve(name));
         if (saved == null || saved.getWidth() != 8 || saved.getHeight() != 6
                 || android.graphics.Color.green(saved.getPixel(0, 0)) < 245) throw new AssertionError("JPEG readback");
+        if (activity.camera != null && activity.camera.videoCount() > 0) {
+            // The Qt shutter must create the only valid camera JPEG for the subsequent gallery test.
+            Files.delete(directory.resolve("20000101_000000_001.jpg"));
+            Files.delete(directory.resolve(name));
+        }
         try {
             HostCamera.save(root, ByteBuffer.allocate(4));
             throw new AssertionError("invalid JPEG header accepted");
@@ -206,11 +213,13 @@ public final class SessionChecks extends DesktopChecks {
             var out = new DataOutputStream(socket.getOutputStream());
             int index = in.read();
             if (index < 0 || index >= lenses.readUnsignedByte()) throw new AssertionError("lens index");
-            lenses.skipBytes(15 * index + 3);
+            lenses.skipBytes(16 * index + 3);
             var yuv = new byte[lenses.readUnsignedShort() * lenses.readUnsignedShort() * 3 / 2];
             lenses.skipBytes(4);
             var size = new Size(lenses.readUnsignedShort(), lenses.readUnsignedShort());
-            boolean denied = false;
+            boolean regions = (lenses.readUnsignedByte() & 2) != 0;
+            int attempts = 0, focusing = 0, resets = 0;
+            boolean denied = false, photographed = false;
             VideoClip clip = null;
             long start = 0;
             var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
@@ -239,9 +248,29 @@ public final class SessionChecks extends DesktopChecks {
                             } finally { surface.unlockCanvasAndPost(canvas); }
                         }
                         SystemClock.sleep(33);
-                        out.writeInt(yuv.length);
+                        out.writeInt(yuv.length | (focusing << 24));
                         out.write(yuv);
+                        if (focusing == 1) focusing = attempts == 1 ? 2 : 3;
+                    } else if (cmd == 1 && clip == null && !photographed) {
+                        if (regions && focusing != 2) throw new AssertionError("capture before focus lock");
+                        String file = HostCamera.save(root, ByteBuffer.wrap(testPhoto));
+                        Path folder = root.resolve("Pictures/Camera");
+                        Files.createSymbolicLink(folder.resolve("20000101_000000_001.jpg"), folder.resolve(file));
+                        photographed = true;
+                        HostCamera.reply(out, file);
+                    } else if (cmd == 5 && regions && clip == null && focusing == 0) {
+                        var point = new DataInputStream(in);
+                        if (point.readUnsignedByte() != 1 || point.readUnsignedShort() != 16384 || point.readUnsignedShort() != 49151)
+                            throw new AssertionError("focus coordinates");
+                        attempts++;
+                        focusing = 1;
+                        HostCamera.reply(out, "searching");
+                    } else if (cmd == 6 && regions && focusing >= 2) {
+                        focusing = 0;
+                        resets++;
+                        HostCamera.reply(out, "reset");
                     } else if (cmd == 2 && !denied && clip == null) {
+                        if (!photographed || (regions && (attempts != 2 || resets != 2))) throw new AssertionError("shutter or focus lifecycle");
                         denied = true;
                         HostCamera.reply(out, "denied");
                     } else if (cmd == 4 && denied && clip == null) {
@@ -282,11 +311,14 @@ public final class SessionChecks extends DesktopChecks {
                     throw failure;
                 }
                 String marker = "SFOS_CAMERA_CHECK=" + camera.count() + " ";
-                if (!devices.contains(marker) || !devices.contains(" video=" + camera.videoCount() + "\n"))
+                if (!devices.contains(marker) || !devices.contains(" focus=" + camera.regionCount() + " video=" + camera.videoCount() + "\n"))
                     throw new AssertionError("Qt camera count: " + devices);
                 report.putString("cameraMetadata", devices.substring(devices.indexOf(marker)).trim());
+                if (camera.regionCount() > 0 && camera.videoCount() == camera.count()
+                        && !devices.contains("SFOS_FOCUS_CHECK=synthetic-lock-unlock-failure")) throw new AssertionError("no focus protocol test");
                 if (camera.videoCount() > 0) {
                     String verified = video.get(8, TimeUnit.SECONDS);
+                    if (!devices.contains("SFOS_STILL_CHECK=synthetic-jpeg-readback")) throw new AssertionError("no Qt shutter readback");
                     if (!devices.contains("SFOS_VIDEO_CHECK=" + videoDurationMs + "ms ")) throw new AssertionError("Qt duration mismatch");
                     report.putString("video", verified);
                 }
