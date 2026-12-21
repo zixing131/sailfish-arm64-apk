@@ -40,9 +40,9 @@ adb install -r android/.probe-build/sailfish-native-desktop.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 ```
 
-跨机构建时，还要取回 `lib/libsfosdata.so`、`lib/libsfoscamera.so`、`lib/libsfoscontacts.so`、`lib/libnss_sfos.so.2`、`lib/pictures` 和测试用的 `tools/networkcheck`、`tools/cameracheck`、`tools/gallerycheck`、`tools/contactscheck`、`tools/audiocheck`。制备目录和 APK 含本地镜像的专有组件，仅供本机测试，不上传。`org.sailfishos.nativedesktop` 和图形测试、虚拟机使用不同的数据目录。桌面要求 Android 已设置安全锁屏并由宿主解锁；私有会话只读取锁屏状态，不处理或保存宿主密码，不提供修改凭据的接口。
+跨机构建时，还要取回 `lib/libsfosdata.so`、`lib/libsfoscamera.so`、`lib/libsfoscontacts.so`、`lib/libnss_sfos.so.2`、`lib/pictures` 和测试用的 `tools/networkcheck`、`tools/alarmcheck`、`tools/cameracheck`、`tools/gallerycheck`、`tools/contactscheck`、`tools/audiocheck`。制备目录和 APK 含本地镜像的专有组件，仅供本机测试，不上传。`org.sailfishos.nativedesktop` 和图形测试、虚拟机使用不同的数据目录。桌面要求 Android 已设置安全锁屏并由宿主解锁；私有会话只读取锁屏状态，不处理或保存宿主密码，不提供修改凭据的接口。
 
-1. 监督进程启动私有用户及设备 D-Bus、dconf、原版 `timed`（时间与闹钟）和 `profiled`（情景模式）。启动时必须确认 `timed` 接受用户模式且 `profiled` 能读取有效的铃声音量。时区按 Android 当前时区从镜像中的 599 个时区文件中选取；未知时区的应用时钟使用当前偏移量。会话不设置宿主时钟，不执行闹钟附带的外部命令，也不保证退出 APK 后唤醒。MCE 提供显示与输入状态、只读 Android 锁屏状态和空的调制解调器列表。电池电量、充电连接与电源类型、充放电和省电模式来自 Android，按 MCE 设备服务接口发布初值与变更。测不到电量时隐藏图标，不推断充电阈值或允许应用更改充电策略。MCE 的 `get_config` 和 `get_config_all` 只返回 Android 可读取的屏幕亮度百分比与自动亮度设置，监听变更但不修改宿主。仪器测试同时检查原版 `DisplaySettings`、单项与批量查询。它不会启动手机硬件守护进程，不占用 Android 的 SIM 卡和系统总线。
+1. 监督进程启动私有用户及设备 D-Bus、dconf、原版 `timed`（时间与闹钟）和 `profiled`（情景模式）。启动时必须确认 `timed` 接受用户模式且 `profiled` 能读取有效的铃声音量。时区按 Android 当前时区从镜像中的 599 个时区文件中选取；未知时区的应用时钟使用当前偏移量。会话不设置宿主时钟，不执行闹钟附带的外部命令，也不保证退出 APK 后唤醒。MCE 提供显示与输入状态、只读 Android 锁屏状态和空的调制解调器列表。电池电量、充电连接与电源类型、充放电和省电模式来自 Android，按 MCE 设备服务接口发布初值与变更。测不到电量时隐藏图标，不推断充电阈值或允许应用更改充电策略。MCE 的 `get_config` 和 `get_config_all` 只返回 Android 可读取的屏幕亮度百分比与自动亮度设置，监听变更但不修改宿主。仪器测试同时检查原版 `DisplaySettings`、单项与批量查询。按应用可见的 0–255 范围转换为旗鱼的 1–100%，亮屏时 0 映射到 1%，读取失败单独标成不可用。探测前后亮度或模式改变则报错，不放宽核对阈值。它不会启动手机硬件守护进程，不占用 Android 的 SIM 卡和系统总线。
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
 3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。每次会话需要解包约 80 MiB 数据。内层 `desktop.zip` 对已压缩的 JPEG 和 PNG 直接存储，减少启动时的解压开销；更新制备脚本后需重新生成资源包才会生效。
 4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera`、`jolla-contacts`、`sailfish-tutorial` 和 `silicacomponentgallery-qt5`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
@@ -126,7 +126,7 @@ adb shell am instrument -w org.sailfishos.nativechecks/org.sailfishos.nativequic
 
 ### 独立无窗口启动检查
 
-普通包和无窗口自检使用同一份会话准备代码。自检包为单独的 `org.sailfishos.nativeboot`，只有仪器入口，没有 Android Activity。它要求宿主已安全解锁且屏幕亮着，仅向自己的私有 Wayland 会话发送触摸包；不采集 Android 屏幕、不打开相机和麦克风、不请求蓝牙或音频焦点。首次启动等待原版向导自行正常退出并产生完成标记。需要用户选择时自检失败，不自动接受条款或填入账户。随后验证应用列表、组件滑块、教程第一课和会话退出。帧数及耗时来自应用私有缓冲区，不能替代前台显示时序和硬件验收。
+普通包和无窗口自检使用同一份会话准备代码。自检包为单独的 `org.sailfishos.nativeboot`，只有仪器入口，没有 Android Activity。它要求宿主已安全解锁且屏幕亮着，仅向自己的私有 Wayland 会话发送触摸包；不采集 Android 屏幕、不打开相机和麦克风、不请求蓝牙或音频焦点。首次启动等待原版向导自行正常退出并产生完成标记。需要用户选择时自检失败，不自动接受条款或填入账户。随后验证应用列表、组件滑块、教程第一课和会话退出。无窗口包单独附带 `alarmcheck`，仅在临时 `alarm-test` 目录、私有用户及设备总线中运行。时间服务使用这次测试专属的空事件目录。检查原版 `Nemo.Alarms` 保存一个禁用的闹钟，重建模型确认标题、时间、状态和 ID，删除后再次重建确认列表为空。成功为 `alarm=disabled save, model reload and deletion verified`。不设置 Android 闹钟，不要求麦克风，也不验证定时唤醒或响铃。帧数及耗时来自应用私有缓冲区，不能替代前台显示时序和硬件验收。
 
 ```sh
 python3 android/build-probe.py --quick android/.probe-build/desktop --boot-test

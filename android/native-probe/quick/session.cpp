@@ -272,6 +272,8 @@ bool SessionBus::start() {
         timeEnv.insert("TZDIR", dir.absolutePath());
         const auto zone = timeEnv.value("TZ");
         if (dir.exists("usr/share/zoneinfo/" + zone)) timeEnv.insert("TZ", "usr/share/zoneinfo/" + zone);
+        // The windowless test alone ships alarmcheck. Give timed a fresh, non-persistent event store there.
+        if (dir.dirName() == "alarm-test" && dir.exists("alarmcheck")) timeEnv.insert("HOME", dir.absolutePath());
         timed.setProcessEnvironment(timeEnv);
         for (auto *service : {&timed, &profiled}) {
             service->setStandardOutputFile(QProcess::nullDevice());

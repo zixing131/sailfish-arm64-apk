@@ -100,6 +100,9 @@ public final class BootChecks extends DesktopChecks {
             new Thread(() -> {
                 try (var lines = new BufferedReader(new InputStreamReader(child.getErrorStream()))) {
                     for (String line; (line = lines.readLine()) != null;) {
+                        if (line.startsWith("SFOS_SESSION_ERROR=") || line.startsWith("SFOS_SERVICES=")
+                                || line.startsWith("SFOS_KEYGUARD=") || line.startsWith("SFOS_DCONF="))
+                            android.util.Log.i(QuickActivity.TAG, line);
                         if (line.equals("SFOS_SERVICES=timed:1 profiled:1")) services = true;
                         if (line.startsWith("SFOS_LIPSTICK_SURFACE ")) lipstick = true;
                         if (line.equals("SFOS_APP_START=jolla-startupwizard")) wizard = true;
@@ -123,6 +126,21 @@ public final class BootChecks extends DesktopChecks {
             checkBundledApps();
             if (!components || !tutorial || !setupDone()) throw new AssertionError("missing launch or setup state");
             report.putInt("frames", frames);
+            state();
+            var dir = session.directory();
+            var check = new ProcessBuilder(new File(dir, "ld-linux-aarch64.so.1").getPath(), "--inhibit-cache",
+                    new File(dir, "alarmcheck").getPath()).directory(dir).redirectErrorStream(true);
+            var env = check.environment();
+            env.clear();
+            env.putAll(session.environment());
+            env.put("SFOS_DEVICE_TESTS", "1");
+            env.put("HOME", dir.getCanonicalPath());
+            env.put("XDG_CONFIG_HOME", dir.getCanonicalPath() + "/.config");
+            env.put("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + dir.getCanonicalPath() + "/device-bus");
+            env.put("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + dir.getCanonicalPath() + "/user-bus");
+            if (!execute(check, null, "alarmcheck").contains("SFOS_ALARM_CHECK=disabled-save-reload-delete"))
+                throw new AssertionError("private alarm not verified");
+            report.putString("alarm", "disabled save, model reload and deletion verified");
             if (transport != null) {
                 state();
                 NetworkChecks.run(getTargetContext(), session, report, transport);
@@ -146,13 +164,18 @@ public final class BootChecks extends DesktopChecks {
             if (!"org.sailfishos.nativeboot".equals(context.getPackageName())) throw new AssertionError("wrong package");
             state();
             start = SystemClock.elapsedRealtime();
-            work = Files.createTempDirectory(context.getCacheDir().toPath(), "boot-").toFile();
-            var session = QuickRuntime.prepare(context, work, true);
+            // Leave room for the nested alarm-test and device lock socket in sockaddr_un.
+            var name = "b-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+            work = Files.createDirectory(context.getCacheDir().toPath().resolve(name)).toFile();
+            var isolated = Files.createDirectory(work.toPath().resolve("alarm-test"));
+            android.system.Os.chmod(isolated.toString(), 0700);
+            var session = QuickRuntime.prepare(context, isolated.toFile(), true);
             var env = session.environment();
-            slots = QuickRuntime.mapFrames(work);
-            try (var network = new HostNetwork(context, work, env);
-                 var power = new HostPower(context, work, network.handler);
-                 var muted = new NativeAudio(context, work, env)) {
+            var dir = session.directory();
+            slots = QuickRuntime.mapFrames(dir);
+            try (var network = new HostNetwork(context, dir, env);
+                 var power = new HostPower(context, dir, network.handler);
+                 var muted = new NativeAudio(context, dir, env)) {
                 muted.setResumed(false);
                 check(session);
             }

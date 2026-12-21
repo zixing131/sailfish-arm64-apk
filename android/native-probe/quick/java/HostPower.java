@@ -54,7 +54,8 @@ final class HostPower extends BroadcastReceiver implements AutoCloseable {
     }
 
     static int brightness(int value) {
-        return value >= 1 && value <= 255 ? Math.max(1, percent(value, 255)) : 255;
+        // A dim but lit panel can round to zero in the app-facing scale. MCE starts at 1%.
+        return value >= 0 && value <= 255 ? Math.max(1, percent(value, 255)) : 255;
     }
 
     static int automatic(int mode) {

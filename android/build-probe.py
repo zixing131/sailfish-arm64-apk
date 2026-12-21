@@ -275,7 +275,7 @@ def main():
                                 '5392d254e84c436e96783bcb6ffffe429d6b24c7ad00490f23f06f66c4769fb6')
             add_native(apk, args.vince, src, verify_elf, deb_payload(runtime) if runtime else None, args.quick)
             if args.device_tests or args.boot_test:
-                checks = ('networkcheck',) if args.boot_test else ('networkcheck', 'cameracheck', 'gallerycheck', 'contactscheck', 'audiocheck')
+                checks = ('networkcheck', 'alarmcheck') if args.boot_test else ('networkcheck', 'cameracheck', 'gallerycheck', 'contactscheck', 'audiocheck')
                 for check in checks:
                     binary = (args.quick / 'tools' / check).read_bytes()
                     verify_elf(binary, check)

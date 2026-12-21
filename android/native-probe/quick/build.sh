@@ -20,6 +20,8 @@ if [[ -f $kit/desktop.zip ]]; then
         -l:libQt5Qml.so.5 -l:libQt5Network.so.5 -l:libQt5DBus.so.5 -l:libQt5Core.so.5 -o "$kit/tools/bluez-test"
     "${cxx[@]}" -pie -I"$qt/QtNetwork" -I"$qt/QtDBus" "$source_dir/networkcheck.cpp" \
         -l:libQt5Qml.so.5 -l:libQt5Network.so.5 -l:libQt5DBus.so.5 -l:libQt5Core.so.5 -o "$kit/tools/networkcheck"
+    "${cxx[@]}" -pie -I"$qt/QtNetwork" "$source_dir/alarmcheck.cpp" \
+        -l:libQt5Qml.so.5 -l:libQt5Network.so.5 -l:libQt5Core.so.5 -o "$kit/tools/alarmcheck"
     media=(-I"$qt/QtMultimedia" -I"$qt/QtNetwork")
     "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
         "${includes[@]}" "${media[@]}" "$source_dir/camera.cpp" -o "$kit/camera.moc"

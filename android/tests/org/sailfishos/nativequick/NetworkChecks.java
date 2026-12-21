@@ -29,7 +29,7 @@ final class NetworkChecks {
     }
 
     private static void checkDisplayValues() {
-        if (HostPower.brightness(-1) != 255 || HostPower.brightness(0) != 255 || HostPower.brightness(1) != 1
+        if (HostPower.brightness(-1) != 255 || HostPower.brightness(0) != 1 || HostPower.brightness(1) != 1
                 || HostPower.brightness(128) != 50 || HostPower.brightness(129) != 51
                 || HostPower.brightness(255) != 100 || HostPower.brightness(256) != 255
                 || HostPower.automatic(-1) != 255 || HostPower.automatic(0) != 0
@@ -64,6 +64,7 @@ final class NetworkChecks {
         };
         manager.registerDefaultNetworkCallback(watch);
         String network;
+        int beforeBrightness, beforeMode;
         try {
             if (!ready.await(3, TimeUnit.SECONDS) || watch.changed) throw new AssertionError("default network not stable");
             var cmd = new ArrayList<>(session.command());
@@ -71,6 +72,8 @@ final class NetworkChecks {
             var builder = new ProcessBuilder(cmd).directory(session.directory()).redirectErrorStream(true);
             builder.environment().clear();
             builder.environment().putAll(session.environment());
+            beforeBrightness = readSetting(context, Settings.System.SCREEN_BRIGHTNESS);
+            beforeMode = readSetting(context, Settings.System.SCREEN_BRIGHTNESS_MODE);
             int uid = android.os.Process.myUid();
             long rx = TrafficStats.getUidRxBytes(uid), tx = TrafficStats.getUidTxBytes(uid);
             network = DesktopChecks.execute(builder, null, "networkcheck");
@@ -125,8 +128,10 @@ final class NetworkChecks {
         if (!network.contains("SFOS_POWER=" + powerState + "\n")) throw new AssertionError("battery mismatch: " + network);
         report.putString("power", "Sailfish and Android agree: percent:state:source:saver=" + powerState);
         int raw = readSetting(context, Settings.System.SCREEN_BRIGHTNESS);
-        int brightness = raw >= 1 && raw <= 255 ? Math.max(1, Math.round(raw * 100f / 255)) : 255;
+        int brightness = raw >= 0 && raw <= 255 ? Math.max(1, Math.round(raw * 100f / 255)) : 255;
         int mode = readSetting(context, Settings.System.SCREEN_BRIGHTNESS_MODE);
+        if (raw != beforeBrightness || mode != beforeMode) throw new AssertionError("display changed during probe: "
+                + beforeBrightness + ":" + beforeMode + " -> " + raw + ":" + mode);
         String display = brightness + ":" + (mode == 0 || mode == 1 ? mode : 255);
         if (!("\n" + network).contains("\nSFOS_DISPLAY_CONFIG=" + display + "\n"))
             throw new AssertionError("display mismatch, Android=" + display + ": " + network);
