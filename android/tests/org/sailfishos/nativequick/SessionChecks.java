@@ -287,6 +287,47 @@ public final class SessionChecks extends DesktopChecks {
         report.putString("movieUi", "Gallery: green-blue-green, rotation marker, end, replay, pause and resume verified");
     }
 
+    private void checkRecovery() throws Exception {
+        if (!QuickActivity.deviceChecks || !"org.sailfishos.nativechecks".equals(activity.getPackageName())
+                || !activity.videoForeground() || activity.checkRuntime == null) throw new AssertionError("not the isolated session");
+        var previous = activity;
+        var home = previous.getFilesDir().toPath();
+        var work = previous.checkRuntime.directory().toPath();
+        var fixture = Files.createTempFile(home, "recovery-", ".test");
+        try {
+            byte[] expected = {11, 23, 47, 95};
+            Files.write(fixture, expected);
+            var process = previous.child;
+            if (process == null || !process.isAlive()) throw new AssertionError("no supervisor");
+            process.destroyForcibly();
+            if (!process.waitFor(3, TimeUnit.SECONDS)) throw new AssertionError("supervisor still alive");
+            var monitor = addMonitor(QuickActivity.class.getName(), null, false);
+            try {
+                for (int i = 0; i < 100; i++) {
+                    var click = new FutureTask<>(() -> {
+                        var button = previous.retry;
+                        if (button == null || !button.isShown() || !button.hasWindowFocus()) return false;
+                        if (previous.screen.isShown()) throw new AssertionError("stale session visible");
+                        button.setSoundEffectsEnabled(false);
+                        return button.performClick();
+                    });
+                    runOnMainSync(click);
+                    if (click.get()) break;
+                    SystemClock.sleep(50);
+                }
+                var next = waitForMonitorWithTimeout(monitor, 6000);
+                if (!(next instanceof QuickActivity) || next == previous) throw new AssertionError("retry did not recreate Activity");
+                activity = (QuickActivity) next;
+            } finally { removeMonitor(monitor); }
+            openDrawer();
+            if (activity.child == process || !activity.child.isAlive() || Files.exists(work)
+                    || !Files.isDirectory(activity.checkRuntime.directory().toPath())
+                    || !activity.getFilesDir().toPath().equals(home) || !java.util.Arrays.equals(Files.readAllBytes(fixture), expected))
+                throw new AssertionError("failed to replace work directory or preserve private data");
+            report.putString("recovery", "supervisor exit, retry, new session, old work removed, private fixture and drawer verified");
+        } finally { Files.deleteIfExists(fixture); }
+    }
+
     @Override public void onStart() {
         int result = Activity.RESULT_CANCELED;
         try {
@@ -388,6 +429,7 @@ public final class SessionChecks extends DesktopChecks {
             report.putString("power", "Sailfish and Android agree: percent:state:source:saver=" + powerState);
             report.putString("HTTPS", "Sailfish Qt: DNS, peer certificate, HTTP 200, repository digest verified");
             if (videoDurationMs > 0) checkGalleryUi();
+            checkRecovery();
             result = Activity.RESULT_OK;
         } catch (Throwable failure) {
             report.putString("failure", failure.toString());

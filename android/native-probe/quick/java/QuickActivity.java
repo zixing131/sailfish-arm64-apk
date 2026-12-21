@@ -14,6 +14,7 @@ import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
@@ -36,7 +37,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private final Semaphore ticks = new Semaphore(0);
     private final NativeTouch touch = new NativeTouch(QuickSurface.WIDTH, QuickSurface.HEIGHT);
     private final Thread session = new Thread(this::serve, TAG);
-    private volatile Process child;
+    volatile Process child;
     static boolean deviceChecks;
     volatile ProcessBuilder checkRuntime;
     final StringBuffer checkTouches = new StringBuffer();
@@ -51,6 +52,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private volatile boolean closing;
     QuickSurface screen;
     private TextView status;
+    Button retry;
     private boolean desktop, testPackage;
     private volatile int keyguard = 2;
 
@@ -61,10 +63,13 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         boolean locked = !secure || manager.isDeviceLocked() || manager.isKeyguardLocked()
                 || !getSystemService(UserManager.class).isUserUnlocked();
         keyguard = (secure ? 1 : 0) | (locked ? 2 : 0);
+        if (retry != null) retry.setVisibility(locked ? android.view.View.GONE : android.view.View.VISIBLE);
         if (locked) {
             screen.setVisibility(android.view.View.INVISIBLE);
             status.setText("请先在 Android 设置并解锁安全锁屏，再启动 Sailfish Native");
             status.setVisibility(android.view.View.VISIBLE);
+        } else if (retry != null) {
+            status.setVisibility(android.view.View.GONE);
         } else {
             screen.setVisibility(android.view.View.VISIBLE);
             if (child != null && child.isAlive()) status.setVisibility(android.view.View.GONE);
@@ -245,10 +250,28 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         return true;
     }
 
+    private void showRetry(String reason) {
+        runOnUiThread(() -> {
+            if (closing || isFinishing() || isDestroyed()) return;
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            screen.setVisibility(android.view.View.INVISIBLE);
+            status.setVisibility(android.view.View.GONE);
+            retry = new Button(this);
+            retry.setText(reason + "\n重新启动");
+            retry.setOnClickListener(button -> {
+                if (!resumed || !focused || closing || (desktop && keyguard != 1)) return;
+                button.setEnabled(false);
+                recreate(); // A fresh Activity acquires the session lease after the old workers close.
+            });
+            ((FrameLayout) status.getParent()).addView(retry, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            checkKeyguard();
+        });
+    }
+
     private void serve() {
         try {
             if (!sessionLease.tryAcquire(8, TimeUnit.SECONDS)) {
-                runOnUiThread(() -> status.setText("上次会话还未退出，请稍后重试"));
+                showRetry("上次会话还未退出，请稍后重试");
                 return;
             }
         } catch (InterruptedException e) { return; }
@@ -436,10 +459,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 if (child != null) try { child.waitFor(300, TimeUnit.MILLISECONDS); }
                 catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
                 Log.e(TAG, "原生窗口退出" + (child != null && !child.isAlive() ? " exit=" + child.exitValue() : ""), e);
-                runOnUiThread(() -> {
-                    status.setText("原生会话启动或通信失败：" + e);
-                    status.setVisibility(android.view.View.VISIBLE);
-                });
+                showRetry(child == null ? "原生会话启动失败" : "原生会话已中断");
             }
         } finally {
             if (child != null) {
