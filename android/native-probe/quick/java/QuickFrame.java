@@ -22,11 +22,42 @@ final class QuickFrame {
     static final class Trace {
         private final CRC32 crc = new CRC32();
         long full, body, center;
+        private byte[] previous, scratch;
+        private int lastFormat = -1;
+        private long lastTime;
+        String damage = "";
 
-        void sample(ByteBuffer pixels, int format, int width, int height) {
+        void sample(ByteBuffer pixels, int format, int width, int height, long time) {
             int bpp = format == 2 ? 2 : 4;
             int stride = width * bpp;
             var source = pixels.duplicate().limit(stride * height);
+            // Keep the previous upload in test memory only. Report dimensions, never positions or pixels.
+            int size = source.limit();
+            if (previous == null || previous.length < size) {
+                previous = new byte[size];
+                scratch = new byte[size];
+                lastFormat = -1;
+            }
+            source.rewind().get(scratch, 0, size);
+            damage = "";
+            if (format == lastFormat && time - lastTime >= 80_000_000L) {
+                int left = width, top = height, right = -1, bottom = -1;
+                for (int i = 0; i < size; i++) {
+                    if (previous[i] == scratch[i]) continue;
+                    int y = i / stride, x = i % stride / bpp;
+                    left = Math.min(left, x);
+                    right = Math.max(right, x);
+                    top = Math.min(top, y);
+                    bottom = Math.max(bottom, y);
+                    i += bpp - 1 - i % bpp;
+                }
+                if (right >= left) damage = " base=" + full + " area=" + (right - left + 1) + "x" + (bottom - top + 1);
+            }
+            byte[] swap = previous;
+            previous = scratch;
+            scratch = swap;
+            lastFormat = format;
+            lastTime = time;
             crc.reset();
             crc.update(format);
             crc.update(source.rewind());

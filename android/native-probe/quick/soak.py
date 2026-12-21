@@ -20,10 +20,10 @@ def processes(app, listing):
     return cpu
 
 
-def sample(app, shell):
+def sample(app, shell, expected=9):
     cpu = processes(app, shell('ps', '-A', '-o', 'PID,TIME,ARGS'))
-    if len(cpu) != 9:
-        raise RuntimeError('expected Android activity, six desktop children, keyboard and Settings')
+    if len(cpu) != expected:
+        raise RuntimeError(f'expected {expected} session processes, got {len(cpu)}')
     pss = 0
     for pid in cpu:
         info = shell('dumpsys', 'meminfo', str(pid))

@@ -130,11 +130,32 @@ void configureCommands() {
             "id: launcherIcon\n            size: Math.min(Theme.iconSizeLauncher, Math.floor(gridview.cellWidth * 0.7))\n");
     // Silica resolves dotted page names to system paths. Qt probes their sibling types outside the file engine.
     const auto rootUrl = QUrl::fromLocalFile(dir.absolutePath()).toEncoded();
-    replace("usr/lib64/qt5/qml/Sailfish/Silica/PageStack.qml", "source = root.resolveImportPage(source)",
+    const QString stack = "usr/lib64/qt5/qml/Sailfish/Silica/PageStack.qml";
+    replace(stack, "source = root.resolveImportPage(source)",
             "source = root.resolveImportPage(source)\n"
             "var pageUrl = String(source), base = '/usr/lib64/qt5/qml/'\n"
             "if (pageUrl.indexOf('file://' + base) === 0 || pageUrl.indexOf(base) === 0)\n"
             "    source = '" + rootUrl + "' + pageUrl.slice(pageUrl.indexOf(base))");
+    // Compile both pages without creating a contact. Silica prepares the post-save page at the end of the slide.
+    const auto contacts = rootUrl + "/usr/lib64/qt5/qml/Sailfish/Contacts/";
+    replace("usr/share/jolla-contacts/pages/ContactsListPage.qml", "property Person selectedContact",
+            "property Person selectedContact\n"
+            "    readonly property var editorType: Qt.createComponent('" + contacts + "ContactEditorDialog.qml', Component.Asynchronous)\n"
+            "    readonly property var cardType: Qt.createComponent('" + contacts + "ContactCardPostSavePage.qml', Component.Asynchronous)");
+    // Incubate a new editor during the transition. Only the loaded, bound page can receive keyboard focus.
+    replace(stack, "focus: status === PageStatus.Active && pageLoader.status === Private.AnimatedLoader.Ready", R"qml(
+            readonly property bool creatingContact: asyncLoad && source === 'Sailfish.Contacts.ContactEditorDialog'
+                && properties && properties.subject && properties.subject.id === 0
+            focus: pageLoader.status === Private.AnimatedLoader.Ready && (status === PageStatus.Active
+                || (creatingContact && status === PageStatus.Activating && page && !!page.subject)))qml");
+    replace(stack, "pageLoader.load(source, \"\", properties)",
+            "if (container.creatingContact) pageLoader.asynchronous = true\n                pageLoader.load(source, \"\", properties)");
+    // Dim as soon as a pull-down is fully open, unless an action is selected for release.
+    replace("usr/lib64/qt5/qml/Sailfish/Silica/private/PulleyMenuBase.qml",
+            "when: active && _atFinalPosition && !flickable.dragging && !_quickSelected",
+            "when: active && _atFinalPosition && (!flickable.dragging || (_isPullDownMenu && !menuItem)) && !_quickSelected");
+    replace("usr/share/jolla-clock/pages/MainPage.qml", "model: [timerView, alarmView, stopwatchView]",
+            "cacheSize: 3\n        model: [timerView, alarmView, stopwatchView]");
     // Fade the passive scroll indicator continuously over the same 300 + 400 ms. Keep explicit holds for interactive scrollbars.
     const QString scroll = "usr/lib64/qt5/qml/Sailfish/Silica/private/VerticalScrollBase.qml";
     replace(scroll, "property int hideInterval: 300", "property int hideInterval: 0");

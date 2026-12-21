@@ -146,6 +146,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
 
     @Override public void onDrawFrame(GL10 gl) {
         glClear(GL_COLOR_BUFFER_BIT);
+        if (trace != null) trace.damage = "";
         synchronized (current) {
             if (size == 0 && desktop == null) return;
             for (int i = 0; i < size; i += 6) {
@@ -167,7 +168,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                         uploadType = type;
                         Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD format=" + packing + " bytes=" + WIDTH * h * (rgb565 ? 2 : 4));
                     }
-                    if (trace != null && desktop != null) trace.sample(desktop, packing, WIDTH, h);
+                    if (trace != null && desktop != null) trace.sample(desktop, packing, WIDTH, h, System.nanoTime());
                     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WIDTH, h, format, type, desktop == null ? layer : desktop);
                     upload = false;
                 }
@@ -180,7 +181,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         long now = System.nanoTime();
         // GLSurfaceView can redraw a cached texture without a new Wayland upload.
         if (trace != null) Log.i(QuickActivity.TAG, "SFOS_DRAW=" + now + " content=" + trace.full
-                + " body=" + trace.body + " center=" + trace.center);
+                + " body=" + trace.body + " center=" + trace.center + trace.damage);
         if (last != 0) intervals[count++] = now - last;
         last = now;
         draws++;

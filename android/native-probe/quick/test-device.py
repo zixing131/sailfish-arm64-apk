@@ -2,6 +2,7 @@
 """Repeat real native desktop gestures on the calibrated 1216x2640 test phone after first-run setup."""
 import argparse
 import io
+import json
 import re
 import subprocess
 import time
@@ -25,7 +26,10 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--timings', action='store_true', help='Measure changed frames with the device-test APK and SurfaceFlinger')
     parser.add_argument('--soak', action='store_true', help='Scroll Settings for 30 minutes with per-swipe presentation checks')
+    parser.add_argument('--mixed', action='store_true', help='Time all five apps, keyboard and covers; combine with --soak to repeat for 30 minutes')
     args = parser.parse_args()
+    if args.mixed:
+        args.timings = True
     args.output.mkdir(parents=True, exist_ok=False)
 
     def adb(*command):
@@ -71,6 +75,23 @@ def main():
         return [line for line in shell('ps', '-A', '-o', 'PID,PPID,ARGS').splitlines()
                 if f'/{APP}/' in line and ' --inhibit-cache ' in line]
 
+    def action(name, delay, *command, save=None, image=True):
+        if tracing:
+            before, _ = timings.history(shell, layer)
+        gesture(*command)
+        time.sleep(delay)
+        if tracing:
+            check_focus()
+            after, period = timings.history(shell, layer)
+            single = name.startswith('key-')
+            raw = timings.swipe_intervals(before[-1], after, discrete=single)
+            event = timings.correlate(shell, pid, after, period, before[-1], discrete=single)
+            record = dict(session=iteration, lap=lap, name=name, intervals_ms=raw, gesture=event)
+            with (args.output / 'actions.jsonl').open('a', encoding='utf-8') as output:
+                print(json.dumps(record), file=output)
+        if image:
+            return capture(save, 0)
+
     def open_app(drawer, app, stage=None):
         # Check the full layout: clock, gallery and settings all contain orange.
         icons = {
@@ -83,40 +104,77 @@ def main():
         for name, (x, y, color, minimum) in icons.items():
             assert count(drawer, (x - 35, y - 35, x + 35, y + 35), color) > minimum, f'{name} icon missing'
         x, y = icons[app][:2]
-        gesture('tap', round(x * 1216 / drawer.width), round(y * 2640 / drawer.height))
-        image = capture(None if app == 'contacts' else stage or app, 2.5)
+        image = action('open-' + app, 2.5, 'tap', round(x * 1216 / drawer.width), round(y * 2640 / drawer.height),
+                       save=None if app == 'contacts' or tracing else stage or app)
         assert sum(row.endswith('/jolla-' + app) for row in processes()) == 1, f'{app} did not start exactly once'
         return image
 
     def check_keyboard(people):
         empty = lambda im: count(im, (88, 305, 350, 375), lambda r, g, b: 25 < r < 160 and g > 120 and b > 140) > 1400
         assert empty(people), 'use an empty private People database'
-        gesture('swipe', 594, 784, 595, 1612, 700)
-        menu = capture(None, 1.5)
+        menu = action('people-menu', 1.5, 'swipe', 594, 784, 595, 1612, 700)
         assert count(menu, (116, 115, 316, 213), white) > 350, 'Add contact menu missing'
-        gesture('tap', 605, 430)
-        editor = capture(None, 2)
+        editor = action('people-editor', 2, 'tap', 605, 430)
         assert count(editor, (15, 600, 415, 878), white) > 1600, 'Jolla keyboard missing'
         assert count(editor, (8, 73, 145, 131), white) > 220 and count(editor, (289, 75, 408, 137), white) < 50
-        for x, y in ((545, 1864), (304, 1864), (243, 2071), (545, 1864)):  # Test
-            gesture('tap', x, y)
-            time.sleep(.25)
+        for i, (x, y) in enumerate(((545, 1864), (304, 1864), (243, 2071), (545, 1864))):  # Test
+            action('key-' + str(i), .25, 'tap', x, y, image=False)
         typed = capture(None, .35)
         ink = lambda r, g, b: r > 70 and g > 155 and b > 170
         assert count(typed, (289, 75, 408, 137), white) > 220 and count(typed, (208, 162, 216, 197), ink) > 40
-        gesture('tap', 1124, 2266)  # Backspace
-        erased = capture(None, .7)
+        erased = action('key-erase', .7, 'tap', 1124, 2266)
         assert count(erased, (160, 162, 202, 197), ink) > 170 and count(erased, (208, 162, 216, 197), ink) < 8
         assert count(erased, (8, 73, 145, 131), white) > 220, 'Cancel missing'
-        gesture('tap', 158, 273)
-        assert empty(capture(None, 1.5)), 'contact editor did not cancel cleanly'
+        assert empty(action('people-cancel', 1.5, 'tap', 158, 273)), 'contact editor did not cancel cleanly'
 
     pink = lambda r, g, b: r > 190 and b > 85 and g < 95
     white = lambda r, g, b: min(r, g, b) > 222
     blue = lambda r, g, b: r < 46 and 20 < g < 82 and 35 < b < 106 and b > g
     display = (0, 70, 430, 906)
+
+    def applications():
+        apps = ('clock', 'gallery', 'contacts', 'camera', 'settings') if tracing else ('clock', 'gallery', 'contacts', 'settings')
+        for app in apps:
+            drawer = action('drawer-' + app, 1.5, 'swipe', 605, 2510, 600, 440, 350, save=None if tracing else 'before-' + app)
+            image = open_app(drawer, app, 'switch-' + app)
+            if app == 'clock':
+                cyan = lambda r, g, b: r < 158 and g > 178 and b > 219
+                assert count(image, (20, 155, 402, 312), cyan) > 3500, 'clock did not render'
+                if tracing:
+                    watch = action('stopwatch', 1.25, 'tap', 924, 280)
+                    assert count(watch, (94, 700, 343, 858), white) > 1000, 'stopwatch missing'
+                    alarms = action('alarms', 1.25, 'tap', 555, 280)
+                    assert count(alarms, (20, 155, 402, 312), cyan) > 3500, 'alarm view missing'
+            elif app == 'gallery':
+                assert count(image, (120, 295, 245, 415), white) > 1000, 'gallery categories missing'
+            elif app == 'contacts':
+                check_keyboard(image)
+            elif app == 'camera':
+                # Only switch modes on the permission-blocked instrumentation build. Never press the shutter.
+                box = (176, 777, 253, 856)
+                red = lambda r, g, b: r > 180 and g < 65 and b < 65
+                assert count(image, box, white) > 1000 and count(image, box, red) < 100, 'photo controls missing'
+                movie = action('video-mode', 1.25, 'tap', 210, 2398)
+                assert count(movie, box, red) > 2000, 'video switch failed'
+                still = action('photo-mode', 1.25, 'tap', 210, 2205)
+                assert count(still, box, white) > 1000 and count(still, box, red) < 100, 'photo switch failed'
+                assert 'SFOS_CAMERA_TEST_BLOCKED' in shell('logcat', '-d', '--pid=' + str(pid), '-s', 'SailfishQuick')
+            else:
+                assert count(image, display, blue) > 190000 and count(image, display, white) > 1200, 'wrong app reactivated'
+            home = action('cover-' + app, 1.5, 'swipe', 1203, 1372, 188, 1372, 395, image=tracing)
+            if tracing:
+                assert count(home, display, pink) > 12000 and soak.difference(image, home) > 12000, 'cover did not render'
+        active = processes()
+        assert original in active, 'Settings was restarted instead of reactivated'
+        for app in apps:
+            assert sum(row.endswith('/jolla-' + app) for row in active) == 1, f'{app} not retained'
+        assert sum('/maliit-server -override-address unix:path=' in row for row in active) == 1, 'missing or duplicate keyboard'
+        gallery = next(row.split()[0] for row in active if row.endswith('/jolla-gallery'))
+        assert [row.split()[1] for row in active if row.endswith('/pictures')] == [gallery], 'missing or detached picture index'
+
     if not shell('pm', 'path', APP).startswith('package:'):
         raise RuntimeError('install the isolated --test-profile or --device-tests package')
+    tracing = False
     for iteration in range(1, 6):
         if processes():
             raise RuntimeError('close the current session before running this test')
@@ -143,42 +201,45 @@ def main():
                 assert soak.difference(settings, scrolled) >= 4000, 'Settings did not move'
                 assert count(scrolled, display, blue) > 190000 and count(scrolled, display, white) > 1200
                 settings = scrolled
-        if args.soak and iteration == 5:
+        if args.soak and not args.mixed and iteration == 5:
             import soak
             soak.run(COMPONENT, shell, gesture, capture, settings, args.output / 'soak.jsonl', args.timings)
         gesture('swipe', 1203, 1372, 188, 1372, 395)
         cover = capture('cover', 1.5)
         assert count(cover, display, pink) > 20000 and count(cover, (18, 106, 206, 405), blue) > 19000, 'Settings cover missing'
-        if iteration == 1:
+        if iteration == 1 or args.mixed:
             original = next(row for row in processes() if row.endswith('/jolla-settings'))
-            for app in ('clock', 'gallery', 'contacts', 'settings'):
-                gesture('swipe', 605, 2510, 600, 440, 350)
-                image = open_app(capture('before-' + app, 1.5), app, 'switch-' + app)
-                if app == 'clock':
-                    cyan = lambda r, g, b: r < 158 and g > 178 and b > 219
-                    assert count(image, (20, 155, 402, 312), cyan) > 3500, 'clock did not render'
-                elif app == 'gallery':
-                    assert count(image, (120, 295, 245, 415), white) > 1000, 'gallery categories missing'
-                elif app == 'contacts':
-                    check_keyboard(image)
-                else:
-                    assert count(image, display, blue) > 190000 and count(image, display, white) > 1200, 'wrong app reactivated'
-                gesture('swipe', 1203, 1372, 188, 1372, 395)
-                time.sleep(1.5)
-            active = processes()
-            assert original in active, 'Settings was restarted instead of reactivated'
-            for app in ('clock', 'gallery', 'contacts', 'settings'):
-                assert sum(row.endswith('/jolla-' + app) for row in active) == 1, f'{app} not retained'
-            assert sum('/maliit-server -override-address unix:path=' in row for row in active) == 1, 'missing or duplicate keyboard'
-            gallery = next(row.split()[0] for row in active if row.endswith('/jolla-gallery'))
-            assert [row.split()[1] for row in active if row.endswith('/pictures')] == [gallery], 'missing or detached picture index'
+            tracing = args.mixed
+            if tracing:
+                pid = int(shell('pidof', APP))
+                layer = timings.surface(shell, COMPONENT)
+            lap = 1
+            applications()
             print('clock, gallery, picture index, People, keyboard and settings reactivation: OK', flush=True)
+            if tracing and args.soak and iteration == 5:
+                baseline, initial = soak.sample(APP, shell, expected=14)
+                begin = time.monotonic()
+                with (args.output / 'mixed.jsonl').open('x', encoding='utf-8') as log:
+                    print(json.dumps(dict(seconds=0, lap=lap, cpu_seconds=0, **initial)), file=log, flush=True)
+                    while time.monotonic() - begin < 1800:
+                        lap += 1
+                        applications()
+                        cpu, stats = soak.sample(APP, shell, expected=14)
+                        assert cpu.keys() == baseline.keys(), 'mixed session process set changed'
+                        record = dict(seconds=round(time.monotonic() - begin, 2), lap=lap,
+                                      cpu_seconds=sum(cpu.values()) - sum(baseline.values()), **stats)
+                        print(json.dumps(record), file=log, flush=True)
+                        print(record, flush=True)
+                    assert lap >= 21, 'fewer than 20 mixed application cycles in 30 minutes'
+            tracing = False
         print(f'{iteration}/5 lock, home, drawer, settings, cover: OK; {time.monotonic() - start:.1f}s including waits', flush=True)
         gesture('keyevent', '4')
         time.sleep(3)
         assert not processes(), 'native children survived exit'
     if args.timings:
         timings.report(measured, args.output / 'timings.json')
+    if args.mixed:
+        timings.verify_mixed(args.output)
 
 
 if __name__ == '__main__':

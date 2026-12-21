@@ -19,23 +19,27 @@ public final class QuickFrameTest {
         var input = raw.asReadOnlyBuffer();
         var trace = new QuickFrame.Trace();
         int bytes = format == 2 ? 2 : 4;
-        trace.sample(input, format, 360, 720);
+        trace.sample(input, format, 360, 720, 0);
         long all = trace.full, body = trace.body, center = trace.center;
         raw.put(47 * 360 * bytes, (byte)1);
-        trace.sample(input, format, 360, 720);
+        trace.sample(input, format, 360, 720, 100_000_000);
+        assert trace.damage.equals(" base=" + all + " area=1x1");
         assert trace.full != all && trace.body == body && trace.center == center;
         all = trace.full;
         raw.put((48 * 360 + 354) * bytes, (byte)2);
-        trace.sample(input, format, 360, 720);
+        trace.sample(input, format, 360, 720, 110_000_000);
+        assert trace.damage.isEmpty();
         assert trace.full != all && trace.body != body && trace.center == center;
         raw.put((719 * 360 + 353) * bytes, (byte)3);
-        trace.sample(input, format, 360, 720);
+        raw.put((694 * 360 + 352) * bytes + bytes - 1, (byte)3);
+        trace.sample(input, format, 360, 720, 910_000_000);
+        assert trace.damage.endsWith(" area=2x26");
         assert trace.center != center && input.position() == 0 && input.limit() == raw.capacity();
         if (bytes == 2) {
             all = trace.full;
             raw.put(360 * 720 * bytes, (byte)4);
-            trace.sample(input, format, 360, 720);
-            assert trace.full == all;
+            trace.sample(input, format, 360, 720, 1_010_000_000);
+            assert trace.full == all && trace.damage.isEmpty();
         }
     }
 

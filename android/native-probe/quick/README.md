@@ -110,7 +110,7 @@ adb shell am instrument -w org.sailfishos.nativechecks/org.sailfishos.nativequic
 
 ### 桌面真机回归
 
-在独立回归包中正常完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出后回到 Android 启动器。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认应用顺序、空白的私有联系人和图库、时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本会检查五个图标，第一轮还会启动时钟、图库和联系人，使用原版键盘输入 `Test`、退格并取消编辑，再恢复原设置进程。五轮均检查退出清理。它不打开相机；测试截图只放在新的本地目录，不要上传。
+在独立回归包中正常完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出后回到 Android 启动器。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认应用顺序、空白的私有联系人和图库、时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本会检查五个图标，第一轮还会启动时钟、图库和联系人，使用原版键盘输入 `Test`、退格并取消编辑，再恢复原设置进程。五轮均检查退出清理。默认不打开相机；测试截图只放在新的本地目录，不要上传。
 
 ```sh
 python3 android/build-probe.py --quick android/.probe-build/desktop --test-profile
@@ -141,6 +141,17 @@ python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/na
 python3 android/native-probe/quick/timings.py --verify-soak android/.probe-build/native-paired
 ```
 
+### 五应用混合回归
+
+`--mixed` 必须使用 `--device-tests`，沿用上述屏幕、默认布局和空白测试数据要求；相机初始为拍照模式。五轮启停中，每轮额外执行 27 个动作：打开各应用的列表、切换到时钟、图库、联系人、相机、设置并滑回封面，切换秒表和闹钟，通过联系人菜单新建、逐键输入、退格并取消，切换录像和拍照模式。只操作隔离回归包，检查宿主禁止打开镜头的标记，不点击快门，不保存联系人。按键可以只产生一帧变化，此时只有首次响应，没有帧间隔。滚动和转场仍至少需要两个变化帧。
+
+```sh
+python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-mixed --mixed --soak
+python3 android/native-probe/quick/timings.py --verify-mixed android/.probe-build/native-mixed
+```
+
+去掉 `--soak` 只跑五轮。加上它会在第五轮五个应用均打开后，再连续切换和操作至少 30 分钟、20 个完整循环，每轮检查 14 个进程、画面、温度与内存。`actions.jsonl` 保留每个动作的原始显示间隔、触摸标记和内容变化，`mixed.jsonl` 记录长测资源采样，`timings.json` 仍是原有六种桌面动作。离线检查验证每轮动作顺序、显示时间、长间隔和总时长；首次变化或起于手指抬起前的间隔达到 100 ms 会失败。抬起后所有长间隔仍计入总数、分位数和最大值，须逐项核对，不能凭测试退出码判定所有动画流畅。
+
 ### 原生桌面显示计时
 
 用 `--device-tests` 构建并安装测试包，退出已有会话后运行：
@@ -151,6 +162,8 @@ python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/na
 ```
 
 只有正常打开 `--device-tests` 测试包而未运行仪器自检时，才记录触摸按下、抬起时间和每次绘制的纹理校验值。重用缓存纹理时沿用其校验值；日志不含触点坐标或原始帧。脚本仅查询目标 `SurfaceView` 的 `dumpsys SurfaceFlinger --latency`，以请求时间匹配最近一次绘制，按实际显示时间计算相邻不同源图像的间隔。对每个手势单独计算，不拼接手势间等待，不剔除窗口内长间隔。缺少手势前参考帧、时间戳缺失或截断时判失败。除解锁、列表、设置和滑回外，还测设置页向上、向下滚动。输出 `timings.json` 以及每组的中位数、95 分位和最大值。所有至少 100 ms 的间隔同时记录在 `long_gaps`，其中 `body_changed` 表示顶端 48 行以外是否有变化，`center_changed` 表示顶端 48 行和最右 6 列以外是否有变化。这些字段仅用于区分状态栏、滚动指示器和内容变化，不影响整帧校验值、计数、分位数或最大间隔。
+
+计时包在内存中保留前一次上传的纹理。上传间隔达到 80 ms 时比较前后纹理，同格式且前一帧校验值和实际显示序列匹配时，在长间隔记录中附带变化范围的宽高 `area`（逻辑像素）。未匹配不猜测位置或大小。不会记录原始纹理或变化位置。
 
 `release_ms` 为实测按下到抬起的时间差。`regions` 为每个相邻内容变化间隔记录一个区域标记：`C` 表示中央区域发生变化，`R` 表示中央未变而右侧发生变化（顶端也可能变化），`S` 表示只变了顶端。长测离线核对以间隔起点在抬起前还是抬起后分组，另列达到 45 ms 的区域分布。跨抬起的间隔全部计入前一组。区域和触摸分组只辅助诊断，不改变整帧统计或 100 ms 检查；旧记录缺少抬起标记时不做这一分组。
 
