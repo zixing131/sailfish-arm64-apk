@@ -1,7 +1,6 @@
 package org.sailfishos.nativequick;
 
 import android.app.Activity;
-import android.app.Instrumentation;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -17,7 +16,6 @@ import android.net.LocalSocketAddress;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.os.BatteryManager;
-import android.os.Bundle;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Size;
@@ -38,17 +36,10 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 /** Opt-in instrumentation. Only dispatches touch to our own Activity; the test AudioTrack is muted. */
-public final class SessionChecks extends Instrumentation {
+public final class SessionChecks extends DesktopChecks {
     public static final class PauseCover extends Activity { }
 
-    private QuickActivity activity;
     private long videoDurationMs;
-
-    @Override public void onCreate(Bundle args) {
-        super.onCreate(args);
-        QuickActivity.deviceChecks = true;
-        start();
-    }
 
     private void event(long start, int action, int... points) {
         runOnMainSync(() -> {
@@ -213,6 +204,9 @@ public final class SessionChecks extends Instrumentation {
                         Path file = HostCamera.finishRecording(out, clip);
                         if (interrupted.get()) throw new AssertionError("recorder interrupted");
                         videoDurationMs = clip.durationMs;
+                        Files.copy(file, file.resolveSibling("unrelated.mp4"));
+                        Files.write(file.resolveSibling("20000101_000000_000.mp4"), new byte[]{1, 2, 3});
+                        Files.createSymbolicLink(file.resolveSibling("20000101_000000_001.mp4"), file);
                         return checkVideo(file, size);
                     } else throw new AssertionError("unexpected video command " + cmd);
                 }
@@ -220,7 +214,7 @@ public final class SessionChecks extends Instrumentation {
         }
     }
 
-    private void checkCamera(Bundle report) throws Exception {
+    private void checkCamera() throws Exception {
         var camera = activity.camera;
         if (camera == null || camera.count() == 0 || activity.cameraForeground() || activity.allowRecording(true)
                 || activity.allowRecording(false)) throw new AssertionError("missing metadata or test access not blocked");
@@ -254,8 +248,22 @@ public final class SessionChecks extends Instrumentation {
         }
     }
 
+    private void checkGalleryUi() throws Exception {
+        openDrawer();
+        gesture(223, 53, 223, 53, 55);
+        Pixel red = (r, g, b) -> r > 185 && g < 85 && b < 70;
+        await("gallery categories", () -> count(102, 102, 204, 204, red) > 4500
+                && count(102, 1, 204, 102, (r, g, b) -> g > 190 && r < 70 && b < 70) > 4500);
+        gesture(159, 151, 159, 151, 55);
+        await("video grid", () -> count(0, 85, 180, 260, red) > 30000 && count(1, 90, 8, 252, red) > 1050);
+        // Silica blocks taps while finishing the slide to the grid, even after the thumbnail is visible.
+        SystemClock.sleep(350);
+        gesture(84, 172, 84, 172, 55);
+        await("video poster", () -> count(35, 160, 325, 560, red) > 80000);
+        report.putString("galleryUi", "original categories, video grid and full-screen poster verified");
+    }
+
     @Override public void onStart() {
-        var report = new Bundle();
         int result = Activity.RESULT_CANCELED;
         try {
             activity = (QuickActivity)startActivitySync(new Intent().setComponent(new ComponentName(
@@ -300,10 +308,13 @@ public final class SessionChecks extends Instrumentation {
             report.putString("qtAudio", "non-silent frames per input=" + nonzero + ", muted playback before/pause/after="
                     + foreground + "/0/" + restored);
             checkPhotoStorage();
-            checkCamera(report);
+            checkCamera();
             report.putString("jpegStorage", "8x6 generated bitmap saved and decoded, no sensor access");
-            if (!runChild("gallerycheck", null).contains("SFOS_GALLERY=verified")) throw new AssertionError("gallery readback");
-            report.putString("gallery", "QtDocGallery: metadata, JPEG, removal and reappearance verified");
+            String gallery = runChild("gallerycheck", null, Long.toString(videoDurationMs));
+            if (!gallery.contains("SFOS_GALLERY=verified") || (videoDurationMs > 0 && !gallery.contains("SFOS_VIDEO_GALLERY=verified")))
+                throw new AssertionError("gallery readback: " + gallery);
+            report.putString("gallery", "QtDocGallery: " + (videoDurationMs > 0 ? "JPEG, MP4, poster" : "JPEG")
+                    + ", metadata, removal and reappearance verified");
             Files.createDirectory(activity.checkRuntime.directory().toPath().resolve("contacts-test"));
             if (!runChild("contactscheck", null, "write").contains("SFOS_CONTACT_WRITTEN")
                     || !runChild("contactscheck", null, "read").contains("SFOS_CONTACT_READ"))
@@ -352,6 +363,7 @@ public final class SessionChecks extends Instrumentation {
             if (!network.contains("SFOS_POWER=" + powerState + "\n")) throw new AssertionError("battery mismatch: " + network);
             report.putString("power", "Sailfish and Android agree: percent:state:source:saver=" + powerState);
             report.putString("HTTPS", "Sailfish Qt: DNS, peer certificate, HTTP 200, repository digest verified");
+            if (videoDurationMs > 0) checkGalleryUi();
             result = Activity.RESULT_OK;
         } catch (Throwable failure) {
             report.putString("failure", failure.toString());

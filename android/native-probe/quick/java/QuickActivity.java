@@ -249,6 +249,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private void runSession() {
         File work = null;
         HostPower power = null;
+        HostVideos videos = null;
         try {
             work = Files.createTempDirectory(getCacheDir().toPath(), "quick-").toFile();
             File libraryDirectory = new File(getApplicationInfo().nativeLibraryDir);
@@ -336,6 +337,9 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 catch (IOException | SecurityException e) { Log.w(TAG, "电池状态不可用", e); }
                 try { camera = new HostCamera(this, work); }
                 catch (IOException | RuntimeException e) { Log.w(TAG, "相机服务不可用", e); }
+                try {
+                    videos = new HostVideos(deviceChecks ? work.toPath().resolve("gallery-test") : getFilesDir().toPath(), work.toPath());
+                } catch (IOException | RuntimeException e) { Log.w(TAG, "视频索引不可用", e); }
                 env.put("HOME", getFilesDir().getPath());
                 env.put("XDG_CONFIG_HOME", getFilesDir() + "/.config");
                 env.put("XDG_CACHE_HOME", getCacheDir().getPath());
@@ -434,6 +438,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 catch (InterruptedException e) { child.destroyForcibly(); }
             }
             if (camera != null) camera.close();
+            if (videos != null) videos.close();
             if (audio != null) audio.close();
             if (power != null) power.close();
             if (network != null) network.close();

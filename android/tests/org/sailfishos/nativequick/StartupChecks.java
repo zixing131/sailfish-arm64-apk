@@ -17,13 +17,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
-/** Uses only this app's SurfaceView. Measurements begin in an already running instrumentation process. */
-public final class StartupChecks extends Instrumentation {
-    private QuickActivity activity;
+/** Both instruments dispatch touch and read pixels only on this app's SurfaceView. */
+abstract class DesktopChecks extends Instrumentation {
+    QuickActivity activity;
     private final int[] pixels = new int[360 * 720];
     private final Bitmap frame = Bitmap.createBitmap(360, 720, Bitmap.Config.ARGB_8888);
-    private final Bundle report = new Bundle();
-    private long start;
+    final Bundle report = new Bundle();
+    long start;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -31,12 +31,12 @@ public final class StartupChecks extends Instrumentation {
         start();
     }
 
-    private interface Color { boolean matches(int r, int g, int b); }
-    private static final Color WHITE = (r, g, b) -> Math.min(r, Math.min(g, b)) > 215;
-    private static final Color CYAN = (r, g, b) -> r < 171 && g > 174 && b > 194;
-    private static final Color PINK = (r, g, b) -> r > 190 && b > 85 && g < 95;
+    interface Pixel { boolean matches(int r, int g, int b); }
+    static final Pixel WHITE = (r, g, b) -> Math.min(r, Math.min(g, b)) > 215;
+    static final Pixel CYAN = (r, g, b) -> r < 171 && g > 174 && b > 194;
+    private static final Pixel PINK = (r, g, b) -> r > 190 && b > 85 && g < 95;
 
-    private int count(int left, int top, int right, int bottom, Color color) {
+    int count(int left, int top, int right, int bottom, Pixel color) {
         int total = 0;
         for (int y = top; y < bottom; y++) for (int x = left; x < right; x++) {
             int pixel = pixels[y * 360 + x];
@@ -45,7 +45,7 @@ public final class StartupChecks extends Instrumentation {
         return total;
     }
 
-    private void await(String stage, BooleanSupplier matches) throws Exception {
+    void await(String stage, BooleanSupplier matches) throws Exception {
         var screen = activity.screen;
         var handler = new Handler(Looper.getMainLooper());
         long deadline = SystemClock.elapsedRealtime() + 12000;
@@ -59,7 +59,7 @@ public final class StartupChecks extends Instrumentation {
                 if (status == PixelCopy.SUCCESS) {
                     frame.getPixels(pixels, 0, 360, 0, 0, 360, 720);
                     if (matches.getAsBoolean()) {
-                        report.putLong(stage, SystemClock.elapsedRealtime() - start);
+                        if (start != 0) report.putLong(stage, SystemClock.elapsedRealtime() - start);
                         return;
                     }
                 } else if (status != PixelCopy.ERROR_SOURCE_NO_DATA) throw new AssertionError("PixelCopy: " + status);
@@ -69,7 +69,7 @@ public final class StartupChecks extends Instrumentation {
         throw new AssertionError("screen did not reach " + stage);
     }
 
-    private void gesture(int x, int y, int endX, int endY, int duration) {
+    void gesture(int x, int y, int endX, int endY, int duration) {
         long down = SystemClock.uptimeMillis();
         int steps = Math.max(1, duration / 16);
         for (int i = 0; i <= steps; i++) {
@@ -90,6 +90,18 @@ public final class StartupChecks extends Instrumentation {
         }
     }
 
+    void openDrawer() throws Exception {
+        await("lockMs", () -> count(20, 88, 340, 230, WHITE) > 2900 && count(0, 75, 360, 718, PINK) > 3500);
+        gesture(311, 330, 29, 330, 360);
+        await("homeMs", () -> count(0, 75, 360, 718, PINK) > 25000 && count(20, 88, 340, 230, WHITE) < 2400);
+        gesture(180, 707, 180, 90, 350);
+        await("drawerMs", () -> count(24, 143, 82, 199, (r, g, b) -> r > 220 && g > 116 && g < 218 && b < 88) > 1050
+                && count(278, 24, 337, 82, (r, g, b) -> r > 180 && g < 65 && b > 40 && b < 110) > 1650);
+    }
+}
+
+/** Measurements begin in an already running instrumentation process. */
+public final class StartupChecks extends DesktopChecks {
     @Override public void onStart() {
         int result = Activity.RESULT_CANCELED;
         try {
@@ -97,12 +109,7 @@ public final class StartupChecks extends Instrumentation {
                     QuickActivity.class.getName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             start = SystemClock.elapsedRealtime();
             activity = (QuickActivity)startActivitySync(launch);
-            await("lockMs", () -> count(20, 88, 340, 230, WHITE) > 2900 && count(0, 75, 360, 718, PINK) > 3500);
-            gesture(311, 330, 29, 330, 360);
-            await("homeMs", () -> count(0, 75, 360, 718, PINK) > 25000 && count(20, 88, 340, 230, WHITE) < 2400);
-            gesture(180, 707, 180, 90, 350);
-            await("drawerMs", () -> count(24, 143, 82, 199, (r, g, b) -> r > 220 && g > 116 && g < 218 && b < 88) > 1050
-                    && count(278, 24, 337, 82, (r, g, b) -> r > 180 && g < 65 && b > 40 && b < 110) > 1650);
+            openDrawer();
             gesture(53, 171, 53, 171, 55);
             await("settingsMs", () -> count(0, 70, 360, 715, (r, g, b) -> r < 46 && g > 20 && g < 82 && b > g && b < 106) > 180000
                     && count(0, 70, 360, 715, WHITE) > 1800 && count(211, 100, 344, 149, CYAN) > 260);
