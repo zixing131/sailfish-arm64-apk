@@ -53,7 +53,7 @@ final class HostNetwork implements AutoCloseable {
     private Network active;
     private NetworkCapabilities capabilities;
     private byte[] published;
-    private volatile boolean showPaired;
+    private final BluetoothProfiles.Foreground paired;
     private BluetoothProfiles profiles;
     private final ConnectivityManager.NetworkCallback changes = new ConnectivityManager.NetworkCallback() {
         @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
@@ -90,7 +90,7 @@ final class HostNetwork implements AutoCloseable {
     private final BroadcastReceiver radios = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             publish();
-            if (showPaired) sendPaired();
+            sendPaired();
         }
     };
     private final LocalSocket bound = new LocalSocket();
@@ -129,6 +129,10 @@ final class HostNetwork implements AutoCloseable {
         monitor.start();
         try {
             handler = new Handler(monitor.getLooper());
+            paired = new BluetoothProfiles.Foreground(handler::post, this::sendPaired, () -> {
+                closeProfiles();
+                writePaired(new byte[0]);
+            });
             snapshot();
             manager.registerDefaultNetworkCallback(changes, handler);
             var request = new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
@@ -174,10 +178,9 @@ final class HostNetwork implements AutoCloseable {
         } catch (SecurityException e) { return 1; }
     }
 
-    void pairedDevices(boolean visible) {
-        if (closing || (!visible && !showPaired)) return;
-        showPaired = visible && "org.sailfishos.nativedesktop".equals(context.getPackageName());
-        handler.post(this::sendPaired);
+    synchronized void pairedDevices(boolean visible) {
+        if (closing || !"org.sailfishos.nativedesktop".equals(context.getPackageName())) return;
+        paired.setVisible(visible);
     }
 
     private void closeProfiles() {
@@ -188,18 +191,18 @@ final class HostNetwork implements AutoCloseable {
     private void watchProfiles(BluetoothAdapter adapter) {
         profiles = new BluetoothProfiles((id, proxy) -> {
             try { adapter.closeProfileProxy(id, proxy); }
-            catch (SecurityException | IllegalArgumentException | IllegalStateException ignored) { }
-        }, () -> handler.post(() -> { if (showPaired) sendPaired(); }));
+            catch (RuntimeException ignored) { }
+        }, handler::post, this::sendPaired);
         for (int id : new int[]{BluetoothProfile.A2DP, BluetoothProfile.HEADSET, BluetoothProfile.HEARING_AID, BluetoothProfile.LE_AUDIO}) {
             if (id == BluetoothProfile.LE_AUDIO && android.os.Build.VERSION.SDK_INT < 33) continue;
-            if (!showPaired || closing) break;
+            if (!paired.visible()) break;
             try { adapter.getProfileProxy(context, profiles, id); }
             catch (SecurityException | IllegalArgumentException | UnsupportedOperationException ignored) { }
         }
     }
 
     private byte[] pairedSnapshot() throws IOException {
-        if (!showPaired || bluetooth(context) != 3) {
+        if (bluetooth(context) != 3) {
             closeProfiles();
             return new byte[0];
         }
@@ -253,7 +256,7 @@ final class HostNetwork implements AutoCloseable {
     }
 
     private void sendPaired() {
-        if (closing) return;
+        if (!paired.visible()) return;
         byte[] payload;
         try { payload = pairedSnapshot(); }
         catch (IOException | RuntimeException e) {
@@ -261,18 +264,16 @@ final class HostNetwork implements AutoCloseable {
             Log.w(QuickActivity.TAG, "已配对设备不可用");
             payload = new byte[0];
         }
+        if (paired.visible()) writePaired(payload);
+    }
+
+    private void writePaired(byte[] payload) {
         // Unlike the four radio flags, identifiers must never be written to the session directory or logs.
         try (var socket = new LocalSocket()) {
             socket.connect(new LocalSocketAddress(state.getParent().resolveSibling("paired").toString(), LocalSocketAddress.Namespace.FILESYSTEM));
             if (socket.getPeerCredentials().getUid() != android.os.Process.myUid()) return;
             socket.setSoTimeout(1500);
-            var out = new DataOutputStream(socket.getOutputStream());
-            if (closing) return;
-            if (!showPaired) out.writeInt(0);
-            else {
-                out.writeInt(payload.length);
-                out.write(payload);
-            }
+            socket.getOutputStream().write(paired.frame(payload));
         } catch (IOException e) { if (!closing) Log.w(QuickActivity.TAG, "无法刷新蓝牙设备列表"); }
     }
 
@@ -348,12 +349,13 @@ final class HostNetwork implements AutoCloseable {
         }
     }
 
-    @Override public void close() {
+    @Override public synchronized void close() {
+        if (closing) return;
         closing = true;
+        if (paired != null) paired.setVisible(false);
         try { manager.unregisterNetworkCallback(changes); } catch (IllegalArgumentException ignored) { }
         try { manager.unregisterNetworkCallback(cellular); } catch (IllegalArgumentException ignored) { }
         try { context.unregisterReceiver(radios); } catch (IllegalArgumentException ignored) { }
-        handler.post(this::closeProfiles);
         monitor.quitSafely();
         try { android.system.Os.shutdown(bound.getFileDescriptor(), android.system.OsConstants.SHUT_RDWR); }
         catch (android.system.ErrnoException ignored) { }
