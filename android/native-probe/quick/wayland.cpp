@@ -6,6 +6,7 @@
 #include <cstring>
 #include <QtCore/qdir.h>
 #include <QtCore/qtimer.h>
+#include <QtCore/qurl.h>
 #include <QtGui/qbackingstore.h>
 #include <QtGui/qfontdatabase.h>
 #include <QtGui/qguiapplication.h>
@@ -57,16 +58,18 @@ public:
     QString introspect(const QString &) const override {
         return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"Open\">"
                               "<arg type=\"s\" direction=\"in\"/></method><method name=\"Wifi\"/>"
-                              "<method name=\"Bluetooth\"/></interface>");
+                              "<method name=\"Bluetooth\"/><method name=\"ManageBluetooth\"/><method name=\"PairedDevices\"/></interface>");
     }
     bool handleMessage(const QDBusMessage &message, const QDBusConnection &bus) override {
         if (message.interface() != "org.sailfishos.NativeQuick") return false;
         const auto method = message.member();
         if (method == "Open" && message.signature() == "s") {
             if (!open(message.arguments().first().toString())) return false;
-        } else if ((method == "Wifi" || method == "Bluetooth") && message.arguments().isEmpty()) {
+        } else if (message.arguments().isEmpty()) {
+            static const QMap<QString, int> requests{{"Wifi", -2}, {"Bluetooth", -3}, {"ManageBluetooth", -4}, {"PairedDevices", -5}};
+            if (!requests.contains(method)) return false;
             const auto pid = bus.interface()->servicePid(message.service());
-            if (!pid.isValid() || !radio(pid.value(), method == "Wifi" ? -2 : -3)) return false;
+            if (!pid.isValid() || !radio(pid.value(), requests.value(method))) return false;
         } else return false;
         return !message.isReplyRequired() || bus.send(message.createReply());
     }
@@ -217,6 +220,30 @@ void configureCommands() {
     replace(bluetooth, "id: bluetoothSwitch", R"qml(id: bluetoothSwitch
                 description: root._bluetoothManager.adapters.length ? "Managed by Android" : "Tap to allow Nearby devices in Android")qml");
     replace(bluetooth, "btTech.powered = !btTech.powered\n                    busy = true", "hostRadio.call('Bluetooth', [])");
+    // Android owns discovery, pairing, visibility and profile connections. Keep the original picker read-only.
+    replace(bluetooth, "            IconTextSwitch {", R"qml(            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Pair or manage in Android"
+                enabled: !disabledByMdmBanner.active
+                onClicked: hostRadio.call('ManageBluetooth', [])
+            }
+            IconTextSwitch {)qml");
+    replace(bluetooth, "id: deviceNameField", "id: deviceNameField\n                visible: false\n                height: 0\n                enabled: false");
+    replace(bluetooth, "text: adapter ? (adapter.name ? adapter.name\n                                              : adapter.name = deviceInfo.prettyName)\n                              : \"\"", "text: ''");
+    replace(bluetooth, "id: discoverableCombo", "id: discoverableCombo\n                visible: false\n                height: 0");
+    replace(bluetooth, "            BluetoothDevicePicker {", R"qml(            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Show paired devices"
+                enabled: !disabledByMdmBanner.active
+                onClicked: hostRadio.call('PairedDevices', [])
+            }
+            BluetoothDevicePicker {)qml");
+    replace(bluetooth, "id: devicePicker", "id: devicePicker\n                openMenuOnPressAndHold: false");
+    replace(bluetooth, "                        adapter.startDiscovery()", "                        hostRadio.call('ManageBluetooth', [])");
+    replace(bluetooth, "deviceObj.disconnectFromDevice()", "hostRadio.call('ManageBluetooth', [])");
+    replace(bluetooth, "root._connectToDevice(deviceObj)", "hostRadio.call('ManageBluetooth', [])");
+    replace("usr/lib64/qt5/qml/Sailfish/Bluetooth/BluetoothDeviceColumnView.qml", "text: model.FriendlyName",
+            "textFormat: Text.PlainText\n                text: model.FriendlyName");
     const QString wlan = "usr/share/jolla-settings/pages/wlan/mainpage.qml";
     replace(wlan, "id: mainPage", "id: mainPage\n    NetworkManager { id: androidNetwork }" + hostRadio);
     replace(wlan, "wifiTechnology.powered = !wifiTechnology.powered", "hostRadio.call('Wifi', [])");

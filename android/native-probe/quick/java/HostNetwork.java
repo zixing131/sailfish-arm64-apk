@@ -1,12 +1,16 @@
 package org.sailfishos.nativequick;
 
 import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
@@ -20,7 +24,9 @@ import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.net.UnknownHostException;
@@ -29,6 +35,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.security.KeyStore;
 import java.util.Map;
 import javax.net.ssl.TrustManagerFactory;
@@ -45,6 +52,7 @@ final class HostNetwork implements AutoCloseable {
     private Network active;
     private NetworkCapabilities capabilities;
     private byte[] published;
+    private boolean showPaired;
     private final ConnectivityManager.NetworkCallback changes = new ConnectivityManager.NetworkCallback() {
         @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
             active = network;
@@ -59,7 +67,10 @@ final class HostNetwork implements AutoCloseable {
         }
     };
     private final BroadcastReceiver radios = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) { publish(); }
+        @Override public void onReceive(Context context, Intent intent) {
+            publish();
+            if (showPaired) sendPaired();
+        }
     };
     private final LocalSocket bound = new LocalSocket();
     private final LocalServerSocket server;
@@ -103,6 +114,12 @@ final class HostNetwork implements AutoCloseable {
             var filter = new IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION);
             filter.addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED);
             filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+            filter.addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED);
+            filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+            filter.addAction(BluetoothDevice.ACTION_ALIAS_CHANGED);
+            filter.addAction(BluetoothDevice.ACTION_NAME_CHANGED);
+            filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
+            filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
             if (android.os.Build.VERSION.SDK_INT >= 33)
                 // Bluetooth broadcasts originate in a separate privileged app. Ignore all broadcast extras.
                 this.context.registerReceiver(radios, filter, null, handler, Context.RECEIVER_EXPORTED);
@@ -125,6 +142,75 @@ final class HostNetwork implements AutoCloseable {
             var adapter = manager == null ? null : manager.getAdapter();
             return adapter == null ? 0 : adapter.isEnabled() ? 3 : 2;
         } catch (SecurityException e) { return 1; }
+    }
+
+    void pairedDevices(boolean visible) {
+        if (!closing) handler.post(() -> {
+            if (!visible && !showPaired) return;
+            showPaired = visible && "org.sailfishos.nativedesktop".equals(context.getPackageName());
+            sendPaired();
+        });
+    }
+
+    private byte[] pairedSnapshot() throws IOException {
+        if (!showPaired || bluetooth(context) != 3) return new byte[0];
+        var manager = context.getSystemService(BluetoothManager.class);
+        var adapter = manager == null ? null : manager.getAdapter();
+        if (adapter == null) return new byte[0];
+        var connected = new HashSet<String>();
+        if (context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) {
+            for (int profile : new int[]{BluetoothProfile.GATT, BluetoothProfile.GATT_SERVER}) {
+                try {
+                    for (var item : manager.getConnectedDevices(profile)) connected.add(item.getAddress());
+                } catch (IllegalArgumentException | UnsupportedOperationException ignored) { }
+            }
+        }
+        var audio = context.getSystemService(AudioManager.class);
+        if (audio != null) for (var output : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            switch (output.getType()) {
+                case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                        AudioDeviceInfo.TYPE_HEARING_AID, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER ->
+                    connected.add(output.getAddress());
+            }
+        }
+        var data = new ByteArrayOutputStream();
+        try (var out = new DataOutputStream(data)) {
+            for (var device : adapter.getBondedDevices()) {
+                String address = device.getAddress();
+                if (!BluetoothAdapter.checkBluetoothAddress(address)) continue;
+                String name = device.getAlias();
+                if (name == null || name.isEmpty()) name = device.getName();
+                if (name == null || name.isEmpty()) name = "Bluetooth device";
+                byte[] label = name.replaceAll("[\\p{Cc}\\p{Cf}]", " ").getBytes(StandardCharsets.UTF_8);
+                if (label.length > 1024 || data.size() + label.length + 26 > 65536) throw new IOException("Bluetooth list size");
+                var type = device.getBluetoothClass();
+                out.writeBytes(address);
+                out.writeInt(label.length);
+                out.write(label);
+                out.writeInt(type == null ? 0 : type.getDeviceClass());
+                out.writeBoolean(connected.contains(address));
+            }
+        }
+        return data.toByteArray();
+    }
+
+    private void sendPaired() {
+        if (closing) return;
+        byte[] payload;
+        try { payload = pairedSnapshot(); }
+        catch (IOException | RuntimeException e) {
+            Log.w(QuickActivity.TAG, "已配对设备不可用");
+            payload = new byte[0];
+        }
+        // Unlike the four radio flags, identifiers must never be written to the session directory or logs.
+        try (var socket = new LocalSocket()) {
+            socket.connect(new LocalSocketAddress(state.getParent().resolveSibling("paired").toString(), LocalSocketAddress.Namespace.FILESYSTEM));
+            if (socket.getPeerCredentials().getUid() != android.os.Process.myUid()) return;
+            socket.setSoTimeout(1500);
+            var out = new DataOutputStream(socket.getOutputStream());
+            out.writeInt(payload.length);
+            out.write(payload);
+        } catch (IOException e) { if (!closing) Log.w(QuickActivity.TAG, "无法刷新蓝牙设备列表"); }
     }
 
     private void snapshot() {

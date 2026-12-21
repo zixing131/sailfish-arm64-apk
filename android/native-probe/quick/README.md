@@ -88,9 +88,11 @@ android/.probe-build/contacts-ipc-test
 
 ### 蓝牙和无线面板（实验性）
 
-Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`。未获授权时只报告硬件存在，不列出适配器，也不推断电源状态。普通包中，在旗鱼设置页点击蓝牙才会请求“附近设备”权限。获准后通过 ConnMan 和 BlueZ 传递适配器电源状态；没有扫描权限，不读取设备名、地址或已配对设备。Android 管理配对代理和蓝牙配置，私有服务不接受代理或配置注册。
+Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`。未获授权时只报告硬件存在，不列出适配器，也不推断电源状态。普通包中，在旗鱼设置页点击蓝牙才会请求“附近设备”权限。获准后通过 ConnMan 和 BlueZ 传递适配器电源状态。普通包可点击 `Show paired devices` 显示 Android 已配对设备。此操作要求蓝牙已打开、应用处于前台且已获授权。设备名、地址、类别和可确认的连接状态通过应用私有套接字交给 BlueZ，接收端核对父进程和用户身份，不把名单写入日志或磁盘。失焦和退到后台时清空，返回后在本次会话内重新读取。名单最多 64 KiB，单个名称最多 1024 个 UTF-8 字节。仅识别 Android 公开的 GATT 连接与可用的蓝牙音频输出；未显示已连接不代表其他蓝牙协议都已断开。
 
-在旗鱼设置中点击 WLAN 或已获授权的蓝牙开关，通过固定方法请求 Android 的 WLAN 面板或蓝牙设置，让操作者确认变更。只接受来自本次 `jolla-settings` 进程、前台解锁且刚发生触摸的请求。测试包将请求记录为 `SFOS_RADIO_TEST_BLOCKED`，不打开系统界面。测试包验证 BluezQt 管理器初始化和权限对应的可见状态，不代表蓝牙外设连接成功。
+点击 `Pair or manage in Android`、搜索菜单或已配对设备会打开 Android 蓝牙设置，由操作者选择设备和确认配对、连接或移除。应用不申请扫描权限，不自行开启发现或更改配对。WLAN 开关仍交给 Android 的 WLAN 面板。只接受来自本次 `jolla-settings` 进程、前台解锁且刚发生触摸的请求。测试包将请求记录为 `SFOS_RADIO_TEST_BLOCKED`，不打开系统界面。测试包验证 BluezQt 管理器初始化和设备列表为空，不允许读取手机的配对名单。
+
+`build.sh` 还会生成仅用于编译机的 `tools/bluez-test`，不打入 APK。在已设置匹配的 Qt 库路径和 QML 导入目录的 ARM64 构建环境下使用 `dbus-run-session -- tools/bluez-test --private-test-bus`。它使用独立的临时总线、模拟的适配器状态和合成设备记录，检查原版 BluezQt 的配对列表、名称及连接更新、移除、损坏记录拒绝。它不操作真实适配器，不能代替配对和重连测试。
 
 ### 输入、网络、音频和相机自检
 

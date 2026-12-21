@@ -40,6 +40,7 @@ int main(int argc, char **argv) {
             property NetworkTechnology bluetooth: NetworkTechnology { path: Connman.bluetoothTechnologyPath }
             readonly property QtObject bluez: BluezQt.Manager
             readonly property int adapters: BluezQt.Manager.adapters.length
+            readonly property int devices: BluezQt.Manager.devices.length
             readonly property int btState: !bluetooth.available ? 0 : !adapters ? 1 : bluetooth.powered ? 3 : 2
             readonly property bool btMatches: !adapters || (adapters === 1 && BluezQt.Manager.adapters[0].powered === bluetooth.powered)
             readonly property string routeType: defaultRoute ? defaultRoute.type : ""
@@ -64,7 +65,8 @@ int main(int argc, char **argv) {
     fprintf(stderr, "SFOS_BLUETOOTH_STATE=%d adapters=%d\n", manager->property("btState").toInt(), manager->property("adapters").toInt());
     auto *bluez = manager->property("bluez").value<QObject *>();
     if (!bluez || !bluez->property("initialized").toBool() || !bluez->property("operational").toBool()
-            || !manager->property("btMatches").toBool()) return 7;
+            || !manager->property("btMatches").toBool() || manager->property("devices").toInt() != 0) return 7;
+    puts("SFOS_BLUETOOTH_PRIVATE=empty");
     fprintf(stderr, "SFOS_POWER=%s\n", qPrintable(manager->property("powerState").toString()));
     if (!manager->property("powerReady").toBool()) return 8;
     auto host = QHostInfo::fromName("releases.jolla.com");

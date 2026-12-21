@@ -497,7 +497,8 @@ public final class SessionChecks extends DesktopChecks {
             report.putString("ConnMan", transport + " " + state + " verified by Sailfish QML");
             int bluetooth = HostNetwork.bluetooth(activity);
             String expected = "SFOS_BLUETOOTH_STATE=" + bluetooth + " adapters=" + (bluetooth >= 2 ? 1 : 0);
-            if (!network.contains(expected + "\n")) throw new AssertionError("BluezQt and Android disagree: " + network);
+            if (!network.contains(expected + "\n") || !network.contains("SFOS_BLUETOOTH_PRIVATE=empty"))
+                throw new AssertionError("BluezQt and Android disagree or test package exposed devices: " + network);
             report.putString("Bluetooth", switch (bluetooth) {
                 case 0 -> "no adapter";
                 case 1 -> "hardware present, permission not granted, no adapter exposed";

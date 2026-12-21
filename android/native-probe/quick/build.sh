@@ -16,6 +16,8 @@ if [[ $(uname -m) != aarch64 ]]; then runner=("${QEMU_AARCH64:-qemu-aarch64}"); 
 if [[ -f $kit/desktop.zip ]]; then
     "${cxx[@]}" -shared -Wl,-z,defs,-soname,libnss_sfos.so.2 "$source_dir/resolver.cpp" -o "$kit/lib/libnss_sfos.so.2"
     "${cxx[@]}" -shared -Wl,-z,defs -pthread "$source_dir/contacts-ipc.cpp" -o "$kit/lib/libsfoscontacts.so"
+    "${cxx[@]}" -pie -I"$qt/QtNetwork" -I"$qt/QtDBus" "$source_dir/bluez-test.cpp" \
+        -l:libQt5Qml.so.5 -l:libQt5Network.so.5 -l:libQt5DBus.so.5 -l:libQt5Core.so.5 -o "$kit/tools/bluez-test"
     "${cxx[@]}" -pie -I"$qt/QtNetwork" "$source_dir/networkcheck.cpp" \
         -l:libQt5Qml.so.5 -l:libQt5Network.so.5 -l:libQt5Core.so.5 -o "$kit/tools/networkcheck"
     media=(-I"$qt/QtMultimedia" -I"$qt/QtNetwork")
@@ -44,7 +46,7 @@ session=()
 if [[ -f $kit/lib/dbus-daemon ]]; then
     "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
         "${includes[@]}" -I"$qt/QtDBus" "$source_dir/keyguard.h" -o "$kit/moc_keyguard.cpp"
-    session=(-DSFOS_SESSION -I"$qt/QtDBus" "$source_dir/session.cpp" "$source_dir/keyguard.cpp" "$kit/moc_keyguard.cpp" -l:libQt5DBus.so.5 -l:libGLESv2.so.2)
+    session=(-DSFOS_SESSION -I"$qt/QtDBus" -I"$qt/QtNetwork" "$source_dir/session.cpp" "$source_dir/keyguard.cpp" "$kit/moc_keyguard.cpp" -l:libQt5DBus.so.5 -l:libQt5Network.so.5 -l:libGLESv2.so.2)
 fi
 "${cxx[@]}" -pie "$source_dir/quick.cpp" "$source_dir/wayland.cpp" "${session[@]}" "${common[@]}" \
     -l:libQt5Quick.so.5 -l:libQt5Qml.so.5 -o "$kit/lib/quick"

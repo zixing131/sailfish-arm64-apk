@@ -47,7 +47,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private volatile HostNetwork network;
     private volatile long lastRelease;
     private volatile boolean resumed;
-    private boolean askedCamera;
+    private boolean askedCamera, pairedRequested;
     private volatile boolean focused;
     private volatile boolean closing;
     QuickSurface screen;
@@ -143,15 +143,19 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (!resumed || !focused || keyguard != 1 || closing || lastRelease == 0
                 || SystemClock.uptimeMillis() - lastRelease > 1500) return;
         lastRelease = 0;
-        if (deviceChecks || testPackage) {
+        if (deviceChecks || testPackage || !"org.sailfishos.nativedesktop".equals(getPackageName())) {
             Log.i(TAG, "SFOS_RADIO_TEST_BLOCKED=" + message);
             return;
         }
         try {
             if (message == -2) startActivity(new Intent(Settings.Panel.ACTION_WIFI));
+            else if (message == -4) startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
             else if (android.os.Build.VERSION.SDK_INT >= 31 && HostNetwork.bluetooth(this) == 1)
                 requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 2);
-            else startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+            else if (message == -5) {
+                pairedRequested = true;
+                if (network != null) network.pairedDevices(true);
+            } else startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
         } catch (android.content.ActivityNotFoundException | SecurityException e) {
             android.widget.Toast.makeText(this, "请在 Android 系统设置中管理无线连接", android.widget.Toast.LENGTH_SHORT).show();
         }
@@ -178,6 +182,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         focused = hasFocus;
+        if (pairedRequested && network != null) network.pairedDevices(videoForeground());
         if (!focused) {
             lastRelease = 0;
             if (camera != null) camera.pause();
@@ -198,6 +203,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (camera != null) camera.pause();
         if (videos != null) videos.pause();
         if (audio != null) audio.setResumed(false);
+        if (pairedRequested && network != null) network.pairedDevices(false);
         touch.cancel();
         if (desktop) {
             keyguard |= 2;
@@ -434,7 +440,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     if (desktop) {
                         int message = in.readInt();
                         if (message == -1) continue;
-                        if (message == -2 || message == -3) {
+                        if (message >= -5 && message <= -2) {
                             runOnUiThread(() -> openRadio(message));
                             continue;
                         }
