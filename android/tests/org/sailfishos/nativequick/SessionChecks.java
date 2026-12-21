@@ -7,22 +7,34 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaMetadataRetriever;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.util.Size;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 /** Opt-in instrumentation. Only dispatches touch to our own Activity; the test AudioTrack is muted. */
@@ -30,6 +42,7 @@ public final class SessionChecks extends Instrumentation {
     public static final class PauseCover extends Activity { }
 
     private QuickActivity activity;
+    private long videoDurationMs;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -71,6 +84,10 @@ public final class SessionChecks extends Instrumentation {
         var builder = new ProcessBuilder(cmd).directory(session.directory()).redirectErrorStream(true);
         builder.environment().clear();
         builder.environment().putAll(session.environment());
+        if (program.equals("cameracheck")) {
+            builder.directory(new File(session.directory(), "gallery-test"));
+            builder.environment().put("HOME", builder.directory().getPath());
+        }
         if (program.equals("gallerycheck") || program.equals("contactscheck")) {
             String folder = program.equals("gallerycheck") ? "gallery-test" : "contacts-test";
             var root = new File(session.directory(), folder).getPath();
@@ -127,6 +144,116 @@ public final class SessionChecks extends Instrumentation {
         } catch (IOException expected) { }
     }
 
+    private String checkVideo(Path path, Size size) throws IOException {
+        var extractor = new MediaExtractor();
+        try {
+            extractor.setDataSource(path.toString());
+            var format = extractor.getTrackFormat(0);
+            if (extractor.getTrackCount() != 1 || !"video/avc".equals(format.getString(MediaFormat.KEY_MIME))
+                    || format.getInteger(MediaFormat.KEY_WIDTH) != size.getWidth()
+                    || format.getInteger(MediaFormat.KEY_HEIGHT) != size.getHeight()) throw new AssertionError("MP4 tracks");
+        } finally { extractor.release(); }
+        try (var decoder = new MediaMetadataRetriever()) {
+            decoder.setDataSource(path.toString());
+            long duration = Long.parseLong(decoder.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+            if (duration != videoDurationMs || duration < 1000 || !"90".equals(decoder.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)))
+                throw new AssertionError("duration or rotation");
+            int frames = Integer.parseInt(decoder.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT));
+            if (frames < 12) throw new AssertionError("too few MP4 frames: " + frames);
+            for (int i = 0; i < 2; i++) {
+                var frame = decoder.getFrameAtIndex(i == 0 ? 1 : frames - 2);
+                if (frame == null) throw new AssertionError("MP4 decode");
+                int rgb = frame.getPixel(frame.getWidth() / 2, frame.getHeight() / 2);
+                frame.recycle();
+                if ((i == 0 ? Color.red(rgb) - Color.green(rgb) : Color.green(rgb) - Color.red(rgb)) < 150)
+                    throw new AssertionError("wrong MP4 color " + i + ": " + Integer.toHexString(rgb) + " duration=" + duration
+                            + " frames=" + frames);
+            }
+            return "synthetic " + size + " AVC, " + duration + "ms, " + frames + " frames, 90 degrees, red/green decoded, no audio track";
+        }
+    }
+
+    private String syntheticCamera(LocalServerSocket server, Path root) throws Exception {
+        try (var socket = server.accept(); var lenses = new DataInputStream(Files.newInputStream(root.resolve("cameras")))) {
+            socket.setSoTimeout(6000);
+            var in = socket.getInputStream();
+            var out = new DataOutputStream(socket.getOutputStream());
+            int index = in.read();
+            if (index < 0 || index >= lenses.readUnsignedByte()) throw new AssertionError("lens index");
+            lenses.skipBytes(15 * index + 3);
+            var yuv = new byte[lenses.readUnsignedShort() * lenses.readUnsignedShort() * 3 / 2];
+            lenses.skipBytes(4);
+            var size = new Size(lenses.readUnsignedShort(), lenses.readUnsignedShort());
+            boolean denied = false;
+            VideoClip clip = null;
+            long start = 0;
+            var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+            try {
+                while (true) {
+                    int cmd = in.read();
+                    if (cmd == 0) {
+                        if (clip != null) {
+                            var surface = clip.surface();
+                            var canvas = surface.lockHardwareCanvas();
+                            try { canvas.drawColor(SystemClock.elapsedRealtime() - start < 600 ? Color.RED : Color.GREEN); }
+                            finally { surface.unlockCanvasAndPost(canvas); }
+                        }
+                        SystemClock.sleep(33);
+                        out.writeInt(yuv.length);
+                        out.write(yuv);
+                    } else if (cmd == 2 && !denied && clip == null) {
+                        denied = true;
+                        HostCamera.reply(out, "denied");
+                    } else if (cmd == 4 && denied && clip == null) {
+                        clip = new VideoClip(activity, root, size, 90, false);
+                        clip.start(() -> interrupted.set(true));
+                        start = SystemClock.elapsedRealtime();
+                        HostCamera.reply(out, "recording");
+                    } else if (cmd == 3 && clip != null) {
+                        Path file = HostCamera.finishRecording(out, clip);
+                        if (interrupted.get()) throw new AssertionError("recorder interrupted");
+                        videoDurationMs = clip.durationMs;
+                        return checkVideo(file, size);
+                    } else throw new AssertionError("unexpected video command " + cmd);
+                }
+            } finally { if (clip != null) clip.close(); }
+        }
+    }
+
+    private void checkCamera(Bundle report) throws Exception {
+        var camera = activity.camera;
+        if (camera == null || camera.count() == 0 || activity.cameraForeground() || activity.allowRecording(true)
+                || activity.allowRecording(false)) throw new AssertionError("missing metadata or test access not blocked");
+        var work = activity.checkRuntime.directory().toPath();
+        var root = work.resolve("gallery-test");
+        Files.copy(work.resolve("cameras"), root.resolve("cameras"));
+        try (var bound = new LocalSocket()) {
+            bound.bind(new LocalSocketAddress(root.resolve("camera").toString(), LocalSocketAddress.Namespace.FILESYSTEM));
+            try (var server = new LocalServerSocket(bound.getFileDescriptor())) {
+                var video = new FutureTask<>(() -> syntheticCamera(server, root));
+                if (camera.videoCount() > 0) new Thread(video, "GeneratedVideo").start();
+                String devices;
+                try { devices = runChild("cameracheck", null); }
+                catch (Exception failure) {
+                    if (video.isDone()) video.get();
+                    throw failure;
+                }
+                String marker = "SFOS_CAMERA_CHECK=" + camera.count() + " ";
+                if (!devices.contains(marker) || !devices.contains(" video=" + camera.videoCount() + "\n"))
+                    throw new AssertionError("Qt camera count: " + devices);
+                report.putString("cameraMetadata", devices.substring(devices.indexOf(marker)).trim());
+                if (camera.videoCount() > 0) {
+                    String verified = video.get(8, TimeUnit.SECONDS);
+                    if (!devices.contains("SFOS_VIDEO_CHECK=" + videoDurationMs + "ms ")) throw new AssertionError("Qt duration mismatch");
+                    report.putString("video", verified);
+                }
+            } finally {
+                try { android.system.Os.shutdown(bound.getFileDescriptor(), android.system.OsConstants.SHUT_RDWR); }
+                catch (android.system.ErrnoException ignored) { }
+            }
+        }
+    }
+
     @Override public void onStart() {
         var report = new Bundle();
         int result = Activity.RESULT_CANCELED;
@@ -172,14 +299,8 @@ public final class SessionChecks extends Instrumentation {
             if (restored < 12000) throw new AssertionError("no resumed playback: " + restored);
             report.putString("qtAudio", "non-silent frames per input=" + nonzero + ", muted playback before/pause/after="
                     + foreground + "/0/" + restored);
-            var camera = activity.camera;
-            if (camera == null || camera.count() == 0 || activity.cameraForeground())
-                throw new AssertionError("missing Camera2 metadata or test access not blocked");
-            String devices = runChild("cameracheck", null);
-            String marker = "SFOS_CAMERA_CHECK=" + camera.count() + " ";
-            if (!devices.contains(marker)) throw new AssertionError("Qt camera count: " + devices);
-            report.putString("cameraMetadata", devices.substring(devices.indexOf(marker)).trim());
             checkPhotoStorage();
+            checkCamera(report);
             report.putString("jpegStorage", "8x6 generated bitmap saved and decoded, no sensor access");
             if (!runChild("gallerycheck", null).contains("SFOS_GALLERY=verified")) throw new AssertionError("gallery readback");
             report.putString("gallery", "QtDocGallery: metadata, JPEG, removal and reappearance verified");

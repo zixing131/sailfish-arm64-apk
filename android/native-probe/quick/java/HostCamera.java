@@ -13,6 +13,7 @@ import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaRecorder;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
@@ -20,6 +21,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.util.Size;
+import android.view.Surface;
 
 import java.io.DataOutputStream;
 import java.io.File;
@@ -38,12 +40,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
-/** Camera2 remains on Android. The Qt client pulls one I420 preview or one still at a time. */
+/** Private Camera2 channel: preview (0), JPEG (1), record with audio (2), stop (3), silent record (4). */
 final class HostCamera implements AutoCloseable {
     private static final class Lens {
         String id;
         int face, rotation;
-        Size preview, photo;
+        Size preview, photo, video;
     }
 
     private final QuickActivity activity;
@@ -75,6 +77,11 @@ final class HostCamera implements AutoCloseable {
                 lens.rotation = rotation;
                 lens.preview = size(map.getOutputSizes(ImageFormat.YUV_420_888), 640 * 480);
                 lens.photo = size(map.getOutputSizes(ImageFormat.JPEG), 13_000_000);
+                try {
+                    lens.video = VideoClip.supportedSize(map.getOutputSizes(MediaRecorder.class));
+                    if (lens.video != null && map.getOutputMinFrameDuration(MediaRecorder.class, lens.video) > 34_000_000)
+                        lens.video = null;
+                } catch (RuntimeException e) { lens.video = null; } // Keep still capture on devices without a usable video encoder.
                 if (lens.face != 0 && lens.preview != null && lens.photo != null) lenses.add(lens);
             }
         } catch (CameraAccessException e) { throw new IOException(e); }
@@ -88,6 +95,8 @@ final class HostCamera implements AutoCloseable {
                 out.writeShort(lens.preview.getHeight());
                 out.writeShort(lens.photo.getWidth());
                 out.writeShort(lens.photo.getHeight());
+                out.writeShort(lens.video == null ? 0 : lens.video.getWidth());
+                out.writeShort(lens.video == null ? 0 : lens.video.getHeight());
             }
         }
         try {
@@ -111,6 +120,11 @@ final class HostCamera implements AutoCloseable {
     }
 
     int count() { return lenses.size(); }
+    int videoCount() {
+        int count = 0;
+        for (var lens : lenses) if (lens.video != null) count++;
+        return count;
+    }
 
     private void serve() {
         while (!closing) {
@@ -139,10 +153,22 @@ final class HostCamera implements AutoCloseable {
         }
     }
 
+    static void reply(DataOutputStream out, String text) throws IOException {
+        byte[] bytes = text.getBytes(StandardCharsets.US_ASCII);
+        out.writeInt(bytes.length);
+        out.write(bytes);
+    }
+
+    static Path finishRecording(DataOutputStream out, VideoClip clip) throws IOException {
+        Path file = clip.finish();
+        reply(out, file.getFileName() + " " + clip.durationMs);
+        return file;
+    }
+
     private final class Stream {
         final LocalSocket socket;
         final CompletableFuture<CameraDevice> opened = new CompletableFuture<>();
-        final CompletableFuture<CameraCaptureSession> configured = new CompletableFuture<>();
+        volatile CompletableFuture<CameraCaptureSession> configuring;
         final Semaphore frames = new Semaphore(0), photos = new Semaphore(0);
         volatile boolean stopped;
 
@@ -153,7 +179,8 @@ final class HostCamera implements AutoCloseable {
             stopped = true;
             // Close a device delivered concurrently with a timeout, even before try-with-resources owns it.
             if (!opened.cancel(false)) opened.thenAccept(CameraDevice::close);
-            configured.cancel(false);
+            var pending = configuring;
+            if (pending != null) pending.cancel(false);
             frames.release();
             photos.release();
             try { socket.shutdownInput(); } catch (IOException ignored) { }
@@ -161,6 +188,27 @@ final class HostCamera implements AutoCloseable {
         }
 
         boolean active() { return !stopped && !closing && activity.cameraForeground(); }
+
+        CameraCaptureSession configure(CameraDevice device, Surface preview, Surface target) throws Exception {
+            var pending = configuring = new CompletableFuture<CameraCaptureSession>();
+            var outputs = List.of(new OutputConfiguration(preview), new OutputConfiguration(target));
+            try {
+                device.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs,
+                        activity.getMainExecutor(), new CameraCaptureSession.StateCallback() {
+                    @Override public void onConfigured(CameraCaptureSession session) {
+                        if (!active() || !pending.complete(session)) session.close();
+                    }
+                    @Override public void onConfigureFailed(CameraCaptureSession session) {
+                        session.close();
+                        pending.completeExceptionally(new IOException("Unsupported camera stream combination"));
+                    }
+                }));
+                return pending.get(5, TimeUnit.SECONDS);
+            } finally {
+                pending.cancel(false);
+                configuring = null;
+            }
+        }
 
         void run(Lens lens) throws Exception {
             if (!active()) return;
@@ -180,55 +228,78 @@ final class HostCamera implements AutoCloseable {
                 var handler = new Handler(Looper.getMainLooper());
                 preview.setOnImageAvailableListener(r -> { if (frames.availablePermits() == 0) frames.release(); }, handler);
                 photo.setOnImageAvailableListener(r -> photos.release(), handler);
-                var outputs = List.of(new OutputConfiguration(preview.getSurface()), new OutputConfiguration(photo.getSurface()));
-                device.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor,
-                    new CameraCaptureSession.StateCallback() {
-                        @Override public void onConfigured(CameraCaptureSession session) {
-                            if (!configured.complete(session)) session.close();
-                        }
-                        @Override public void onConfigureFailed(CameraCaptureSession session) { session.close(); stop(); }
-                    }));
-                try (var session = configured.get(5, TimeUnit.SECONDS)) {
-                    if (!active()) return;
-                    var repeating = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                    repeating.addTarget(preview.getSurface());
-                    session.setRepeatingRequest(repeating.build(), null, null);
-                    var out = new DataOutputStream(socket.getOutputStream());
-                    byte[] yuv = new byte[w * h * 3 / 2];
+                var out = new DataOutputStream(socket.getOutputStream());
+                byte[] yuv = new byte[w * h * 3 / 2];
+                var home = activity.getFilesDir().toPath();
+                VideoClip clip = null;
+                try {
                     while (active()) {
-                        int command = socket.getInputStream().read();
-                        if (!active()) break;
-                        if (command == 0) {
-                            try (var image = next(preview, frames)) {
-                                if (image == null || !active()) break;
-                                int offset = 0;
-                                for (int i = 0; i < 3; i++) {
-                                    var plane = image.getPlanes()[i];
-                                    int width = i == 0 ? w : w / 2, height = i == 0 ? h : h / 2;
-                                    Yuv420.plane(plane.getBuffer(), plane.getRowStride(), plane.getPixelStride(), width, height, yuv, offset);
-                                    offset += width * height;
-                                }
+                        // Keep two streams: some devices cannot combine a JPEG, encoder and preview at once.
+                        Surface target = clip == null ? photo.getSurface() : clip.surface();
+                        try (var session = configure(device, preview.getSurface(), target)) {
+                            if (!active()) return;
+                            var repeating = device.createCaptureRequest(clip == null ? CameraDevice.TEMPLATE_PREVIEW : CameraDevice.TEMPLATE_RECORD);
+                            repeating.addTarget(preview.getSurface());
+                            if (clip != null) repeating.addTarget(target);
+                            session.setRepeatingRequest(repeating.build(), null, null);
+                            if (clip != null) {
+                                if (!active()) return;
+                                clip.start(this::stop);
+                                reply(out, "recording");
                             }
-                            if (!active()) break;
-                            out.writeInt(yuv.length);
-                            out.write(yuv);
-                        } else if (command == 1) {
-                            var still = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
-                            still.addTarget(photo.getSurface());
-                            still.set(CaptureRequest.JPEG_ORIENTATION, lens.rotation);
-                            if (!active()) break;
-                            session.capture(still.build(), null, null);
-                            try (var image = next(photo, photos)) {
-                                if (image == null || !active()) break;
-                                byte[] file = save(activity.getFilesDir().toPath(), image.getPlanes()[0].getBuffer())
-                                        .getBytes(StandardCharsets.US_ASCII);
-                                out.writeInt(file.length);
-                                out.write(file);
+                            while (active()) {
+                                int command = socket.getInputStream().read();
+                                if (!active()) return;
+                                if (command == 0) {
+                                    if (!sendPreview(preview, yuv, out)) return;
+                                } else if (command == 1 && clip == null) {
+                                    var still = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                                    still.addTarget(photo.getSurface());
+                                    still.set(CaptureRequest.JPEG_ORIENTATION, lens.rotation);
+                                    if (!active()) return;
+                                    session.capture(still.build(), null, null);
+                                    try (var image = next(photo, photos)) {
+                                        if (image == null || !active()) return;
+                                        reply(out, save(home, image.getPlanes()[0].getBuffer()));
+                                    }
+                                } else if ((command == 2 || command == 4) && clip == null && lens.video != null) {
+                                    if (!activity.allowRecording(command == 2)) {
+                                        reply(out, "denied");
+                                        continue;
+                                    }
+                                    if (!active()) return;
+                                    clip = new VideoClip(activity, home, lens.video, lens.rotation, command == 2);
+                                    break;
+                                } else if (command == 3 && clip != null) {
+                                    session.stopRepeating();
+                                    finishRecording(out, clip);
+                                    clip = null;
+                                    break;
+                                } else return;
                             }
-                        } else break;
+                        }
                     }
+                } finally { if (clip != null) clip.close(); }
+            }
+        }
+
+        boolean sendPreview(ImageReader preview, byte[] yuv, DataOutputStream out) throws IOException, InterruptedException {
+            try (var image = next(preview, frames)) {
+                if (image == null || !active()) return false;
+                int offset = 0;
+                var planes = image.getPlanes();
+                for (int i = 0; i < 3; i++) {
+                    var plane = planes[i];
+                    int width = preview.getWidth() >> (i == 0 ? 0 : 1);
+                    int height = preview.getHeight() >> (i == 0 ? 0 : 1);
+                    Yuv420.plane(plane.getBuffer(), plane.getRowStride(), plane.getPixelStride(), width, height, yuv, offset);
+                    offset += width * height;
                 }
             }
+            if (!active()) return false;
+            out.writeInt(yuv.length);
+            out.write(yuv);
+            return true;
         }
 
         Image next(ImageReader reader, Semaphore ready) throws InterruptedException {

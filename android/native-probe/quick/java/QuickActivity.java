@@ -43,7 +43,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     volatile NativeAudio audio;
     volatile HostCamera camera;
     private volatile HostNetwork network;
-    private long lastRelease;
+    private volatile long lastRelease;
     private volatile boolean resumed;
     private boolean askedCamera;
     private volatile boolean focused;
@@ -105,7 +105,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     }
 
     boolean cameraForeground() {
-        return resumed && focused && keyguard == 1 && !closing && !deviceChecks;
+        return resumed && focused && keyguard == 1 && !closing && !deviceChecks
+                && "org.sailfishos.nativedesktop".equals(getPackageName());
     }
 
     void askCameraPermission() {
@@ -114,6 +115,18 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             askedCamera = true;
             requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 1);
         });
+    }
+
+    boolean allowRecording(boolean microphone) {
+        long tap = lastRelease;
+        if (!cameraForeground() || testPackage || tap == 0 || SystemClock.uptimeMillis() - tap > 1500) return false;
+        lastRelease = 0;
+        if (!microphone || checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED) return true;
+        runOnUiThread(() -> {
+            if (cameraForeground()) requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 3);
+        });
+        return false;
     }
 
     private void openRadio(int message) {
@@ -137,6 +150,11 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         boolean allowed = results.length == 1 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (request == 3) {
+            android.widget.Toast.makeText(this, allowed ? "已授权麦克风，请重新按下录像键" : "未授权麦克风，没有开始录像",
+                    android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (request == 2) {
             if (network != null) network.refreshRadios();
             if (!allowed) android.widget.Toast.makeText(this, "未授权附近设备，无法读取蓝牙状态", android.widget.Toast.LENGTH_SHORT).show();
@@ -150,7 +168,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         focused = hasFocus;
-        if (!focused && camera != null) camera.pause();
+        if (!focused) {
+            lastRelease = 0;
+            if (camera != null) camera.pause();
+        }
     }
 
     @Override public void doFrame(long time) {

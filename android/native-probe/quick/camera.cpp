@@ -23,7 +23,7 @@ namespace {
 struct Lens {
     QCamera::Position face = QCamera::UnspecifiedPosition;
     int orientation = 0;
-    QSize preview, photo;
+    QSize preview, photo, video;
     QString description() const {
         if (face == QCamera::UnspecifiedPosition) return {};
         return face == QCamera::FrontFace ? QStringLiteral("Front camera") : QStringLiteral("Rear camera");
@@ -37,15 +37,16 @@ QList<Lens> readLenses() {
     QDataStream data(&file);
     quint8 count;
     data >> count;
-    if (data.status() != QDataStream::Ok || count > 16 || file.size() != 1 + 11 * count) return {};
+    if (data.status() != QDataStream::Ok || count > 16 || file.size() != 1 + 15 * count) return {};
     QList<Lens> result;
     for (int i = 0; i < count; i++) {
         quint8 face;
-        quint16 angle, w, h, pw, ph;
-        data >> face >> angle >> w >> h >> pw >> ph;
+        quint16 angle, w, h, pw, ph, vw, vh;
+        data >> face >> angle >> w >> h >> pw >> ph >> vw >> vh;
         if (data.status() != QDataStream::Ok || (face != 1 && face != 2) || angle >= 360 || angle % 90
                 || !w || !h || ((w | h) & 1) || uint(w) * h > 640 * 480 || !pw || !ph || uint(pw) * ph > 13000000) return {};
-        result.append(Lens{face == 1 ? QCamera::BackFace : QCamera::FrontFace, angle, {w, h}, {pw, ph}});
+        if ((vw || vh) && (vw < 640 || vw > 1280 || ((vw | vh) & 1) || vw * 9 != vh * 16)) return {};
+        result.append(Lens{face == 1 ? QCamera::BackFace : QCamera::FrontFace, angle, {w, h}, {pw, ph}, {vw, vh}});
     }
     fprintf(stderr, "SFOS_CAMERA_DEVICES=%d\n", result.size());
     return result;
@@ -70,6 +71,11 @@ public:
     }
 };
 
+}
+
+#include "recorder.h"
+
+namespace {
 Lens lookup(const QList<Lens> &list, const QByteArray &id) {
     int i = id.toInt();
     return id == QByteArray::number(i) ? list.value(i) : Lens{};
@@ -184,9 +190,13 @@ public:
 };
 
 class Control final : public QCameraControl {
+    const Selector &selector;
+    const Recorder &recorder;
     QCamera::State requested = QCamera::UnloadedState;
     QCamera::Status actual = QCamera::UnloadedStatus;
+    QCamera::CaptureModes mode = QCamera::CaptureStillImage;
 public:
+    Control(const Selector &s, const Recorder &r) : selector(s), recorder(r) {}
     QCamera::State state() const override { return requested; }
     QCamera::Status status() const override { return actual; }
     void setState(QCamera::State state) override {
@@ -199,10 +209,16 @@ public:
         actual = status;
         emit statusChanged(status);
     }
-    QCamera::CaptureModes captureMode() const override { return QCamera::CaptureStillImage; }
-    bool isCaptureModeSupported(QCamera::CaptureModes mode) const override { return mode == QCamera::CaptureStillImage; }
-    void setCaptureMode(QCamera::CaptureModes mode) override {
-        if (!isCaptureModeSupported(mode)) emit error(QCamera::NotSupportedFeatureError, "Video recording unavailable");
+    QCamera::CaptureModes captureMode() const override { return mode; }
+    bool isCaptureModeSupported(QCamera::CaptureModes value) const override {
+        return value == QCamera::CaptureStillImage || (value == QCamera::CaptureVideo && !selector.current().video.isEmpty());
+    }
+    void setCaptureMode(QCamera::CaptureModes value) override {
+        if (mode == value) return;
+        if (!isCaptureModeSupported(value)) return emit error(QCamera::NotSupportedFeatureError, "Unsupported capture mode");
+        if (recorder.state() != QMediaRecorder::StoppedState) return emit error(QCamera::InvalidRequestError, "Recording in progress");
+        mode = value;
+        emit captureModeChanged(mode);
     }
     bool canChangeProperty(PropertyChangeType, QCamera::Status) const override { return true; }
 };
@@ -214,18 +230,29 @@ class CameraService final : public QMediaService {
     Encoder encoder;
     Renderer renderer;
     Capture capture;
+    VideoEncoder video;
+    AudioEncoder audio;
+    Container container;
+    Recorder recorder;
     Control control;
     QLocalSocket socket;
     QTimer timeout;
-    int length = 0, still = 0;
+    int length = 0, still = 0, command = 0;
     bool streaming = false;
+
+    void updateMode() {
+        bool active = streaming && control.status() == QCamera::ActiveStatus;
+        capture.setActive(active && control.captureMode() == QCamera::CaptureStillImage);
+        recorder.available(active && control.captureMode() == QCamera::CaptureVideo && !selector.current().video.isEmpty());
+    }
 
     void stop() {
         streaming = false;
         timeout.stop();
         socket.abort();
-        length = still = 0;
+        length = still = command = 0;
         capture.setActive(false);
+        recorder.available(false);
         renderer.stop();
     }
     void failed() {
@@ -237,6 +264,7 @@ class CameraService final : public QMediaService {
     }
     void sync() {
         stop();
+        if (!control.isCaptureModeSupported(control.captureMode())) control.setCaptureMode(QCamera::CaptureStillImage);
         if (control.state() == QCamera::UnloadedState) return control.update(QCamera::UnloadedStatus);
         if (control.state() == QCamera::LoadedState || QGuiApplication::applicationState() != Qt::ApplicationActive) {
             // Synchronous readiness re-enters CaptureView's cameraState binding before it can request ActiveState.
@@ -255,7 +283,8 @@ class CameraService final : public QMediaService {
         if (!streaming) return;
         still = capture.pending;
         length = 0;
-        if (!socket.putChar(still ? 1 : 0)) return failed();
+        command = still ? 1 : recorder.takeCommand();
+        if (!socket.putChar(char(command))) return failed();
         timeout.start(12000);
     }
     void receive() {
@@ -265,29 +294,32 @@ class CameraService final : public QMediaService {
             if (socket.bytesAvailable() < 4) return;
             qint32 bytes;
             QDataStream(&socket) >> bytes;
-            if (bytes <= 0 || (still ? bytes > 64 : bytes != size.width() * size.height() * 3 / 2)) return failed();
+            if (bytes <= 0 || (command ? bytes > 64 : bytes != size.width() * size.height() * 3 / 2)) return failed();
             length = bytes;
         }
         if (socket.bytesAvailable() < length) return;
-        if (still) {
+        if (command >= 2) {
+            if (!recorder.reply(command, socket.read(length))) return failed();
+        } else if (still) {
             if (!capture.saved(socket.read(length), still)) return failed();
         } else {
             if (!renderer.present(socket, size, length)) return failed();
             if (control.status() != QCamera::ActiveStatus) {
                 fprintf(stderr, "SFOS_CAMERA_PREVIEW=%dx%d\n", size.width(), size.height());
                 control.update(QCamera::ActiveStatus);
-                capture.setActive(streaming);
+                updateMode();
             }
         }
         request();
     }
 public:
     explicit CameraService(const QList<Lens> &lenses) : QMediaService(nullptr), selector(lenses), info(selector),
-            viewfinder(selector), encoder(selector) {
+            viewfinder(selector), encoder(selector), video(selector), control(selector, recorder) {
         socket.setReadBufferSize(640 * 480 * 3 / 2 + 4);
         timeout.setSingleShot(true);
         connect(&timeout, &QTimer::timeout, this, &CameraService::failed);
         connect(&control, &QCameraControl::stateChanged, this, &CameraService::sync);
+        connect(&control, &QCameraControl::captureModeChanged, this, &CameraService::updateMode);
         connect(&selector, static_cast<void (QVideoDeviceSelectorControl::*)(int)>(
                 &QVideoDeviceSelectorControl::selectedDeviceChanged), this, &CameraService::sync);
         if (auto *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
@@ -310,6 +342,10 @@ public:
         if (!qstrcmp(id, QCameraViewfinderSettingsControl2_iid)) return &viewfinder;
         if (!qstrcmp(id, QImageEncoderControl_iid)) return &encoder;
         if (!qstrcmp(id, QCameraImageCaptureControl_iid)) return &capture;
+        if (!qstrcmp(id, QMediaRecorderControl_iid)) return &recorder;
+        if (!qstrcmp(id, QVideoEncoderSettingsControl_iid)) return &video;
+        if (!qstrcmp(id, QAudioEncoderSettingsControl_iid)) return &audio;
+        if (!qstrcmp(id, QMediaContainerControl_iid)) return &container;
         return nullptr;
     }
     void releaseControl(QMediaControl *c) override { if (c == &renderer) renderer.setSurface(nullptr); }

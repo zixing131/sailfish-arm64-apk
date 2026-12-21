@@ -221,6 +221,8 @@ def main():
                           '    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>\n'
                           '    <uses-feature android:name="android.hardware.bluetooth" android:required="false"/>\n'
                           '    <uses-permission android:name="android.permission.CAMERA"/>\n'
+                          '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'
+                          '    <uses-feature android:name="android.hardware.microphone" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>\n    <application')
         xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.6-m4"')

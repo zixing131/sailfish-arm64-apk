@@ -37,7 +37,7 @@ if [[ -f $kit/desktop.zip ]]; then
     "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
         "${includes[@]}" "${paths[@]}" "$source_dir/assets.cpp" -o "$kit/assets.moc"
     "${cxx[@]}" -shared -Wl,-z,defs "${paths[@]}" -I"$kit" "$source_dir/assets.cpp" \
-        -l:liblipstick-qt5.so.0 -l:libQt5Quick.so.5 -l:libwayland-client.so.0 -l:libQt5Gui.so.5 -l:libQt5Network.so.5 \
+        -l:liblipstick-qt5.so.0 -l:libQt5Quick.so.5 -l:libQt5Qml.so.5 -l:libwayland-client.so.0 -l:libQt5Gui.so.5 -l:libQt5Network.so.5 \
         -l:libQt5Core.so.5 -o "$kit/lib/libsfosdata.so"
 fi
 session=()

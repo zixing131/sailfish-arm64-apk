@@ -65,7 +65,9 @@ android/.probe-build/contacts-ipc-test
 
 桌面版包含 Qt 5.6 的 `mediaservice` 插件，使用 Android Camera2 提供的前后摄像头、传感器朝向和输出尺寸。启动桌面只读设备信息。原版 `jolla-camera` 请求取景时才申请 Android 相机权限。Android 检查私有 socket 的对端用户和进程、Activity 前台及焦点，暂停或失焦时结束相机会话。测试包始终禁止开镜头，不弹出相机授权框。
 
-- 预览用按需传输的平面 YUV420，每个镜头选择不超过 640×480 像素数的一个尺寸；只有 Qt 视频表面成功接收首帧才打印 `SFOS_CAMERA_PREVIEW`。单张 JPEG 使用不超过 1300 万像素的设备输出，宿主生成文件名，保存在 APK 私有 `files/Pictures/Camera`。未开放 Android 相册、麦克风和录像。
+- 预览用按需传输的平面 YUV420，每个镜头选择不超过 640×480 像素数的一个尺寸；只有 Qt 视频表面成功接收首帧才打印 `SFOS_CAMERA_PREVIEW`。单张 JPEG 使用不超过 1300 万像素的设备输出，宿主生成文件名，保存在 APK 私有 `files/Pictures/Camera`。不访问 Android 公共相册。
+- 录像只接受已开始取景、前台解锁且最近 1.5 秒有触摸释放的原版相机请求。带声音录制另需 Android 麦克风权限，系统授权后须再次点击，不自动录制。回归包不打开镜头或麦克风。Qt 选择静音时不创建音轨。
+- Camera2 在预览加 JPEG 与预览加编码表面间切换。录像请求 16:9、最高 1280×720、30 帧/秒 H.264，带声音时请求 48 kHz 双声道 AAC。这些是请求参数，不保证真机达到。原版取景页读取 APK 私有分区的可用空间；不足 32 MiB 不开始，录制至少预留 16 MiB 的起始空间。停止或失焦时尝试封装，校验视频轨、音轨和时长后才将临时文件改名到 `files/Videos/Camera`。Qt 只接受宿主返回的有效文件名，最终时长以成片为准。
 - 实拍验收须在正常包、操作者在场且同意拍摄时进行：确认权限拒绝不取景，允许后观察前后取景方向、切换和快门，检查保存、重开、失焦释放、恢复与退出。元数据、自检位图和拒绝路径通过都不能代替实拍。图库索引、对焦与曝光控制、录像和帧率另测。
 
 ### 私有图库
@@ -78,13 +80,15 @@ Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`�
 
 在旗鱼设置中点击 WLAN 或已获授权的蓝牙开关，通过固定方法请求 Android 的 WLAN 面板或蓝牙设置，让操作者确认变更。只接受来自本次 `jolla-settings` 进程、前台解锁且刚发生触摸的请求。测试包将请求记录为 `SFOS_RADIO_TEST_BLOCKED`，不打开系统界面。测试包验证 BluezQt 管理器初始化和权限对应的可见状态，不代表蓝牙外设连接成功。
 
-### 输入、网络、音频和相机元数据自检
+### 输入、网络、音频和相机自检
 
 桌面 APK 使用 Android 网络、网络状态及 Wi-Fi 状态权限；普通图形测试不需要。`HostNetwork` 监听默认网络、无线开关和飞行模式，将网络类型、校验状态和可用的信号强度写入会话私有目录。私有设备总线上的 `net.connman` 只读适配器向原版设置和桌面发布状态及变更，不保存无线网络名称、密码或地址，不代替 Android 扫描、连接或切换网络。Qt 子进程的主机名查询通过应用私有 socket 转交 Android 当前网络，使用 Android 信任的证书颁发机构，不关闭 TLS 校验。原版 Qt 音频插件通过私有 PulseAudio socket 和 FIFO 输出 48 kHz 双声道 PCM16，不向外部监听，不打开麦克风。普通包不包含仪器测试组件和自检程序。
 
 `audiocheck` 使用旗鱼 `QAudioOutput` 送入 24,000 帧。测试用私有 Activity 触发前后台切换，分别检查前台、暂停、恢复时到达管道的非零音频帧和静音 AudioTrack 播放头增量。暂停时应仍有管道输入、但释放音频焦点和播放器，播放头增量为零。设置静音失败时中止，不以可听声音继续测试。
 
 下列测试需要空闲的已解锁手机和可访问 Jolla 的网络。日常桌面为 `org.sailfishos.nativedesktop`，两个回归构建共用独立的 `org.sailfishos.nativechecks`（Sailfish Native Test）。测试时只替换回归包，不读取或清空日常桌面的配置、图库和联系人。首次运行回归包需要正常完成其首次设置，然后退出。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、用旗鱼 `Connman 0.2` QML 组件读取默认路由及联网状态，与 Android 当前网络逐项比较，并从旗鱼 Qt 访问固定 HTTPS 地址、校验元数据。`cameracheck` 通过 Qt 的 `QCameraInfo`、`QCamera` 和 `QCameraImageCapture` 读取设备并检查加载、输出尺寸及卸载；JPEG 测试使用在临时目录生成的 8×6 纯色图，不拍照。`gallerycheck` 通过原版 `QtDocGallery` 模型读取该图的属性、解码像素并验证移出及重新加入时的更新。成功为 `INSTRUMENTATION_CODE: -1`。
+
+有可用视频规格时，`cameracheck` 在临时目录接入独立的测试 socket，用真实 Qt 录像控件验证无预览、请求拒绝、取消、静音开始、停止和切回拍照。`SessionChecks` 仅生成预览数据和红绿画面，将色块画到 Android `MediaRecorder` 编码表面，核对唯一视频轨、尺寸、旋转、时长及首尾附近两帧颜色。确认同时有 `SFOS_VIDEO_CHECK` 和 `video=synthetic` 输出。这不验证相机传感器、Camera2 多路流、录音、音画同步或持续帧率。
 
 ```sh
 python3 android/build-probe.py --quick android/.probe-build/desktop --device-tests

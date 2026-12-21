@@ -145,6 +145,18 @@ void configureCommands() {
             easing.type: fadingOut ? Easing.InQuad : Easing.InOutQuad
         }
     })qml");
+    // Camera2 publishes the final file itself. Never ask Jolla's storage manager to move it a second time.
+    const QString capture = "usr/lib64/qt5/qml/com/jolla/camera/capture/CaptureView.qml";
+    replace(capture, "videoRecorder.outputLocation = Settings.videoCapturePath(\"mp4\")", "videoRecorder.outputLocation = ''");
+    replace(capture, "Settings.completeCapture(videoRecorder.outputLocation)", "videoRecorder.actualLocation");
+    const QString overlay = "usr/lib64/qt5/qml/com/jolla/camera/capture/CaptureOverlay.qml";
+    replace(overlay, "import QtMultimedia 5.4", "import QtMultimedia 5.4\nimport Sailfish.Native 1.0");
+    replace(overlay, "id: settingsOverlay", R"qml(id: settingsOverlay
+    CameraStorage { id: recordingStorage }
+    property real maxVideoBytes: recordingStorage.available())qml");
+    replace(overlay, "Settings.storageMaxFileSize", "maxVideoBytes");
+    replace(overlay, "Settings.refreshMaxFileSize()", "maxVideoBytes = recordingStorage.available()");
+    replace(overlay, "_startTime = clock.time", "_startTime = clock.time\n                maxVideoBytes = recordingStorage.available()");
     // The Android device has no Sailfish hardware profile. Let the real battery reading determine visibility.
     replace("usr/lib64/qt5/qml/Sailfish/Lipstick/BatteryStatusIndicator.qml",
             "visible: deviceInfo.hasFeature(DeviceInfo.FeatureBattery)", "visible: batteryStatus.chargePercentage >= 0");

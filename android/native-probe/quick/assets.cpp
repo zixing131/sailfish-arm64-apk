@@ -8,12 +8,14 @@
 #include <QtGui/qguiapplication.h>
 #include <QtGui/qstylehints.h>
 #include <QtGui/qevent.h>
+#include <QtQml/qqml.h>
 #include <QtQuick/qquickwindow.h>
 #include <QtQuick/qquickitem.h>
 #include <QtGui/qpa/qplatformnativeinterface.h>
 #include <QtCore/qtimer.h>
 #include <QtCore/qtranslator.h>
 #include <wayland-client.h>
+#include <sys/statvfs.h>
 #include "network.h"
 #include "pictures.h"
 #include <cstdio>
@@ -60,6 +62,18 @@ public:
     }
 };
 
+// The Android data partition isn't in Sailfish's partition model. Match VideoClip's start threshold and reserve.
+class CameraStorage : public QObject {
+    Q_OBJECT
+public:
+    Q_INVOKABLE double available() const {
+        struct statvfs fs;
+        if (statvfs(QFile::encodeName(QDir::homePath()).constData(), &fs)) return 0;
+        const double bytes = double(fs.f_bavail) * fs.f_frsize;
+        return bytes < (32 << 20) ? 0 : bytes - (16 << 20);
+    }
+};
+
 // The platform supplies read-only desktop resources under the app's private session root.
 class Resources final : public QObject, public QAbstractFileEngineHandler {
     const QString root = QDir::currentPath();
@@ -91,6 +105,7 @@ public:
         // Load fallback catalogs from their real path so qtTrId does not show untranslated keys.
         const auto app = QFileInfo(QCoreApplication::arguments().first()).fileName();
         if (app == "jolla-gallery" && !index.start()) fprintf(stderr, "SFOS_PICTURES=unavailable\n");
+        if (app == "jolla-camera") qmlRegisterType<CameraStorage>("Sailfish.Native", 1, 0, "CameraStorage");
         if (app == "jolla-clock" || app == "jolla-gallery" || app == "jolla-camera" || app == "jolla-contacts") {
             const auto catalog = app == "jolla-camera" ? app : app.mid(6);
             auto *translator = new QTranslator(this);
