@@ -415,6 +415,8 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
         frames.setFileName("frames");
         if (!frames.open(QIODevice::ReadWrite) || frames.size() != 2 * frameBytes
                 || !(pixels = frames.map(0, frames.size()))) qFatal("Invalid Android frame mapping");
+        // Both processes now own mappings. A crash must not leave a readable screen cache behind.
+        if (::unlink("frames") != 0) qFatal("Could not unlink desktop buffers");
         configureCommands();
 #ifdef SFOS_SESSION
         auto *launcher = new Launcher(&client);
@@ -554,7 +556,13 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
     // Compare to the published slot, not a pending commit: A -> B -> A before the tick needs no upload.
     const auto *published = pixels + (writing ^ 1) * frameBytes;
     changed = packing != publishedPacking || std::memcmp(published, source.constBits(), size) != 0;
-    if (changed) std::memcpy(pixels + writing * frameBytes, source.constBits(), size);
+    if (changed) {
+        std::memcpy(pixels + writing * frameBytes, source.constBits(), size);
+        if (inputFrame.isValid()) {
+            if (inputFrame.elapsed() < 120) fputs("SFOS_TOUCH_FRAME_READY\n", stderr);
+            inputFrame.invalidate();
+        }
+    }
 }
 
 int Session::tick(unsigned op, const quint32 *points) {
@@ -582,7 +590,11 @@ int Session::tick(unsigned op, const quint32 *points) {
     }
     if (op && qEnvironmentVariableIsSet("SFOS_DEVICE_TESTS"))
         fprintf(stderr, "SFOS_TOUCH_MASK=%u\n", pressed);
-    if (op == 4) radioRequest = 0;
+    if (op == 1 || op == 3) inputFrame.start();
+    if (op == 4) {
+        inputFrame.invalidate();
+        radioRequest = 0;
+    }
     if (radioRequest) {
         const int request = radioRequest;
         radioRequest = 0;

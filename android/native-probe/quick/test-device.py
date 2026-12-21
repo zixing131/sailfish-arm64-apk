@@ -98,8 +98,10 @@ def main():
         return image
 
     def processes():
-        return [line for line in shell('ps', '-A', '-o', 'PID,PPID,ARGS').splitlines()
-                if f'/{APP}/' in line and ' --inhibit-cache ' in line]
+        import soak
+        rows = {int(line.split()[0]): line for line in shell('ps', '-A', '-o', 'PID,PPID,ARGS').splitlines()
+                if f'/{APP}/' in line and ' --inhibit-cache ' in line}
+        return [rows[pid] for pid in soak.leaders(shell, rows)]
 
     def action(name, delay, *command, save=None, image=True):
         timed = tracing or (args.timings and save in measured)

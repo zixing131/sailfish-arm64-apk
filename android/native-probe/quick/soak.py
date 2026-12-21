@@ -20,8 +20,21 @@ def processes(app, listing):
     return cpu
 
 
+def leaders(shell, ids):
+    # This phone's ps -A sometimes lists a Qt worker thread as another process with identical argv.
+    if not ids:
+        return set()
+    paths = [f'/proc/{int(pid)}/status' for pid in ids]
+    status = shell('grep', '-H', '^Tgid:', *paths)
+    groups = {int(pid): int(group) for pid, group in re.findall(r'^/proc/(\d+)/status:Tgid:\s+(\d+)\r?$', status, re.M)}
+    if set(groups) != set(ids) or any(groups.get(group) != group for group in groups.values()):
+        raise ValueError('missing session leader or incomplete process snapshot')
+    return set(groups.values())
+
+
 def sample(app, shell, expected=11):
     cpu = processes(app, shell('ps', '-A', '-o', 'PID,TIME,ARGS'))
+    cpu = {pid: cpu[pid] for pid in leaders(shell, cpu)}
     if len(cpu) != expected:
         raise RuntimeError(f'expected {expected} session processes, got {len(cpu)}')
     pss = 0
@@ -101,4 +114,14 @@ def run(component, shell, gesture, capture, initial, output, trace):
 
 
 if __name__ == '__main__':
+    status = '/proc/8341/status:Tgid:\t8341\n/proc/8350/status:Tgid:\t8341\n'
+    assert leaders(lambda *args: status, [8341, 8350]) == {8341}
+    assert leaders(lambda *args: status.replace('\n', '\r\n'), [8341, 8350]) == {8341}
+    assert leaders(lambda *args: status.replace('8350/status:Tgid:\t8341', '8350/status:Tgid:\t8350'), [8341, 8350]) == {8341, 8350}
+    for partial in (status.splitlines()[0], status.splitlines()[1], status.replace('8341/status:Tgid:\t8341', '8341/status:Tgid:\t9999')):
+        try:
+            leaders(lambda *args: partial, [8341, 8350])
+            raise AssertionError('accepted missing session leader')
+        except ValueError:
+            pass
     assert processes('app', '123 00:11:31 app\n124 01:00:03 ld --inhibit-cache /data/app/cache/quick\n125 00:00:06 other') == {123: 691, 124: 3603}

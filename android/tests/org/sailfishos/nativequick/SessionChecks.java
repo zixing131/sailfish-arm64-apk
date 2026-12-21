@@ -438,6 +438,8 @@ public final class SessionChecks extends DesktopChecks {
                     getTargetContext().getPackageName(), QuickActivity.class.getName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             for (int i = 0; i < 120 && activity.checkRuntime == null; i++) SystemClock.sleep(100);
             if (activity.checkRuntime == null) throw new AssertionError("no native desktop frame");
+            if (Files.exists(activity.checkRuntime.directory().toPath().resolve("frames")))
+                throw new AssertionError("desktop mapping still reachable by name");
             long start = SystemClock.uptimeMillis();
             event(start, MotionEvent.ACTION_DOWN, 43, 63);
             event(start, MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), 43, 63, 57, 65);

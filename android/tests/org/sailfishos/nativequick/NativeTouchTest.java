@@ -4,7 +4,7 @@ import java.nio.ByteBuffer;
 import org.sailfishos.vmprobe.NativeTouch;
 
 public final class NativeTouchTest {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws InterruptedException {
         var t = new NativeTouch(360, 720);
         var b = ByteBuffer.allocate(NativeTouch.BYTES);
         t.set(17, .1f, .3f, true);
@@ -36,6 +36,17 @@ public final class NativeTouchTest {
         assert b.getInt(0) == 772 && b.getInt(4) == 0;
         assert !t.write(b, 1);
         assert b.getInt(0) == 256 && b.getInt(4) == 0;
+        t.signal(true);
+        t.signal(true);
+        t.awaitTick();
+        assert !t.write(b, 1) && b.getInt(0) == 261;
+        assert !t.write(b, 1) && b.getInt(0) == 256;
+        t.signal(false);
+        t.signal(true);
+        assert !t.write(b, 1) && b.getInt(0) == 256;
+        t.signal(true);
+        assert !t.write(b, 3) && b.getInt(0) == 768;
+        t.signal(true);
         t.set(9, .5f, .5f, true);
         t.finish(9, -1);
         t.finish(-1, 9);

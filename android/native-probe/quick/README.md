@@ -46,7 +46,7 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
 3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。每次会话需要解包约 80 MiB 数据。内层 `desktop.zip` 对已压缩的 JPEG 和 PNG 直接存储，减少启动时的解压开销；更新制备脚本后需重新生成资源包才会生效。
 4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera`、`jolla-contacts`、`sailfish-tutorial` 和 `silicacomponentgallery-qt5`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
-5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
+5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。两端都完成映射后立即删除帧文件的目录项。按下或抬起后 120 ms 内首次提交不同画面时，合成器唤醒 Android 请求缓冲槽。仅取帧的请求使用操作码 5，不重复触发动画回调；遇到输入或正常刷新时优先处理原请求。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
 
 ### 屏幕键盘与联系人
 
@@ -167,7 +167,7 @@ adb shell am instrument -w org.sailfishos.nativechecks/org.sailfishos.nativequic
 
 ### 连续交互与资源采样
 
-在无仪器代码的 `--test-profile` 回归包上运行 `python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-soak --soak`。在第五轮设置页面上下滚动 30 分钟，每次滚动后检查画面变化，至少 600 次。约每分钟检查进程集合、累计 CPU 时间、总 PSS（按比例分摊的内存）、电量、电池温度和热状态，结果保存在 `soak.jsonl`。失去前台、画面不响应、进程改变、过热或低电时停止。采样使用 Android `ps`、`dumpsys meminfo`、`battery` 和 `thermalservice` 的本机输出格式，不等于逐帧监测；外接电源时不能做续航判断。
+在无仪器代码的 `--test-profile` 回归包上运行 `python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-soak --soak`。在第五轮设置页面上下滚动 30 分钟，每次滚动后检查画面变化，至少 600 次。约每分钟检查进程集合、累计 CPU 时间、总 PSS（按比例分摊的内存）、电量、电池温度和热状态，结果保存在 `soak.jsonl`。失去前台、画面不响应、进程改变、过热或低电时停止。采样用 `/proc/<pid>/status` 中的 `Tgid` 检查 `ps` 返回的应用进程，避免把工作线程误认为第二个应用实例，仍检查独立进程重复和退出。另使用 `dumpsys meminfo`、`battery` 和 `thermalservice` 的本机输出格式，不等于逐帧监测；外接电源时不能做续航判断。
 
 每次滑动前后还从目标 `SurfaceView` 读取实际显示时间，保存为 `swipes.jsonl`，若历史记录覆盖、缺失或顺序错误则失败。原始窗口可能包含触摸前的上一段动画。无仪器包没有触摸时间戳，不能把每个间隔都归因为卡顿，也不能假定它们只是等待。
 

@@ -122,6 +122,8 @@ int main(int argc, char **argv) {
             if (bus.keyguard.state() != 0) op = 4;
         }
 #endif
+        const bool poll = session.desktop && op == 5;
+        if (poll) op = 0;
         if (op > 4) return app.exit(3);
         for (int i = 1; i <= Session::contacts; ++i) {
             auto word = request[i] = qFromBigEndian(request[i]);
@@ -129,9 +131,10 @@ int main(int argc, char **argv) {
                     || (word != 0 && (word >> 30) == 0)) return app.exit(3);
         }
         if (session.desktop) {
-            session.frameStarted();
+            if (!poll) session.frameStarted();
             const auto slot = qToBigEndian<qint32>(session.tick(op, request + 1));
             if (!sendBytes(&slot, sizeof(slot))) return app.exit(4);
+            if (poll) return; // Publish an already committed image without advancing animations twice.
             session.sendFrameCallbacks(session.surfaces());
             session.cleanupGraphicsResources();
             return;

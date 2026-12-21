@@ -31,7 +31,6 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     static final String TAG = "SailfishQuick";
     // A recreated Activity can start before its predecessor has finished closing dconf and audio.
     private static final Semaphore sessionLease = new Semaphore(1);
-    private final Semaphore ticks = new Semaphore(0);
     private final NativeTouch touch = new NativeTouch(QuickSurface.WIDTH, QuickSurface.HEIGHT);
     private final Thread session = new Thread(this::serve, TAG);
     volatile Process child;
@@ -187,7 +186,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
 
     @Override public void doFrame(long time) {
         if (closing || !session.isAlive()) return;
-        if (ticks.availablePermits() == 0) ticks.release();
+        touch.signal(false);
         Choreographer.getInstance().postFrameCallback(this);
     }
 
@@ -202,7 +201,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         touch.cancel();
         if (desktop) {
             keyguard |= 2;
-            ticks.release();
+            touch.signal(false);
         }
         screen.onPause();
         super.onPause();
@@ -226,7 +225,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_CANCEL || rect.isEmpty()) {
             touch.cancel();
-            if (ticks.availablePermits() == 0) ticks.release();
+            touch.signal(false);
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN) {
@@ -248,7 +247,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             if (testPackage && !deviceChecks) Log.i(TAG, "SFOS_UP=" + e.getEventTime() * 1000000L);
         }
         // Send new touches immediately instead of waiting an extra display period.
-        if (ticks.availablePermits() == 0) ticks.release();
+        touch.signal(false);
         return true;
     }
 
@@ -320,6 +319,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             new Thread(() -> {
                 try (var reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
                     for (String line; (line = reader.readLine()) != null;) {
+                        if (line.equals("SFOS_TOUCH_FRAME_READY")) {
+                            if (videoForeground()) touch.signal(true);
+                            continue;
+                        }
                         if (deviceChecks && line.startsWith("SFOS_TOUCH_MASK="))
                             checkTouches.append(line.substring("SFOS_TOUCH_MASK=".length())).append(',');
                         if (testPackage && (line.equals("SFOS_CURSOR_TICK") || line.equals("SFOS_CLOCK_TICK") || line.equals("SFOS_STATUS_TICK")))
@@ -336,7 +339,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 boolean pending = false;
                 while (!closing) {
                     // A quick press and release can share one wakeup. Send both packets without waiting for another vsync.
-                    if (!pending) ticks.acquire();
+                    if (!pending) touch.awaitTick();
                     pending = touch.write(request, desktop ? keyguard : 0);
                     out.write(request.array());
                     out.flush();

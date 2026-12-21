@@ -9,6 +9,7 @@ public final class NativeTouch {
     private final int width, height;
     private final ArrayDeque<int[]> queue = new ArrayDeque<>();
     private TouchSlots slots = new TouchSlots();
+    private boolean tick, ready;
 
     public NativeTouch(int width, int height) {
         this.width = width;
@@ -49,10 +50,23 @@ public final class NativeTouch {
         queue.add(words);
     }
 
+    public synchronized void signal(boolean frameOnly) {
+        if (frameOnly) ready = true;
+        else tick = true;
+        notify();
+    }
+
+    public synchronized void awaitTick() throws InterruptedException {
+        while (!tick && !ready && queue.isEmpty()) wait();
+    }
+
     public synchronized boolean write(ByteBuffer buffer, int keyguard) {
         int[] words = queue.poll();
+        // A display tick or queued input always takes precedence over a presentation-only poll.
+        int idle = ready && !tick && keyguard == 1 ? 5 : 0;
+        ready = tick = false;
         buffer.clear();
-        buffer.putInt((keyguard << 8) | (words == null ? 0 : words[0]));
+        buffer.putInt((keyguard << 8) | (words == null ? idle : words[0]));
         for (int i = 1; i <= TouchSlots.MAX; i++) buffer.putInt(words == null ? 0 : words[i]);
         return !queue.isEmpty();
     }
