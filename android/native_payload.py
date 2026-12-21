@@ -65,7 +65,8 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
         if (quick / 'desktop.zip').is_file():
             for name in ('lipstick', 'jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts',
-                         'maliit-server', 'libmaliit-plugins.so.2', 'libsfoscontacts.so',
+                         'sailfish-tutorial', 'silicacomponentgallery-qt5', 'maliit-server',
+                         'libmaliit-plugins.so.2', 'libsfoscontacts.so',
                          'dbus-daemon', 'pictures', 'libtracker-parser-libicu.so', 'libsfosdata.so', 'libsfoscamera.so', 'libnss_sfos.so.2',
                          'pulseaudio', 'module-pipe-sink.so', 'module-native-protocol-unix.so', 'pacat'):
                 if not (quick / 'lib' / name).is_file():

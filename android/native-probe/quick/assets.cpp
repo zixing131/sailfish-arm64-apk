@@ -106,8 +106,9 @@ public:
         const auto app = QFileInfo(QCoreApplication::arguments().first()).fileName();
         if (app == "jolla-gallery" && !index.start()) fprintf(stderr, "SFOS_PICTURES=unavailable\n");
         if (app == "jolla-camera") qmlRegisterType<CameraStorage>("Sailfish.Native", 1, 0, "CameraStorage");
-        if (app == "jolla-clock" || app == "jolla-gallery" || app == "jolla-camera" || app == "jolla-contacts") {
-            const auto catalog = app == "jolla-camera" ? app : app.mid(6);
+        if (app == "jolla-clock" || app == "jolla-gallery" || app == "jolla-camera" || app == "jolla-contacts"
+                || app == "sailfish-tutorial") {
+            const auto catalog = app == "jolla-camera" ? app : app.section('-', -1);
             auto *translator = new QTranslator(this);
             if (translator->load(root + "/usr/share/translations/" + catalog + "_eng_en.qm"))
                 QCoreApplication::installTranslator(translator);

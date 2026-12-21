@@ -35,7 +35,8 @@ def mesa(lib):
             (lib / dest).write_bytes(rpm.extractfile('./usr/lib64/' + member).read())
 
 PROGRAMS = ('usr/bin/lipstick', 'usr/bin/jolla-settings', 'usr/bin/dbus-daemon', 'usr/sbin/mce')
-APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts')
+APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts',
+        'sailfish-tutorial', 'silicacomponentgallery-qt5')
 
 
 def write_resource(archive, path, binary):
@@ -131,7 +132,7 @@ def main():
                     continue
                 plugin = False
                 if args.desktop and path.startswith(app_dirs + ('usr/share/lipstick/', 'usr/share/lipstick-jolla-home-qt5/',
-                        'usr/share/jolla-startupwizard/', 'usr/share/sailfish-tutorial/', 'usr/share/maliit/plugins/com/jolla/',
+                        'usr/share/jolla-startupwizard/', 'usr/share/maliit/plugins/com/jolla/',
                         'usr/lib64/maliit/plugins/jolla-keyboard.qml', 'usr/lib64/qt5/plugins/contacts/',
                         'usr/lib64/qt5/plugins/platforminputcontexts/libmaliitplatforminputcontextplugin.so',
                         'usr/lib64/qt5/plugins/audio/libqtmedia_pulse.so',
@@ -187,6 +188,8 @@ def main():
         for name in ('usr/share/lipstick-jolla-home-qt5/compositor.qml', 'usr/share/lipstick-jolla-home-qt5/main.qml',
                      'usr/share/jolla-settings/settings.qml', 'usr/share/jolla-clock/clock.qml',
                      'usr/share/jolla-gallery/gallery.qml', 'usr/share/jolla-camera/camera.qml', 'usr/share/jolla-contacts/contacts.qml',
+                     'usr/share/sailfish-tutorial/main.qml', 'usr/share/silicacomponentgallery-qt5/componentgallery.qml',
+                     'usr/share/silicacomponentgallery-qt5/pages/MainPage.qml', 'usr/share/translations/tutorial_eng_en.qm',
                      'usr/lib64/maliit/plugins/jolla-keyboard.qml', 'usr/share/maliit/plugins/com/jolla/layouts/en.qml',
                      'usr/lib64/qt5/qml/Sailfish/Silica/qmldir'):
             if name not in resources:

@@ -313,7 +313,7 @@ public final class SessionChecks extends DesktopChecks {
 
     private void checkGalleryUi() throws Exception {
         openDrawer();
-        gesture(223, 53, 223, 53, 55);
+        tapLauncher(gallerySlot);
         Pixel red = (r, g, b) -> r > 185 && g < 85 && b < 70;
         await("gallery categories", () -> count(102, 102, 204, 204, red) > 4500
                 && count(102, 1, 204, 102, (r, g, b) -> g > 190 && r < 70 && b < 70) > 4500);
@@ -357,6 +357,28 @@ public final class SessionChecks extends DesktopChecks {
         gesture(180, 360, 180, 360, 55);
         await("resumed blue video", () -> count(35, 160, 325, 560, (r, g, b) -> b > 165 && r < 80 && g < 80) > 80000);
         report.putString("movieUi", "Gallery: green-blue-green, rotation marker, end, replay, pause and resume verified");
+    }
+
+    private void checkBundledApps() throws Exception {
+        tapLauncher(componentsSlot);
+        await("components list", () -> count(14, 148, 325, 514, WHITE) > 2500 && count(144, 18, 348, 68, CYAN) > 720);
+        SystemClock.sleep(350);
+        gesture(180, 412, 180, 412, 55);
+        await("slider page", () -> count(60, 90, 310, 130, CYAN) > 620 && count(166, 157, 194, 186, WHITE) > 85);
+        SystemClock.sleep(350);
+        gesture(180, 171, 276, 171, 500);
+        await("moved slider", () -> count(166, 157, 194, 186, WHITE) < 75 && count(226, 157, 283, 186, WHITE) > 92);
+        report.putString("components", "list, slider and drag verified");
+        gesture(356, 350, 55, 350, 395);
+        await("components cover", () -> count(0, 75, 360, 718, (r, g, b) -> r > 190 && b > 85 && g < 95) > 14000);
+        showApps();
+        tapLauncher(tutorialSlot);
+        await("tutorial start", () -> count(30, 196, 333, 325, WHITE) > 2800 && count(114, 533, 248, 581, WHITE) > 160);
+        SystemClock.sleep(350);
+        gesture(180, 557, 180, 557, 55);
+        await("first tutorial lesson", () -> count(114, 533, 248, 581, WHITE) < 80
+                && count(0, 510, 360, 713, (r, g, b) -> r < 150 && g > 135 && b > 100) > 6000);
+        report.putString("tutorial", "original welcome and first lesson verified");
     }
 
     private void checkRecovery() throws Exception {
@@ -502,6 +524,7 @@ public final class SessionChecks extends DesktopChecks {
             report.putString("HTTPS", "Sailfish Qt: DNS, peer certificate, HTTP 200, repository digest verified");
             if (videoDurationMs > 0) checkGalleryUi();
             checkRecovery();
+            checkBundledApps();
             result = Activity.RESULT_OK;
         } catch (Throwable failure) {
             report.putString("failure", failure.toString());

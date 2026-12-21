@@ -44,6 +44,8 @@ const struct { const char *binary; const char *original; } bundled[] = {
     {"jolla-gallery", "/usr/bin/sailjail -p jolla-gallery.desktop /usr/bin/jolla-gallery"},
     {"jolla-camera", "/usr/bin/invoker --type=silica-media,silica-qt5 -A -- /usr/bin/jolla-camera"},
     {"jolla-contacts", "/usr/bin/sailjail -p jolla-contacts.desktop /usr/bin/jolla-contacts"},
+    {"sailfish-tutorial", "invoker -s --type=silica-qt5 /usr/bin/sailfish-tutorial"},
+    {"silicacomponentgallery-qt5", "invoker --type=silica-qt5 -n -d 5 -s /usr/bin/silicacomponentgallery-qt5"},
 };
 
 #ifdef SFOS_SESSION

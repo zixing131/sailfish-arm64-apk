@@ -94,13 +94,46 @@ abstract class DesktopChecks extends Instrumentation {
         }
     }
 
+    int settingsSlot, gallerySlot, componentsSlot, tutorialSlot;
+
+    private int icon(int slot, Pixel color) {
+        int x = 53 + 85 * (slot % 4), y = 53 + 118 * (slot / 4);
+        return count(x - 29, y - 29, x + 29, y + 29, color);
+    }
+
+    private boolean drawerReady() {
+        settingsSlot = gallerySlot = componentsSlot = tutorialSlot = -1;
+        int found = 0;
+        for (int slot = 0; slot < 8; slot++) {
+            // Clock, Gallery and Settings all have orange areas; Settings also has a pale gear.
+            if (icon(slot, (r, g, b) -> r > 220 && g > 116 && g < 218 && b < 88) > 1050
+                    && icon(slot, (r, g, b) -> r > 236 && g > 225 && b > 164 && b < 211) > 350) settingsSlot = slot;
+            else if (icon(slot, (r, g, b) -> r > 190 && g > 35 && g < 108 && b < 106) > 830) gallerySlot = slot;
+            else if (icon(slot, (r, g, b) -> r < 60 && g > 130 && b > 200) > 1260) tutorialSlot = slot;
+            else if (icon(slot, (r, g, b) -> r > 80 && r < 165 && g > r-25 && g < r-4 && b > g && Math.abs(b-r) < 13) > 840) componentsSlot = slot;
+            else continue;
+            found++;
+        }
+        return found == 4 && settingsSlot >= 0 && gallerySlot >= 0 && componentsSlot >= 0 && tutorialSlot >= 0
+                && count(24, 24, 337, 201, (r, g, b) -> r > 180 && g < 65 && b > 40 && b < 110) > 1650;
+    }
+
     void openDrawer() throws Exception {
         await("lockMs", () -> count(20, 88, 340, 230, WHITE) > 2900 && count(0, 75, 360, 718, PINK) > 3500);
         gesture(311, 330, 29, 330, 360);
         await("homeMs", () -> count(0, 75, 360, 718, PINK) > 25000 && count(20, 88, 340, 230, WHITE) < 2400);
+        showApps();
+    }
+
+    void showApps() throws Exception {
         gesture(180, 707, 180, 90, 350);
-        await("drawerMs", () -> count(24, 143, 82, 199, (r, g, b) -> r > 220 && g > 116 && g < 218 && b < 88) > 1050
-                && count(278, 24, 337, 82, (r, g, b) -> r > 180 && g < 65 && b > 40 && b < 110) > 1650);
+        await("drawerMs", this::drawerReady);
+    }
+
+    void tapLauncher(int slot) {
+        if (slot < 0 || slot >= 8) throw new AssertionError("launcher icon not found");
+        int x = 53 + 85 * (slot % 4), y = 53 + 118 * (slot / 4);
+        gesture(x, y, x, y, 55);
     }
 }
 
@@ -114,7 +147,7 @@ public final class StartupChecks extends DesktopChecks {
             start = SystemClock.elapsedRealtime();
             activity = (QuickActivity)startActivitySync(launch);
             openDrawer();
-            gesture(53, 171, 53, 171, 55);
+            tapLauncher(settingsSlot);
             await("settingsMs", () -> count(0, 70, 360, 715, (r, g, b) -> r < 46 && g > 20 && g < 82 && b > g && b < 106) > 180000
                     && count(0, 70, 360, 715, WHITE) > 1800 && count(211, 100, 344, 149, CYAN) > 260);
             gesture(118, 653, 118, 653, 55);

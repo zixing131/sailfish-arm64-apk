@@ -45,6 +45,14 @@ public final class DesktopFilesTest {
                 DesktopFiles.unpack(bundle(page, "import \"../../../other\""), Files.createTempDirectory(base, "bad"), base);
                 throw new AssertionError("cross-application import");
             } catch (IOException expected) { }
+            var components = Files.createDirectory(base.resolve("components"));
+            String gallery = "usr/share/silicacomponentgallery-qt5/componentgallery.qml";
+            DesktopFiles.unpack(bundle(gallery, "import \"pages\"\nItem {}"), components, base);
+            assert Files.readString(components.resolve(gallery)).contains(components.resolve(gallery).getParent().resolve("pages").toUri().toASCIIString());
+            try {
+                DesktopFiles.unpack(bundle(gallery, "import \"../jolla-settings\""), Files.createTempDirectory(base, "bad"), base);
+                throw new AssertionError("component cross-application import");
+            } catch (IOException expected) { }
             var keyboard = Files.createDirectory(base.resolve("keyboard"));
             String plugin = "usr/lib64/maliit/plugins/jolla-keyboard.qml";
             DesktopFiles.unpack(bundle(plugin, "Item {}"), keyboard, base);

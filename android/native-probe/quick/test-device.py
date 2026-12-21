@@ -20,6 +20,34 @@ def count(image, box, condition):
     return sum(n for n, color in colors if condition(*color))
 
 
+def launcher_icons(drawer):
+    # New installs and upgraded launchers can order the same seven icons differently.
+    colors = {
+        'camera': (lambda r, g, b: r < 54 and g < 105 and b > 117, 300),
+        'clock': (lambda r, g, b: min(r, g) > 221 and 140 < b < 215, 1400),
+        'gallery': (lambda r, g, b: r > 190 and 35 < g < 108 and b < 106, 1200),
+        'contacts': (lambda r, g, b: r > 180 and g < 65 and 40 < b < 110, 2500),
+        'settings': (lambda r, g, b: r > 220 and 116 < g < 218 and b < 88, 1600),
+        'tutorial': (lambda r, g, b: r < 60 and g > 130 and b > 200, 1800),
+        'components': (lambda r, g, b: 80 < r < 165 and r - 25 < g < r - 4 and b > g and abs(b - r) < 13, 1200),
+    }
+    icons = {}
+    for y in (114, 255):
+        for x in (63, 164, 266, 367):
+            box = (x - 35, y - 35, x + 35, y + 35)
+            for name, (color, minimum) in colors.items():
+                if count(drawer, box, color) <= minimum:
+                    continue
+                if name == 'settings' and count(drawer, box, lambda r, g, b: r > 236 and g > 225 and 164 < b < 211) < 500:
+                    continue
+                if name in icons or (x, y) in icons.values():
+                    raise AssertionError(f'ambiguous launcher icon: {name}')
+                icons[name] = (x, y)
+    if icons.keys() != colors.keys():
+        raise AssertionError(f'missing launcher icons: {sorted(colors.keys() - icons.keys())}')
+    return icons
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial')
@@ -93,17 +121,7 @@ def main():
             return capture(save, 0)
 
     def open_app(drawer, app, stage=None):
-        # Check the full layout: clock, gallery and settings all contain orange.
-        icons = {
-            'camera': (63, 114, lambda r, g, b: r < 54 and g < 105 and b > 117, 300),
-            'clock': (164, 114, lambda r, g, b: min(r, g) > 221 and 140 < b < 215, 1400),
-            'gallery': (266, 114, lambda r, g, b: r > 190 and 35 < g < 108 and b < 106, 1200),
-            'contacts': (367, 114, lambda r, g, b: r > 180 and g < 65 and 40 < b < 110, 2500),
-            'settings': (63, 255, lambda r, g, b: r > 220 and 116 < g < 218 and b < 88, 1600),
-        }
-        for name, (x, y, color, minimum) in icons.items():
-            assert count(drawer, (x - 35, y - 35, x + 35, y + 35), color) > minimum, f'{name} icon missing'
-        x, y = icons[app][:2]
+        x, y = launcher_icons(drawer)[app]
         image = action('open-' + app, 2.5, 'tap', round(x * 1216 / drawer.width), round(y * 2640 / drawer.height),
                        save=None if app == 'contacts' or tracing else stage or app)
         assert sum(row.endswith('/jolla-' + app) for row in processes()) == 1, f'{app} did not start exactly once'

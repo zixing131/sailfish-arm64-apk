@@ -45,7 +45,7 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 1. 监督进程启动私有用户及设备 D-Bus、dconf，提供显示与输入状态、只读 Android 锁屏状态和空的调制解调器列表。电池电量、充电连接与电源类型、充放电和省电模式来自 Android，按 MCE 设备服务接口发布初值与变更。测不到电量时隐藏图标，不推断充电阈值或允许应用更改充电策略。它不会启动手机硬件守护进程，不占用 Android 的 SIM 卡和系统总线。
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
 3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。每次会话需要解包约 80 MiB 数据。内层 `desktop.zip` 对已压缩的 JPEG 和 PNG 直接存储，减少启动时的解压开销；更新制备脚本后需重新生成资源包才会生效。
-4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera` 和 `jolla-contacts`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
+4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera`、`jolla-contacts`、`sailfish-tutorial` 和 `silicacomponentgallery-qt5`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
 5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
 
 ### 屏幕键盘与联系人
@@ -100,7 +100,7 @@ Android 12 及以上使用 `BLUETOOTH_CONNECT`，Android 11 使用 `BLUETOOTH`�
 
 下列测试需要空闲的已解锁手机和可访问 Jolla 的网络。日常桌面为 `org.sailfishos.nativedesktop`，两个回归构建共用独立的 `org.sailfishos.nativechecks`（Sailfish Native Test）。测试时只替换回归包，不读取或清空日常桌面的配置、图库和联系人。首次运行回归包需要正常完成其首次设置，然后退出。自检向应用自身发送双指交叉事件、用 `pacat` 送入短音频并在静音的 AudioTrack 上检查播放头、用旗鱼 `Connman 0.2` QML 组件读取默认路由及联网状态，与 Android 当前网络逐项比较，并从旗鱼 Qt 访问固定 HTTPS 地址、校验元数据。`cameracheck` 通过 Qt 的 `QCameraInfo`、`QCamera` 和 `QCameraImageCapture` 读取设备并检查加载、输出尺寸及卸载；JPEG 测试使用在临时目录生成的 8×6 纯色图，不拍照。`gallerycheck` 通过原版 `QtDocGallery` 模型读取该图的属性、解码像素并验证移出及重新加入时的更新。成功为 `INSTRUMENTATION_CODE: -1`。
 
-有可用视频规格时，`cameracheck` 在临时目录接入独立的测试 socket，用真实 Qt 录像控件验证无预览、请求拒绝、取消、静音开始、停止和切回拍照。`SessionChecks` 仅生成预览数据和红、绿、蓝色块及角标，将画面送到 Android `MediaRecorder` 编码表面，核对唯一视频轨、尺寸、旋转、时长及首尾附近两帧颜色。`gallerycheck` 核对视频元数据、首帧、文件移出与恢复及损坏文件过滤。然后仪器在默认桌面布局上解锁、进入原版图库，通过应用自身的 `PixelCopy` 检查分类、视频网格和全屏封面。视频自检需要保持默认壁纸及图标顺序，使用临时图库，不把生成的媒体写入日常版。点击原版播放键后依次检查绿色、蓝色、绿色和旋转后的角标，再操作重播、暂停、继续。确认同时有 `SFOS_VIDEO_CHECK`、`video=synthetic`、`galleryUi` 和 `movieUi` 输出。静音短片不验证相机传感器、Camera2 多路流、录音、音画同步或持续帧率。
+有可用视频规格时，`cameracheck` 在临时目录接入独立的测试 socket，用真实 Qt 录像控件验证无预览、请求拒绝、取消、静音开始、停止和切回拍照。`SessionChecks` 仅生成预览数据和红、绿、蓝色块及角标，将画面送到 Android `MediaRecorder` 编码表面，核对唯一视频轨、尺寸、旋转、时长及首尾附近两帧颜色。`gallerycheck` 核对视频元数据、首帧、文件移出与恢复及损坏文件过滤。然后仪器在默认桌面布局上解锁、进入原版图库，通过应用自身的 `PixelCopy` 检查分类、视频网格和全屏封面。视频自检需要保持默认壁纸和两行启动器布局，使用临时图库，不把生成的媒体写入日常版。点击原版播放键后依次检查绿色、蓝色、绿色和旋转后的角标，再操作重播、暂停、继续。确认同时有 `SFOS_VIDEO_CHECK`、`video=synthetic`、`galleryUi` 和 `movieUi` 输出。静音短片不验证相机传感器、Camera2 多路流、录音、音画同步或持续帧率。
 
 `movieTiming` 报告首次播放的画面抽样。合成片中每帧包含 8 位编号及其逐位反码。先从 MP4 解码出全部实际保留的编号，再用 `PixelCopy` 从原版图库所在的 SurfaceView 读回编号；与封面相同的第一帧单列，不当作运动。后续帧号必须来自成片且递增，抽样覆盖须至少 90%、末尾至多差一帧、相邻不同帧的观测间隔须小于 100 ms。首次运动从播放键抬起返回开始计时。它包含抽样开销，不等于显示器扫描时间，也不把 30 帧/秒的编码请求当成实测帧率。
 
@@ -112,9 +112,11 @@ adb shell am start -W -n org.sailfishos.nativechecks/org.sailfishos.nativequick.
 adb shell am instrument -w org.sailfishos.nativechecks/org.sailfishos.nativequick.SessionChecks
 ```
 
+`SessionChecks` 还会在异常恢复后的新会话里检查两个新增的原版程序：从 Components 进入 Slider，拖动后比较滑块的位置；滑回桌面，再从 Tutorial 点击 Start 进入第一课。分别查找 `components` 和 `tutorial` 结果。教程中的教学画面不是桌面、电话、锁屏或其他系统功能的验收证据。
+
 ### 桌面真机回归
 
-在独立回归包中正常完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出后回到 Android 启动器。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认应用顺序、空白的私有联系人和图库、时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本会检查五个图标，第一轮还会启动时钟、图库和联系人，使用原版键盘输入 `Test`、退格并取消编辑，再恢复原设置进程。五轮均检查退出清理。默认不打开相机；测试截图只放在新的本地目录，不要上传。
+在独立回归包中正常完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出后回到 Android 启动器。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认的四列两行布局、空白的私有联系人和图库、时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本按图标特征定位七个入口，遇到缺失或不唯一的图标会停止，不假定升级后的顺序。第一轮还会启动时钟、图库和联系人，使用原版键盘输入 `Test`、退格并取消编辑，再恢复原设置进程。五轮均检查退出清理。默认不打开相机；测试截图只放在新的本地目录，不要上传。
 
 ```sh
 python3 android/build-probe.py --quick android/.probe-build/desktop --test-profile
@@ -147,7 +149,7 @@ python3 android/native-probe/quick/timings.py --verify-soak android/.probe-build
 
 ### 五应用混合回归
 
-`--mixed` 必须使用 `--device-tests`，沿用上述屏幕、默认布局和空白测试数据要求；相机初始为拍照模式。五轮启停中，每轮额外执行 27 个动作：打开各应用的列表、切换到时钟、图库、联系人、相机、设置并滑回封面，切换秒表和闹钟，通过联系人菜单新建、逐键输入、退格并取消，切换录像和拍照模式。只操作隔离回归包，检查宿主禁止打开镜头的标记，不点击快门，不保存联系人。按键可以只产生一帧变化，此时只有首次响应，没有帧间隔。滚动和转场仍至少需要两个变化帧。
+`--mixed` 必须使用 `--device-tests`，沿用上述屏幕、默认布局和空白测试数据要求；相机初始为拍照模式。该项仍测五个日常应用，不包含教程或组件示例。五轮启停中，每轮额外执行 27 个动作：打开各应用的列表、切换到时钟、图库、联系人、相机、设置并滑回封面，切换秒表和闹钟，通过联系人菜单新建、逐键输入、退格并取消，切换录像和拍照模式。只操作隔离回归包，检查宿主禁止打开镜头的标记，不点击快门，不保存联系人。按键可以只产生一帧变化，此时只有首次响应，没有帧间隔。滚动和转场仍至少需要两个变化帧。
 
 ```sh
 python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-mixed --mixed --soak
