@@ -142,7 +142,7 @@ void configureCommands() {
         FadeAnimation {
             readonly property bool fadingOut: root.hideInterval === 0 && !timer.moving && !root.highlighted
             duration: fadingOut ? 700 : 400
-            easing.type: fadingOut ? Easing.InQuad : Easing.InOutQuad
+            easing.type: fadingOut ? Easing.Linear : Easing.InOutQuad
         }
     })qml");
     // Camera2 publishes the final file itself. Never ask Jolla's storage manager to move it a second time.

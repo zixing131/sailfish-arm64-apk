@@ -21,6 +21,7 @@ def measure(rows, draws, down):
     previous = previous_body = previous_center = None
     presented = []
     changes = []
+    regions = []
     long_gaps = []
     previous_request = 0
     for request, actual in rows:
@@ -36,6 +37,9 @@ def measure(rows, draws, down):
             if stamps[i] >= down:
                 presented.append(actual)
                 if draws[i][1] != previous:
+                    if changes:
+                        # Deepest changed region: center, right edge of the body, or status area only.
+                        regions.append('C' if draws[i][3] != previous_center else 'R' if draws[i][2] != previous_body else 'S')
                     if changes and actual - changes[-1] >= 100_000_000:
                         long_gaps.append({'start_ms': (changes[-1] - down) / 1e6,
                                           'gap_ms': (actual - changes[-1]) / 1e6,
@@ -48,7 +52,7 @@ def measure(rows, draws, down):
     if len(changes) < 2 or changes[0] < down:
         raise ValueError('not enough distinct frames after input')
     return {'presented': len(presented), 'changed': len(changes), 'first_ms': (changes[0] - down) / 1e6,
-            'long_gaps': long_gaps,
+            'long_gaps': long_gaps, 'regions': ''.join(regions),
             'intervals_ms': [(b - a) / 1e6 for a, b in zip(changes, changes[1:])]}
 
 
@@ -104,14 +108,17 @@ def sample(shell, component):
 
 def correlate(shell, pid, rows, period, anchor=None):
     log = shell('logcat', '-d', '--pid=' + str(pid), '-s', 'SailfishQuick')
-    touches = re.findall(r'SFOS_DOWN=(\d+)', log)
-    if not touches:
-        raise ValueError('no input marker; install --device-tests and launch normally')
+    events = re.findall(r'SFOS_(DOWN|UP)=(\d+)', log)
+    if len(events) < 2 or [kind for kind, _ in events[-2:]] != ['DOWN', 'UP']:
+        raise ValueError('no complete touch; install --device-tests and launch normally')
     draws = [tuple(map(int, row)) for row in re.findall(r'SFOS_DRAW=(\d+) content=(\d+) body=(\d+) center=(\d+)', log)]
-    down = int(touches[-1])
+    down, up = (int(t) for _, t in events[-2:])
+    if up < down:
+        raise ValueError('release precedes touch-down')
     result = measure(rows, draws, down)
+    result['release_ms'] = (up - down) / 1e6
     if anchor is not None:
-        if anchor[0] >= down or len([t for t in touches if int(t) > anchor[0]]) != 1:
+        if anchor[0] >= down or sum(kind == 'DOWN' and int(t) > anchor[0] for kind, t in events) != 1:
             raise ValueError('expected one new touch after the swipe anchor')
         # Keep the untrimmed display history alongside the timing of the actual finger-down event.
         result['first_present_from_down_ms'] = (rows[rows.index(anchor) + 1][1] - down) / 1e6
@@ -138,6 +145,7 @@ def verify_soak(directory):
     if not stats or stats[-1]['seconds'] < 1800 or stats[-1]['swipes'] != len(records) or len(records) < 600:
         raise ValueError('incomplete sustained run')
     raw, changes, first, long_gaps = [], [], [], []
+    contact, released, markers = [], [], 0
     for number, record in enumerate(records, 1):
         intervals = record['intervals_ms']
         if record['swipe'] != number or not intervals or not all(math.isfinite(v) and v > 0 for v in intervals):
@@ -148,6 +156,8 @@ def verify_soak(directory):
         gesture = record['gesture']
         if not 2 <= gesture['changed'] == len(gesture['intervals_ms']) + 1 <= gesture['presented'] <= len(intervals) + 1:
             raise ValueError('inconsistent frame count')
+        if not math.isfinite(gesture['first_present_from_down_ms']) or not all(v > 0 for v in gesture['intervals_ms']):
+            raise ValueError('invalid gesture timeline')
         times = list(itertools.accumulate(intervals, initial=gesture['first_present_from_down_ms']))
         long_gaps.extend((start, start + delta) for start, delta in zip(times, intervals) if delta >= 100)
         # Require each reported content change to match a distinct actual presentation within one microsecond.
@@ -157,6 +167,16 @@ def verify_soak(directory):
             if not math.isfinite(change) or change < 0 or pos >= len(times) or abs(change - times[pos]) > .001:
                 raise ValueError('change without a matching display timestamp')
             pos += 1
+        if 'release_ms' in gesture or 'regions' in gesture:
+            up = gesture.get('release_ms', 0)
+            regions = gesture.get('regions', '')
+            if not 0 < up < times[-1] or len(regions) != len(gesture['intervals_ms']) or set(regions) - set('CRS'):
+                raise ValueError('inconsistent release or region markers')
+            markers += 1
+            start = gesture['first_ms']
+            for interval, region in zip(gesture['intervals_ms'], regions):
+                (contact if start < up else released).append((interval, region))
+                start += interval
         changes.extend(gesture['intervals_ms'])
         first.append(gesture['first_ms'])
     print(f'{len(records)} swipes, {len(raw)} raw intervals, max={max(raw):.3f}ms, >=100ms={sum(t >= 100 for t in raw)}')
@@ -170,6 +190,16 @@ def verify_soak(directory):
     for name, values in (('changed intervals', changes), ('first responses', first)):
         print(f'{len(values)} {name}, p95/max={percentile(values, .95):.3f}/{max(values):.3f}ms, '
               f'>=100ms={sum(t >= 100 for t in values)}')
+    if markers:
+        if markers != len(records):
+            raise ValueError('missing release markers')
+        for phase, samples in (('before release', contact), ('after release', released)):
+            values = [v for v, _ in samples]
+            if not values:
+                raise ValueError('missing swipe phase')
+            slow = [region for v, region in samples if v >= 45]
+            print(f'{len(values)} intervals starting {phase}, p95/max={percentile(values, .95):.3f}/{max(values):.3f}ms, '
+                  f'>=45ms C/R/S={slow.count("C")}/{slow.count("R")}/{slow.count("S")}')
     if max(first) >= 100 or max(changes) >= 100 or any(begin >= 0 for begin, end in long_gaps):
         raise ValueError('100ms threshold reached after touch-down')
 
@@ -179,15 +209,23 @@ if __name__ == '__main__':
     rows = [(10, 15), (20, 25), (30, 35), (40, 45), (50, 55)]
     draws = [(9, 1, 0, 0), (19, 1, 0, 0), (29, 2, 1, 1), (39, 2, 1, 1), (49, 1, 0, 0)]
     assert measure(rows, draws, 18) == {'presented': 4, 'changed': 2, 'first_ms': 17 / 1e6,
-                                       'intervals_ms': [20 / 1e6], 'long_gaps': []}
+                                       'intervals_ms': [20 / 1e6], 'long_gaps': [], 'regions': 'C'}
     late = measure(rows + [(150000060, 150000065), (300000070, 300000075), (400000070, 400000075)],
                    draws + [(150000059, 3, 0, 0), (300000069, 4, 5, 0), (400000069, 5, 6, 1)], 18)
+    assert late['regions'] == 'CSRC'
     assert [gap['body_changed'] for gap in late['long_gaps']] == [False, True, True]
     assert [gap['center_changed'] for gap in late['long_gaps']] == [False, False, True]
     assert late['intervals_ms'] == [20 / 1e6, 150000010 / 1e6, 150000010 / 1e6, 100.0]
     assert percentile(range(1, 21), .95) == 19
-    log = 'SFOS_DOWN=28\n' + '\n'.join(f'SFOS_DRAW={t} content={c} body={b} center={m}' for t, c, b, m in draws)
+    log = 'SFOS_DOWN=28\nSFOS_UP=43\n' + '\n'.join(f'SFOS_DRAW={t} content={c} body={b} center={m}' for t, c, b, m in draws)
     event = correlate(lambda *args: log, 1, rows, 10, rows[0])
+    assert event['release_ms'] == 15 / 1e6
+    for invalid in (log.replace('SFOS_UP=43', ''), log.replace('SFOS_UP=43', 'SFOS_UP=27')):
+        try:
+            correlate(lambda *args: invalid, 1, rows, 10, rows[0])
+            raise AssertionError('accepted missing or inverted release')
+        except ValueError:
+            pass
     assert event['first_present_from_down_ms'] == -3 / 1e6 and event['first_ms'] == 7 / 1e6
     try:
         correlate(lambda *args: 'SFOS_DOWN=12\n' + log, 1, rows, 10, rows[0])

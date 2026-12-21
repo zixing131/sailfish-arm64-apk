@@ -236,7 +236,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             touch.set(point, (e.getX(i) - rect.left) / rect.width(), (e.getY(i) - rect.top) / rect.height(), down && point == id);
         }
         touch.finish(down ? id : -1, up ? id : -1);
-        if (action == MotionEvent.ACTION_UP) lastRelease = e.getEventTime();
+        if (action == MotionEvent.ACTION_UP) {
+            lastRelease = e.getEventTime();
+            if (testPackage && !deviceChecks) Log.i(TAG, "SFOS_UP=" + e.getEventTime() * 1000000L);
+        }
         // Send new touches immediately instead of waiting an extra display period.
         if (ticks.availablePermits() == 0) ticks.release();
         return true;
