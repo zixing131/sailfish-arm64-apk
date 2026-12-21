@@ -2,6 +2,7 @@
 #include "connman.h"
 #include "packages.h"
 #include <QtCore/qdir.h>
+#include <QtCore/qeventloop.h>
 #include <QtCore/qfile.h>
 #include <QtCore/qfilesystemwatcher.h>
 #include <QtCore/qvariant.h>
@@ -180,6 +181,44 @@ bool dependencies(const QString &executable) {
 }
 }
 
+bool SessionBus::startCommunications() {
+    auto bus = QDBusConnection::sessionBus();
+    const auto dir = QDir::current();
+    const auto loader = dir.absoluteFilePath("ld-linux-aarch64.so.1");
+    const QStringList contactsArgs{"--inhibit-cache", "--preload", dir.absoluteFilePath("libsfoscontacts.so")};
+    auto contactsEnv = QProcessEnvironment::systemEnvironment();
+    contactsEnv.insert("SFOS_CONTACTS_IPC", "1");
+    Child init;
+    init.setProcessEnvironment(contactsEnv);
+    init.start(loader, contactsArgs + QStringList{dir.absoluteFilePath("contacts-init"), "--init-private-contacts"});
+    if (!init.waitForFinished(12000) || init.exitStatus() != QProcess::NormalExit || init.exitCode()) {
+        fprintf(stderr, "SFOS_CONTACTS_INIT_ERROR=%d\n", init.exitCode());
+        return false;
+    }
+    // No Android accounts, call intents or physical radio transports are exposed on this bus.
+    auto startService = [&](Child &child, const QString &binary, const QString &name, bool contacts) {
+        if (contacts) child.setProcessEnvironment(contactsEnv);
+        child.setStandardOutputFile(QProcess::nullDevice());
+        if (qEnvironmentVariableIsSet("SFOS_DEVICE_TESTS")) child.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        else child.setStandardErrorFile(QProcess::nullDevice());
+        child.start(loader, (contacts ? contactsArgs : QStringList{"--inhibit-cache"}) + QStringList{dir.absoluteFilePath(binary)});
+        if (!child.waitForStarted(3000)) return false;
+        for (int i = 0; i < 100; ++i) {
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 10);
+            const auto pid = bus.interface()->servicePid(name);
+            if (pid.isValid() && pid.value() == child.processId()) return true;
+            if (child.waitForFinished(20)) break;
+        }
+        fprintf(stderr, "SFOS_SERVICE_FAILED=%s exit=%d state=%d\n", qPrintable(binary), child.exitCode(), int(child.state()));
+        return false;
+    };
+    if (!startService(accounts, "mission-control-5", "org.freedesktop.Telepathy.AccountManager", false)
+            || !startService(history, "commhistoryd", "org.nemomobile.CommHistory", true)
+            || !startService(voice, "voicecall-manager", "org.nemomobile.voicecall", true)) return false;
+    fprintf(stderr, "SFOS_COMMUNICATIONS=ready\n");
+    return true;
+}
+
 bool SessionBus::start() {
     const auto dir = QDir::current();
     for (const auto &binary : {"lipstick", "jolla-settings", "mce", "dbus-daemon"})
@@ -196,6 +235,12 @@ bool SessionBus::start() {
             "<allow own=\"org.freedesktop.Notifications\"/><allow own=\"com.jolla.settings\"/><allow own=\"ui.jolla.startupwizard\"/>"
             "<allow own=\"com.jolla.clock\"/><allow own=\"com.jolla.gallery\"/><allow own=\"com.jolla.camera\"/>"
             "<allow own=\"com.jolla.jollastore\"/><allow own=\"org.freedesktop.PackageKit\"/>"
+            "<allow own=\"org.freedesktop.Telepathy.MissionControl5\"/><allow own=\"org.freedesktop.Telepathy.AccountManager\"/>"
+            "<allow own=\"org.freedesktop.Telepathy.ChannelDispatcher\"/><allow own=\"org.freedesktop.Telepathy.Client.CommHistory\"/>"
+            "<allow own=\"org.freedesktop.Telepathy.Client.qmlmessages\"/><allow own=\"org.nemomobile.CommHistory\"/>"
+            "<allow own=\"org.nemomobile.AccountPresence\"/><allow own=\"org.nemomobile.MmsHandler\"/>"
+            "<allow own=\"org.ofono.SmartMessagingAgent\"/>"
+            "<allow own=\"org.nemomobile.voicecall\"/><allow own=\"com.jolla.voicecall.ui\"/><allow own=\"org.sailfishos.Messages\"/>"
             "<allow own=\"com.nokia.time\"/><allow own=\"com.nokia.voland\"/><allow own=\"com.nokia.profiled\"/>"
             "<allow own=\"org.freedesktop.Tracker3.Miner.Files\"/><allow own=\"com.jolla.contacts.ui\"/>"
             "<allow own=\"org.maliit.server\"/><allow own=\"com.jolla.keyboard\"/>"
@@ -326,7 +371,7 @@ bool SessionBus::start() {
                             || (!modemReady && ofono.waitForFinished(15))) break;
                 }
                 fprintf(stderr, "SFOS_SERVICES=timed:%d profiled:%d\n", int(timeReady), int(profileReady));
-                return timeReady && profileReady && modemReady;
+                return timeReady && profileReady && modemReady && startCommunications();
             }
             if (dconf.waitForFinished(25)) break;
         }
@@ -350,7 +395,7 @@ bool SessionBus::checkOwner() {
 }
 
 SessionBus::~SessionBus() {
-    for (auto *process : {&profiled, &timed, &ofono, &dconf, &system, &daemon}) {
+    for (auto *process : {&voice, &history, &accounts, &profiled, &timed, &ofono, &dconf, &system, &daemon}) {
         if (process->state() == QProcess::NotRunning) continue;
         process->terminate();
         if (!process->waitForFinished(500)) { process->kill(); process->waitForFinished(500); }

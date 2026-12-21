@@ -33,6 +33,8 @@ if [[ -f $kit/desktop.zip ]]; then
     "${cxx[@]}" -pie -DQT_NO_KEYWORDS -I"$qt/QtNetwork" -I"$kit/include/glib-2.0" -I"$kit/include/tinysparql-3.0" "$source_dir/pictures.cpp" \
         -l:libtinysparql-3.0.so.0 -l:libgio-2.0.so.0 -l:libgobject-2.0.so.0 -l:libglib-2.0.so.0 \
         -l:libQt5Network.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -o "$kit/lib/pictures"
+    "${cxx[@]}" -pie -I"$qt/QtNetwork" -I"$qt/QtDBus" "$source_dir/contacts-init.cpp" \
+        -l:libQt5Qml.so.5 -l:libQt5DBus.so.5 -l:libQt5Core.so.5 -l:libsqlite3.so.0 -o "$kit/lib/contacts-init"
     for check in gallerycheck contactscheck; do
         "${cxx[@]}" -pie -I"$qt/QtNetwork" "$source_dir/$check.cpp" \
             -l:libQt5Qml.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -o "$kit/tools/$check"

@@ -3,7 +3,8 @@
 #include "keyguard.h"
 
 class SessionBus {
-    Child daemon, system, dconf, timed, profiled, ofono;
+    bool startCommunications();
+    Child daemon, system, dconf, timed, profiled, ofono, accounts, history, voice;
 public:
     AndroidKeyguard keyguard{nullptr};
     bool start();

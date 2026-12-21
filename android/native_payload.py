@@ -102,6 +102,73 @@ def private_ofonod(binary):
     return bytes(result)
 
 
+APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts',
+        'sailfish-tutorial', 'silicacomponentgallery-qt5', 'store-client', 'voicecall-ui', 'jolla-messages')
+HISTORY_PLUGIN = 'libvoicecall-commhistory-plugin.so'
+HISTORY_DIR = 'usr/share/voicecall/plugins'
+COMM_DATA = ('usr/share/telepathy/clients/CommHistory.client', 'usr/share/telepathy/clients/qmlmessages.client',
+             'usr/share/cell-broadcast-provider-info/channels.json',
+             'usr/share/cell-broadcast-provider-info/attention-tones/cellbroadcast-attention-853-960.ogg')
+COMM_CATALOGS = ('voicecall', 'messages', 'sailfish_messages', 'commhistoryd')
+COMM_PATHS = {
+    # The private Mission Control plugin directory stays empty: no ring or account providers.
+    'mission-control-5': (b'/usr/lib64/mission-control-plugins.0',),
+    'voicecall-manager': (b'/usr/lib64/voicecall/plugins', b'/usr/share/cell-broadcast-provider-info/channels.json',
+                          b'/usr/share/cell-broadcast-provider-info/attention-tones/'),
+    'commhistoryd': (b'/usr/share/translations',),
+    'voicecall-ui': (b'/usr/share/translations',),
+    'jolla-messages': (b'/usr/share/translations',),
+}
+
+
+def private_communication(name, binary):
+    # Keep UI QML URLs absolute for the Qt resource engine. Daemons use the private working directory.
+    for path in COMM_PATHS[name]:
+        target = HISTORY_DIR.encode('ascii') if path == b'/usr/lib64/voicecall/plugins' else path[1:]
+        old = b'\0' + path + b'\0'
+        start = binary.find(old)
+        if start < 0 or binary.find(old, start + 1) >= 0 or len(target) > len(path):
+            raise ValueError(f'unexpected {name} path {path!r}')
+        binary = binary.replace(old, (b'\0' + target).ljust(len(old), b'\0'))
+    return binary
+
+
+def check_communications(archive, lib):
+    names = archive.namelist()
+    if len(names) != len(set(names)):
+        raise ValueError('duplicate desktop resource')
+    rows = archive.read('usr/share/sailfish-native/applications.tsv').decode('ascii').splitlines(keepends=True)
+    if ([row.split('\t')[0] for row in rows] != list(APPS)
+            or any(not re.fullmatch(r'[\w.+-]+\t[\w.+-]+\t[\w.+:~^-]+\taarch64\n', row) for row in rows)
+            or {p for p in names if p.startswith('usr/share/applications/')} != {f'usr/share/applications/{a}.desktop' for a in APPS}):
+        raise ValueError('invalid installed applications catalog')
+    for app, command in (('voicecall-ui', '/usr/bin/voicecall-ui'),
+                         ('jolla-messages', '/usr/bin/sailjail -- /usr/bin/jolla-messages')):
+        entry = ConfigParser(interpolation=None)
+        entry.read_string(archive.read(f'usr/share/applications/{app}.desktop').decode('utf-8'))
+        if entry.get('Desktop Entry', 'Exec', fallback=None) != command:
+            raise ValueError(f'unexpected {app} Exec')
+    for directory, main, count in (('voicecall-ui-jolla', 'main.qml', 50), ('jolla-messages', 'messages.qml', 35)):
+        prefix = f'usr/share/{directory}/'
+        qml = [n for n in names if n.startswith(prefix) and n.endswith('.qml') and archive.getinfo(n).file_size]
+        if prefix + main not in qml or len(qml) != count:
+            raise ValueError(f'incomplete {directory} QML')
+    for path in COMM_DATA + ('usr/share/voicecall-ui-jolla/common/CallHistory.js', 'usr/share/voicecall-ui-jolla/common/qmldir'):
+        if not archive.getinfo(path).file_size:
+            raise ValueError(f'empty communication resource: {path}')
+    for catalog in COMM_CATALOGS:
+        for suffix in ('_eng_en.qm', '-zh_CN.qm'):
+            if not archive.getinfo('usr/share/translations/' + catalog + suffix).file_size:
+                raise ValueError(f'empty translation: {catalog}{suffix}')
+    link = HISTORY_DIR + '/' + HISTORY_PLUGIN
+    if [n for n in names if n.startswith(HISTORY_DIR + '/')] != [link]:
+        raise ValueError('expected only the local history plugin')
+    plugin = archive.read(link).decode('ascii')
+    if (not re.fullmatch(r'plugin[0-9]{1,4}', plugin) or hashlib.sha256((lib / plugin).read_bytes()).hexdigest()
+            != 'b4ebfa10a8298bd9e9bd680b269b61ff3aa7823e04164c2ee010229ec6f1aeb1'):
+        raise ValueError('unexpected voicecall history plugin')
+
+
 def check_store(archive):
     launcher = 'usr/share/applications/store-client.desktop'
     qml = {entry.filename for entry in archive.infolist() if entry.file_size
@@ -126,8 +193,8 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.write(src / 'Main.qml', 'assets/Main.qml')
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
         if (quick / 'desktop.zip').is_file():
-            for name in ('lipstick', 'jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts',
-                         'sailfish-tutorial', 'silicacomponentgallery-qt5', 'maliit-server', 'store-client', 'ofonod',
+            for name in (*APPS, 'lipstick', 'maliit-server', 'ofonod', 'mission-control-5', 'commhistoryd', 'voicecall-manager', 'contacts-init',
+                         'libvoicecall.so.1', 'libmission-control-plugins.so.0', 'libtelepathy-glib.so.0', 'libdbus-glib-1.so.2',
                          'libmaliit-plugins.so.2', 'libsfoscontacts.so', 'timed', 'libiodata-qt5.so.0', 'profiled',
                          'dbus-daemon', 'pictures', 'libtracker-parser-libicu.so', 'libsfosdata.so', 'libsfoscamera.so', 'libnss_sfos.so.2',
                          'pulseaudio', 'module-pipe-sink.so', 'module-native-protocol-unix.so', 'pacat'):
@@ -135,6 +202,7 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
                     raise ValueError(f'incomplete desktop kit: missing {name}')
             with zipfile.ZipFile(quick / 'desktop.zip') as archive:
                 check_store(archive)
+                check_communications(archive, quick / 'lib')
             apk.write(quick / 'sbj', 'assets/sbj')
             apk.write(quick / 'desktop.zip', 'assets/desktop.zip', zipfile.ZIP_STORED)
         apk.write(quick / 'qmldir', 'assets/qmldir')
@@ -157,6 +225,8 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
             binary = private_profiled(binary)
         if name == 'ofonod' and quick and (quick / 'desktop.zip').is_file():
             binary = private_ofonod(binary)
+        if name in COMM_PATHS and quick and (quick / 'desktop.zip').is_file():
+            binary = private_communication(name, binary)
         if name == 'libnemodevicelock.so.0' and quick and (quick / 'desktop.zip').is_file():
             # Relocate only the peer socket: the app has no system /run. Android owns authentication.
             old = 'unix:path=/run/nemo-devicelock/socket'.encode('utf-16-le')

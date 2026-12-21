@@ -36,6 +36,8 @@ final class QuickRuntime {
             Files.createDirectories(work.toPath().resolve("var/lib/ofono"));
             // A new empty store database belongs to this session only, never an Android account store.
             Os.chmod(Files.createDirectory(work.toPath().resolve("store-data")).toString(), 0700);
+            Os.chmod(Files.createDirectory(work.toPath().resolve("ipc")).toString(), 0700);
+            Files.createDirectories(work.toPath().resolve("usr/lib64/mission-control-plugins.0"));
             var mounts = work.toPath().resolve("my-mtab");
             var table = new File("/proc/self/mounts").toPath();
             if (Files.isReadable(table)) Files.createSymbolicLink(mounts, table);
@@ -107,6 +109,7 @@ final class QuickRuntime {
             env.put("QML_NO_TOUCH_COMPRESSION", "1");
             env.put("HOME", context.getFilesDir().getPath());
             env.put("XDG_CONFIG_HOME", context.getFilesDir() + "/.config");
+            env.put("XDG_DATA_HOME", context.getFilesDir() + "/.local/share");
             env.put("XDG_CACHE_HOME", context.getCacheDir().getPath());
             env.put("GIO_EXTRA_MODULES", gio.getPath());
             env.put("QT_LOGGING_TO_CONSOLE", "1");

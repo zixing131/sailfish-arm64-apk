@@ -40,17 +40,21 @@ adb install -r android/.probe-build/sailfish-native-desktop.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 ```
 
-跨机构建时，还要取回 `lib/libsfosdata.so`、`lib/libsfoscamera.so`、`lib/libsfoscontacts.so`、`lib/libnss_sfos.so.2`、`lib/pictures` 和测试用的 `tools/networkcheck`、`tools/alarmcheck`、`tools/cameracheck`、`tools/gallerycheck`、`tools/contactscheck`、`tools/audiocheck`。制备目录和 APK 含本地镜像的专有组件，仅供本机测试，不上传。`org.sailfishos.nativedesktop` 和图形测试、虚拟机使用不同的数据目录。桌面要求 Android 已设置安全锁屏并由宿主解锁；私有会话只读取锁屏状态，不处理或保存宿主密码，不提供修改凭据的接口。
+跨机构建时，还要取回 `lib/libsfosdata.so`、`lib/libsfoscamera.so`、`lib/libsfoscontacts.so`、`lib/libnss_sfos.so.2`、`lib/contacts-init`、`lib/pictures` 和测试用的 `tools/networkcheck`、`tools/alarmcheck`、`tools/cameracheck`、`tools/gallerycheck`、`tools/contactscheck`、`tools/audiocheck`。制备目录和 APK 含本地镜像的专有组件，仅供本机测试，不上传。`org.sailfishos.nativedesktop` 和图形测试、虚拟机使用不同的数据目录。桌面要求 Android 已设置安全锁屏并由宿主解锁；私有会话只读取锁屏状态，不处理或保存宿主密码，不提供修改凭据的接口。
 
 1. 监督进程启动私有用户及设备 D-Bus、dconf、原版 `timed`（时间与闹钟）和 `profiled`（情景模式）。启动时必须确认 `timed` 接受用户模式且 `profiled` 能读取有效的铃声音量。时区按 Android 当前时区从镜像中的 599 个时区文件中选取；未知时区的应用时钟使用当前偏移量。会话不设置宿主时钟，不执行闹钟附带的外部命令，也不保证退出 APK 后唤醒。原版 `ofonod` 仅启用发行版的 D-Bus 访问控制插件，监督进程核对服务所有者的进程号及枚举结果，不再由兼容层返回固定的空列表。没有将 Android 基带接入私有总线。MCE 提供显示与输入状态和只读 Android 锁屏状态。电池电量、充电连接与电源类型、充放电和省电模式来自 Android，按 MCE 设备服务接口发布初值与变更。测不到电量时隐藏图标，不推断充电阈值或允许应用更改充电策略。MCE 的 `get_config` 和 `get_config_all` 只返回 Android 可读取的屏幕亮度百分比与自动亮度设置，监听变更但不修改宿主。仪器测试同时检查原版 `DisplaySettings`、单项与批量查询。按应用可见的 0–255 范围转换为旗鱼的 1–100%，亮屏时 0 映射到 1%，读取失败单独标成不可用。探测前后亮度或模式改变则报错，不放宽核对阈值。它不会启动手机硬件守护进程，不占用 Android 的 SIM 卡和系统总线。
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
 3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。每次会话需要解包约 80 MiB 数据。内层 `desktop.zip` 对已压缩的 JPEG 和 PNG 直接存储，减少启动时的解压开销；更新制备脚本后需重新生成资源包才会生效。
-4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera`、`jolla-contacts`、`sailfish-tutorial`、`silicacomponentgallery-qt5` 和 `store-client`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
+4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera`、`jolla-contacts`、`sailfish-tutorial`、`silicacomponentgallery-qt5`、`store-client`、`voicecall-ui` 和 `jolla-messages`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
 5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。两端都完成映射后立即删除帧文件的目录项。按下或抬起后 120 ms 内首次提交不同画面时，合成器唤醒 Android 请求缓冲槽。仅取帧的请求使用操作码 5，不重复触发动画回调；遇到输入或正常刷新时优先处理原请求。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
 
 ### 原版商店和只读应用目录
 
 商店使用固定的 `store-client show` 命令、原版页面和新建的会话私有空数据库，不接入 Android 账户。`rpm_apps.py` 从已校验的镜像读取 RPM 包记录，要求每个应用程序及桌面入口归属同一软件包且两个文件的 SHA-256 均匹配。生成的 `usr/share/sailfish-native/applications.tsv` 只列随包实际提供的应用，不把源镜像内其他软件报成已安装。私有 `org.freedesktop.PackageKit` 接口只提供已安装应用查询，不支持安装、更新、卸载或修改软件源。启动检查核对原版商店未登录页、目录请求和私有空库。没有接通账号认证、购买或软件分发。
+
+### 通信服务
+
+在应用自己的总线上启动 `mission-control-5`（Telepathy 账户管理）、`commhistoryd`（通信历史）、`voicecall-manager`（通话管理），核对注册进程。仪器查询空账户列表、空通话提供方和历史服务接口。使用原版电话和消息界面、通话记录插件及本地化资源。Android 基带、通话、紧急呼叫、短信和用户账号均未接入，不能用来拨号或发短信。需要紧急呼叫时使用 Android 电话应用。测试只验证电话历史页、消息无账户提示、切换和返回，不点击拨号、联系人或发送按钮。
 
 ### 屏幕键盘与联系人
 
@@ -58,7 +62,7 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 
 首个内层应用或向导启动时，监督进程在会话私有路径启动一个 `maliit-server`，运行镜像中的原版 Jolla 键盘。应用通过 Maliit 输入上下文接收按键，未接入 Android 剪贴板、实体键盘或系统输入法。当前只验证了英文布局。
 
-People 使用原版 QtContacts SQLite 引擎，数据在 APK 私有目录内，不要求手机通讯录权限。Android 不提供所需的 System V 进程间通信接口。日常的单客户端使用 `libsfoscontacts.so` 的进程内存储。另有 `SFOS_CONTACTS_IPC=1` 模式，仅支持 QtContacts 所用的操作子集，要求当前用户独占的 `0700 ipc/` 目录。它以共享映射、文件记录锁和 futex 协调客户端，进程退出后撤销该客户端的锁和附加计数。目录随会话清理，不跨会话复用。
+People 使用原版 QtContacts SQLite 引擎，数据在 APK 私有目录内，不要求手机通讯录权限。Android 不提供所需的 System V 进程间通信接口。`contacts-init` 在通信客户端之前串行初始化私有数据库，已有数据库只读核对结构。电话、短信、People、历史及通话服务通过 `libsfoscontacts.so` 启用 `SFOS_CONTACTS_IPC=1` 共享模式，仅支持 QtContacts 所用的操作子集，要求当前用户独占的 `0700 ipc/` 目录。它以共享映射、文件记录锁和 futex 协调客户端，进程退出后撤销该客户端的锁和附加计数。目录随会话清理，不跨会话复用。
 
 原版引擎首次创建数据库早于其写锁，空库同时打开可能因 WAL 初始化竞争失败。仪器测试必须先让真实 `PeopleModel` 完成空库初始化，然后并发启动两个读取进程，分别通过输出管道确认已经读取空列表，再启动独立写入进程。两个读取方都须收到同一合成联系人，进程全部退出后重新读取也须成功。此测试不接入日常联系人库，也不等于启用了实际电话或短信。
 
@@ -153,7 +157,7 @@ adb shell am instrument -w -e transport cellular org.sailfishos.nativeboot/org.s
 
 ### 桌面真机回归
 
-在独立回归包中正常完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出后回到 Android 启动器。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认的四列两行布局、空白的私有联系人和图库、时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本按图标特征定位八个入口，遇到缺失或不唯一的图标会停止，不假定升级后的顺序。第一轮还会启动时钟、图库和联系人，使用原版键盘输入 `Test`、退格并取消编辑，再恢复原设置进程。五轮均检查退出清理。默认不打开相机；测试截图只放在新的本地目录，不要上传。
+在独立回归包中正常完成首次设置，在旗鱼的 Settings → Gestures 中关闭 Show hints and tips，正常退出后回到 Android 启动器。`test-device.py` 适用于本次校准的一加 13（1216×2640，使用默认桌面背景），在每次输入前检查前台应用。使用默认的四列三行布局、空白的私有联系人和图库、时钟的闹钟页，连接已解锁的测试机，先退出桌面。脚本按图标特征定位十个入口，遇到缺失或不唯一的图标会停止，不假定升级后的顺序。第一轮还会启动时钟、图库和联系人，使用原版键盘输入 `Test`、退格并取消编辑，再恢复原设置进程。五轮均检查退出清理。默认不打开相机；测试截图只放在新的本地目录，不要上传。
 
 ```sh
 python3 android/build-probe.py --quick android/.probe-build/desktop --test-profile
@@ -184,16 +188,16 @@ python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/na
 python3 android/native-probe/quick/timings.py --verify-soak android/.probe-build/native-paired
 ```
 
-### 八应用混合回归
+### 十应用混合回归
 
-`--mixed` 必须使用 `--device-tests`，沿用上述屏幕、默认布局和空白测试数据要求；相机初始为拍照模式。每轮循环执行 39 个动作：从列表进入时钟、图库、联系人、相机、组件库、教程、商店、设置并滑回封面，切换秒表和闹钟，通过联系人菜单新建、逐键输入、退格并取消，切换录像和拍照模式，进入滑块页、拖动并滑回。每次会话退出前还会重新打开列表、进入教程、点击 Start 并核对第一课；教程内的教学手势不代替真实桌面操作。只操作隔离回归包，检查宿主禁止打开镜头的标记，不点击快门，不保存联系人。按键可以只产生一帧变化，此时只有首次响应，没有帧间隔。滚动和转场仍至少需要两个变化帧。
+`--mixed` 必须使用 `--device-tests`，沿用上述屏幕、默认布局和空白测试数据要求；相机初始为拍照模式。每轮循环执行 45 个动作：从列表进入时钟、图库、联系人、相机、组件库、教程、商店、电话、消息、设置并滑回封面，切换秒表和闹钟，通过联系人菜单新建、逐键输入、退格并取消，切换录像和拍照模式，进入滑块页、拖动并滑回。每次会话退出前还会重新打开列表、进入教程、点击 Start 并核对第一课；教程内的教学手势不代替真实桌面操作。只操作隔离回归包，检查宿主禁止打开镜头的标记，不点击快门，不保存联系人。按键可以只产生一帧变化，此时只有首次响应，没有帧间隔。滚动和转场仍至少需要两个变化帧。
 
 ```sh
 python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-mixed --mixed --soak
 python3 android/native-probe/quick/timings.py --verify-mixed android/.probe-build/native-mixed
 ```
 
-去掉 `--soak` 只跑五轮，共 210 个应用动作。加上它会在第五轮八个应用均打开后，再连续切换和操作至少 30 分钟、20 个完整循环，每轮检查 20 个进程、画面、温度与内存。`actions.jsonl` 保留每个动作的原始显示间隔、触摸标记和内容变化，`mixed.jsonl` 记录长测资源采样，`timings.json` 在每次完成桌面动作后更新，六种桌面动作也保留手势前的参考点和原始显示间隔 `display_intervals_ms`。如果一次动作中检测到多次按下，在分析显示时间前就停止。离线检查逐帧匹配桌面和应用的显示时间，核对每轮应用动作顺序、长间隔和总时长；旧版桌面记录没有原始间隔时会单独提示。首次变化或起于手指抬起前的间隔达到 100 ms 会失败。抬起后所有长间隔仍计入总数、分位数和最大值，须逐项核对，不能凭测试退出码判定所有动画流畅。
+去掉 `--soak` 只跑五轮，共 240 个应用动作。加上它会在第五轮十个应用均打开后，再连续切换和操作至少 30 分钟、20 个完整循环，每轮检查 25 个进程、画面、温度与内存。`actions.jsonl` 保留每个动作的原始显示间隔、触摸标记和内容变化，`mixed.jsonl` 记录长测资源采样，`timings.json` 在每次完成桌面动作后更新，六种桌面动作也保留手势前的参考点和原始显示间隔 `display_intervals_ms`。如果一次动作中检测到多次按下，在分析显示时间前就停止。离线检查逐帧匹配桌面和应用的显示时间，核对每轮应用动作顺序、长间隔和总时长；旧版桌面记录没有原始间隔时会单独提示。首次变化或起于手指抬起前的间隔达到 100 ms 会失败。抬起后所有长间隔仍计入总数、分位数和最大值，须逐项核对，不能凭测试退出码判定所有动画流畅。
 
 只在计时包中额外记录 Silica 光标定时器、时钟页面的时间变化信号，以及状态栏时钟可见时的文字变化信号（`STATUS`）。`timer_events` 记录长间隔中收到的事件种类和到下次显示的毫秒数。它不改变定时器周期，不扣减间隔；信号和显示时间相关不等于已证明唯一原因。没有相应信号时保留未归因记录。旧五应用记录仍可离线验证，结果明确标注覆盖的应用数。
 

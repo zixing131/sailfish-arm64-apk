@@ -129,7 +129,7 @@ abstract class DesktopChecks extends Instrumentation {
         }
     }
 
-    int settingsSlot, gallerySlot, componentsSlot, tutorialSlot, storeSlot;
+    int settingsSlot, gallerySlot, componentsSlot, tutorialSlot, storeSlot, phoneSlot, messagesSlot;
 
     private int icon(int slot, Pixel color) {
         int x = 53 + 85 * (slot % 4), y = 53 + 118 * (slot / 4);
@@ -137,9 +137,10 @@ abstract class DesktopChecks extends Instrumentation {
     }
 
     private boolean drawerReady() {
-        settingsSlot = gallerySlot = componentsSlot = tutorialSlot = storeSlot = -1;
+        settingsSlot = gallerySlot = componentsSlot = tutorialSlot = storeSlot = phoneSlot = messagesSlot = -1;
+        boolean camera = false, clock = false, contacts = false;
         int found = 0;
-        for (int slot = 0; slot < 8; slot++) {
+        for (int slot = 0; slot < 12; slot++) {
             // Clock, Gallery and Settings all have orange areas; Settings also has a pale gear.
             if (icon(slot, (r, g, b) -> r > 220 && g > 116 && g < 218 && b < 88) > 1050
                     && icon(slot, (r, g, b) -> r > 236 && g > 225 && b > 164 && b < 211) > 350) settingsSlot = slot;
@@ -147,28 +148,50 @@ abstract class DesktopChecks extends Instrumentation {
             else if (icon(slot, (r, g, b) -> r >= 60 && r < 95 && g > 165 && g < 235 && b > 235) > 1400) storeSlot = slot;
             else if (icon(slot, (r, g, b) -> r < 60 && g > 130 && b > 200) > 1260) tutorialSlot = slot;
             else if (icon(slot, (r, g, b) -> r > 80 && r < 165 && g > r - 25 && g < r - 4 && b > g && Math.abs(b - r) < 13) > 840) componentsSlot = slot;
+            else if (icon(slot, (r, g, b) -> r < 80 && g > 130 && b < 125) > 1500) phoneSlot = slot;
+            else if (icon(slot, (r, g, b) -> r > 110 && r < 165 && g > 220 && b > 210) > 800) messagesSlot = slot;
+            else if (icon(slot, (r, g, b) -> r < 54 && g < 105 && b > 117) > 205) camera = true;
+            else if (icon(slot, (r, g, b) -> Math.min(r, g) > 221 && b > 140 && b < 215) > 960) clock = true;
+            else if (icon(slot, (r, g, b) -> r > 180 && g < 65 && b > 40 && b < 110) > 1650) contacts = true;
             else continue;
             found++;
         }
-        return found == 5 && settingsSlot >= 0 && gallerySlot >= 0 && componentsSlot >= 0 && tutorialSlot >= 0 && storeSlot >= 0
-                && count(24, 24, 337, 201, (r, g, b) -> r > 180 && g < 65 && b > 40 && b < 110) > 1650;
+        return found == 10 && camera && clock && contacts && settingsSlot >= 0 && gallerySlot >= 0
+                && componentsSlot >= 0 && tutorialSlot >= 0 && storeSlot >= 0 && phoneSlot >= 0 && messagesSlot >= 0;
     }
 
     void settle() { SystemClock.sleep(350); }
 
-    void checkBundledApps() throws Exception {
-        tapLauncher(storeSlot);
-        Pixel prompt = (r, g, b) -> r > 65 && r < 130 && g > 130 && g < 195 && b > 160 && b < 220;
-        await("store account prompt", () -> count(195, 20, 350, 62, CYAN) > 500
-                && count(65, 194, 295, 240, prompt) > 950 && count(110, 240, 250, 285, prompt) > 600
-                && count(135, 659, 223, 697, WHITE) > 150);
+    private void returnToDrawer(String stage) throws Exception {
         settle();
         gesture(356, 350, 55, 350, 395);
-        await("store cover", () -> count(0, 75, 360, 718, PINK) > 14000);
-        report.putString("store", "Jolla Store account needed and Retry visible, no interaction");
+        await(stage, () -> count(0, 75, 360, 718, PINK) > 14000);
         settle();
         showApps();
         settle();
+    }
+
+    void checkBundledApps() throws Exception {
+        Pixel prompt = (r, g, b) -> r > 65 && r < 130 && g > 130 && g < 195 && b > 160 && b < 220;
+        for (int pass = 0; pass < 2; pass++) {
+            tapLauncher(phoneSlot);
+            await(pass == 0 ? "phone history" : "phone reactivated", () -> count(5, 90, 354, 166, CYAN) > 1200
+                    && count(120, 277, 240, 453, (r, g, b) -> r < 24 && g < 50 && b < 68) > 21000);
+            returnToDrawer(pass == 0 ? "phone cover" : "phone return cover");
+            if (pass == 0) {
+                tapLauncher(messagesSlot);
+                await("messages empty state", () -> count(14, 128, 340, 370, prompt) > 6400
+                        && count(120, 277, 240, 453, prompt) > 750);
+                returnToDrawer("messages cover");
+            }
+        }
+        report.putString("communicationUi", "Phone history, Messages no-account page and Phone reactivation; no call or SMS");
+        tapLauncher(storeSlot);
+        await("store account prompt", () -> count(195, 20, 350, 62, CYAN) > 500
+                && count(65, 194, 295, 240, prompt) > 950 && count(110, 240, 250, 285, prompt) > 600
+                && count(135, 659, 223, 697, WHITE) > 150);
+        returnToDrawer("store cover");
+        report.putString("store", "Jolla Store account needed and Retry visible, no interaction");
         tapLauncher(componentsSlot);
         await("components list", () -> count(14, 148, 325, 514, WHITE) > 2500 && count(144, 18, 348, 68, CYAN) > 720);
         settle();
@@ -207,7 +230,7 @@ abstract class DesktopChecks extends Instrumentation {
     }
 
     void tapLauncher(int slot) {
-        if (slot < 0 || slot >= 8) throw new AssertionError("launcher icon not found");
+        if (slot < 0 || slot >= 12) throw new AssertionError("launcher icon not found");
         int x = 53 + 85 * (slot % 4), y = 53 + 118 * (slot / 4);
         gesture(x, y, x, y, 55);
     }

@@ -93,6 +93,9 @@ final class NetworkChecks {
         if (!network.contains("SFOS_QML_SERVICES=alarms:1 profile:1\n")) throw new AssertionError("Sailfish service models");
         if (!network.contains("SFOS_OFONO_MODEMS=empty\n")) throw new AssertionError("unexpected modem enumeration");
         report.putString("ofono", "GetModems verified, Android modem not attached");
+        if (!network.contains("SFOS_COMMUNICATIONS=empty-accounts-no-provider-history-ready\n"))
+            throw new AssertionError("communications services not verified");
+        report.putString("communications", "Telepathy: no accounts; voicecall: no providers; CommHistory interface verified");
         report.putString("serviceModels", "alarm and countdown models populated, sound profile loaded");
         report.putString("ConnMan", transport + " " + state + " verified by Sailfish QML");
         var status = Files.readAllBytes(session.directory().toPath().resolve("connectivity/network"));

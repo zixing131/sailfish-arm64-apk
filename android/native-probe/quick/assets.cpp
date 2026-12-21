@@ -106,13 +106,16 @@ public:
         const auto app = QFileInfo(QCoreApplication::arguments().first()).fileName();
         if (app == "jolla-gallery" && !index.start()) fprintf(stderr, "SFOS_PICTURES=unavailable\n");
         if (app == "jolla-camera") qmlRegisterType<CameraStorage>("Sailfish.Native", 1, 0, "CameraStorage");
-        if (app == "jolla-clock" || app == "jolla-gallery" || app == "jolla-camera" || app == "jolla-contacts"
-                || app == "sailfish-tutorial") {
-            const auto catalog = app == "jolla-camera" ? app : app.section('-', -1);
+        auto translate = [this](const QString &catalog) {
             auto *translator = new QTranslator(this);
             if (translator->load(root + "/usr/share/translations/" + catalog + "_eng_en.qm"))
                 QCoreApplication::installTranslator(translator);
-        }
+        };
+        if (app == "voicecall-ui") translate("voicecall");
+        if (app == "jolla-messages") translate("sailfish_messages");
+        if (app == "jolla-clock" || app == "jolla-gallery" || app == "jolla-camera" || app == "jolla-contacts"
+                || app == "sailfish-tutorial" || app == "jolla-messages")
+            translate(app == "jolla-camera" ? app : app.section('-', -1));
         QQuickWindow::setDefaultAlphaBuffer(true);
         qApp->installEventFilter(this);
         fprintf(stderr, "SFOS_RESOURCES entries=%d themeDirs=%d\n",

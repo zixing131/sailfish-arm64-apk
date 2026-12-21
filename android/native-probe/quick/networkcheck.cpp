@@ -86,6 +86,27 @@ int main(int argc, char **argv) {
     if (!list.atEnd()) return 14;
     list.endArray();
     puts("SFOS_OFONO_MODEMS=empty");
+    const auto user = QDBusConnection::sessionBus();
+    auto property = [&](const QString &name, const QString &path, const QString &iface, const QString &key) {
+        auto query = QDBusMessage::createMethodCall(name, path, "org.freedesktop.DBus.Properties", "Get");
+        query << iface << key;
+        QDBusReply<QDBusVariant> reply = user.call(query, QDBus::Block, 1500);
+        return reply.isValid() ? reply.value().variant() : QVariant();
+    };
+    const QString accountManager = "org.freedesktop.Telepathy.AccountManager";
+    const auto accounts = property(accountManager, "/org/freedesktop/Telepathy/AccountManager", accountManager, "ValidAccounts");
+    if (accounts.userType() != qMetaTypeId<QDBusArgument>()) return 15;
+    const auto names = qvariant_cast<QDBusArgument>(accounts);
+    if (names.currentSignature() != "ao") return 16;
+    names.beginArray();
+    if (!names.atEnd()) return 17;
+    names.endArray();
+    const auto providers = property("org.nemomobile.voicecall", "/", "org.nemomobile.voicecall.VoiceCallManager", "providers");
+    if (providers.type() != QVariant::StringList || !providers.toStringList().isEmpty()) return 18;
+    QDBusReply<QString> history = user.call(QDBusMessage::createMethodCall("org.nemomobile.CommHistory", "/org/nemomobile/CommHistory",
+            "org.freedesktop.DBus.Introspectable", "Introspect"), QDBus::Block, 1500);
+    if (!history.isValid() || !history.value().contains("org.nemomobile.CommHistory")) return 19;
+    puts("SFOS_COMMUNICATIONS=empty-accounts-no-provider-history-ready");
     QDBusReply<QVariantMap> settings = device.call(get, QDBus::Block, 1000);
     if (!settings.isValid() || !manager->property("displayReady").toBool()) return 11;
     int values[] = {255, 255};

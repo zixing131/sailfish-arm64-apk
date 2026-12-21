@@ -87,7 +87,7 @@ public final class SessionChecks extends DesktopChecks {
             builder.environment().put("HOME", builder.directory().getPath());
         }
         if (program.equals("gallerycheck") || program.equals("contactscheck")) {
-            String folder = program.equals("gallerycheck") ? "gallery-test" : "contacts-test";
+            String folder = program.equals("gallerycheck") ? "gallery-test" : "ipc-test/contacts-test";
             var root = new File(session.directory(), folder).getPath();
             for (String name : new String[]{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"})
                 builder.environment().put(name, root);
@@ -95,6 +95,7 @@ public final class SessionChecks extends DesktopChecks {
             builder.environment().put("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + new File(session.directory(), "device-bus"));
         }
         if (program.equals("contactscheck")) {
+            builder.directory(new File(session.directory(), "ipc-test"));
             builder.environment().put("SFOS_CONTACTS_IPC", "1");
             builder.environment().put("TMPDIR", builder.environment().get("HOME"));
         }
@@ -142,8 +143,9 @@ public final class SessionChecks extends DesktopChecks {
                 || session.environment().containsKey("SFOS_CONTACTS_IPC")
                 || !activity.getCacheDir().toPath().toRealPath().equals(work.getParent()))
             throw new AssertionError("contactscheck outside private test session");
-        var home = work.resolve("contacts-test");
-        var ipc = work.resolve("ipc");
+        var fixture = Files.createDirectory(work.resolve("ipc-test"));
+        var home = fixture.resolve("contacts-test");
+        var ipc = fixture.resolve("ipc");
         android.system.Os.mkdir(home.toString(), 0700);
         try {
             android.system.Os.mkdir(ipc.toString(), 0700);

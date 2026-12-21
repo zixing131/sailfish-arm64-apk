@@ -30,10 +30,13 @@ constexpr int width = 360, height = 56;
 
 constexpr int desktopHeight = 720, frameBytes = width * desktopHeight * 4;
 
+bool usesContacts(const QString &binary) {
+    return binary == "jolla-contacts" || binary == "jolla-messages" || binary == "voicecall-ui";
+}
+
 QStringList commandFor(const QString &binary) {
     const auto dir = QDir::current();
     QStringList command{dir.absoluteFilePath("launch-" + binary), "--inhibit-cache"};
-    if (binary == "jolla-contacts") command << "--preload" << dir.absoluteFilePath("libsfoscontacts.so");
     command << dir.absoluteFilePath(binary);
     if (binary == "store-client") command << "show";
     return command;
@@ -47,6 +50,8 @@ const struct { const char *binary; const char *original; } bundled[] = {
     {"jolla-camera", "/usr/bin/invoker --type=silica-media,silica-qt5 -A -- /usr/bin/jolla-camera"},
     {"jolla-contacts", "/usr/bin/sailjail -p jolla-contacts.desktop /usr/bin/jolla-contacts"},
     {"store-client", "invoker --type=silica-qt5 /usr/bin/store-client show"},
+    {"jolla-messages", "/usr/bin/sailjail -- /usr/bin/jolla-messages"},
+    {"voicecall-ui", "/usr/bin/voicecall-ui"},
     {"sailfish-tutorial", "invoker -s --type=silica-qt5 /usr/bin/sailfish-tutorial"},
     {"silicacomponentgallery-qt5", "invoker --type=silica-qt5 -n -d 5 -s /usr/bin/silicacomponentgallery-qt5"},
 };
@@ -188,6 +193,11 @@ void configureCommands() {
         }
     })qml");
     // Camera2 publishes the final file itself. Never ask Jolla's storage manager to move it a second time.
+    // Without an in-call proxy the main window, not an inactive call cover, must own the launcher entry.
+    replace("usr/share/voicecall-ui-jolla/main.qml", "_coverIsPrimaryWindow: true", "_coverIsPrimaryWindow: false");
+    // The guest has no transport, even for emergencies. Never suggest dialing through it.
+    replace("usr/share/voicecall-ui-jolla/pages/MainPage.qml", "return qsTrId(\"voicecall-la-no_user_permission\")",
+            "return '此处无法拨打电话，紧急呼叫请使用 Android 电话应用'");
     const QString capture = "usr/lib64/qt5/qml/com/jolla/camera/capture/CaptureView.qml";
     replace(capture, "videoRecorder.outputLocation = Settings.videoCapturePath(\"mp4\")", "videoRecorder.outputLocation = ''");
     replace(capture, "Settings.completeCapture(videoRecorder.outputLocation)", "videoRecorder.actualLocation");
@@ -470,6 +480,11 @@ void Session::launch(QProcess &process, const QString &binary) {
         keyboard.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         keyboard.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
                        {"--inhibit-cache", dir.absoluteFilePath("maliit-server"), "-override-address", address});
+    }
+    if (usesContacts(binary)) {
+        // Keep the executable in the same argv position for Lipstick's window matcher.
+        env.insert("LD_PRELOAD", dir.absoluteFilePath("libsfoscontacts.so"));
+        env.insert("SFOS_CONTACTS_IPC", "1");
     }
     if (binary == "store-client") {
         env.insert("ACCOUNTS", dir.absoluteFilePath("store-data"));

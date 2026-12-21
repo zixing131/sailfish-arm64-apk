@@ -180,15 +180,17 @@ def verify_mixed(directory):
         print(f"{laps - 1} warm cycles in {samples[-1]['seconds']}s, peak PSS={max(row['pss_kib'] for row in samples)} KiB")
     # Keep older recordings verifiable without accepting incomplete or mixed versions.
     versions = {row.get('apps', 5) for row in records}
-    if versions not in ({5}, {7}, {8}):
+    if versions not in ({5}, {7}, {8}, {10}):
         raise ValueError('missing or inconsistent application coverage')
     count = versions.pop()
     names = []
     apps = ['clock', 'gallery', 'contacts', 'camera']
     if count >= 7:
         apps.extend(('components', 'tutorial'))
-    if count == 8:
+    if count >= 8:
         apps.append('store')
+    if count == 10:
+        apps.extend(('phone', 'messages'))
     for app in apps + ['settings']:
         names.extend(('drawer-' + app, 'open-' + app))
         if app == 'clock':

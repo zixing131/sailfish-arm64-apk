@@ -101,12 +101,14 @@ public final class BootChecks extends DesktopChecks {
                 try (var lines = new BufferedReader(new InputStreamReader(child.getErrorStream()))) {
                     for (String line; (line = lines.readLine()) != null;) {
                         if (line.startsWith("SFOS_SESSION_ERROR=") || line.startsWith("SFOS_SERVICES=")
+                                || line.startsWith("SFOS_CONTACTS_INIT_ERROR=") || line.startsWith("SFOS_SERVICE_FAILED=")
+                                || line.equals("SFOS_COMMUNICATIONS=ready")
                                 || line.startsWith("SFOS_KEYGUARD=") || line.startsWith("SFOS_DCONF="))
                             android.util.Log.i(QuickActivity.TAG, line);
                         if (line.equals("SFOS_SERVICES=timed:1 profiled:1")) services = true;
                         if (line.equals("SFOS_OFONO=ready version=8")) ofono = true;
                         if (line.equals("SFOS_APP_START=store-client")) store = true;
-                        if (store && line.equals("SFOS_INSTALLED_APPS=8")) registry = true;
+                        if (store && line.equals("SFOS_INSTALLED_APPS=10")) registry = true;
                         if (line.startsWith("SFOS_LIPSTICK_SURFACE ")) lipstick = true;
                         if (line.equals("SFOS_APP_START=jolla-startupwizard")) wizard = true;
                         if (line.equals("SFOS_WIZARD_EXIT=0")) wizardExited = true;
@@ -129,7 +131,7 @@ public final class BootChecks extends DesktopChecks {
             checkBundledApps();
             if (!store || !components || !tutorial || !setupDone()) throw new AssertionError("missing launch or setup state");
             if (!registry) throw new AssertionError("missing Store installed package query");
-            report.putString("registry", "8 bundled RPM identities served to Store");
+            report.putString("registry", "10 bundled RPM identities served to Store");
             report.putInt("frames", frames);
             state();
             var dir = session.directory();

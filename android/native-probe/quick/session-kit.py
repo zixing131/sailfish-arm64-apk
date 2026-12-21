@@ -13,7 +13,8 @@ import rpmfile
 
 import rpm_apps
 from prepare import ANDROID, fetch
-from native_payload import VINCE_SHA256, ROOTFS, check_store, private_ofonod
+from native_payload import (APPS, COMM_CATALOGS, COMM_DATA, COMM_PATHS, HISTORY_DIR, HISTORY_PLUGIN,
+                            VINCE_SHA256, ROOTFS, check_communications, check_store, private_communication, private_ofonod)
 
 
 def mesa(lib):
@@ -39,8 +40,7 @@ PROFILE_INI = 'profiled/50.sailfish_default.ini'
 OFONO_ACCESS = 'ofono/dbusaccess.conf'
 STORE_ACCOUNTS = ('usr/share/accounts/providers/jolla.provider', 'usr/share/accounts/services/jolla-store.service')
 PROGRAMS = ('usr/bin/lipstick', 'usr/bin/jolla-settings', 'usr/bin/dbus-daemon', 'usr/sbin/mce')
-APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts',
-        'sailfish-tutorial', 'silicacomponentgallery-qt5', 'store-client')
+HISTORY_SOURCE = 'usr/lib64/voicecall/plugins/' + HISTORY_PLUGIN
 
 
 def write_resource(archive, path, binary):
@@ -113,11 +113,13 @@ def main():
     if args.desktop:
         programs += ('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/timed', 'usr/bin/profiled', 'usr/sbin/ofonod',
                      'usr/bin/jolla-startupwizard', 'usr/bin/maliit-server',
+                     'usr/libexec/mission-control-5', 'usr/bin/commhistoryd', 'usr/bin/voicecall-manager',
                      'usr/lib64/tinysparql-3.0/libtracker-parser-libicu.so',
                      'usr/lib64/gio/modules/libdconfsettings.so', 'usr/bin/pulseaudio', 'usr/bin/pacat', 'usr/bin/curl')
         programs += tuple('usr/lib64/pulse-17.0/modules/' + name for name in modules)
         programs += tuple('usr/bin/' + app for app in APPS if 'usr/bin/' + app not in PROGRAMS)
-    app_dirs = tuple('usr/share/' + app + '/' for app in APPS)
+    app_dirs = tuple('usr/share/' + ('voicecall-ui-jolla' if app == 'voicecall-ui' else app) + '/' for app in APPS)
+    comm_zh = {f'usr/share/translations/{name}-zh_CN.qm' for name in COMM_CATALOGS}
     app_inputs = {path for app in APPS for path in rpm_apps.paths(app)} | {rpm_apps.DB}
     originals = {}
     plugins = {}
@@ -176,7 +178,8 @@ def main():
                     if path.startswith(('usr/lib64/qt5/qml/Qt5Mozilla/', 'usr/lib64/qt5/qml/Sailfish/Web',
                                         'usr/lib64/qt5/qml/QtQuick.2/')):
                         continue
-                    if path.startswith('usr/share/translations/') and not path.endswith(('_zh_CN.qm', '_en.qm', '_en_US.qm', '_en_GB.qm')):
+                    if (path.startswith('usr/share/translations/') and path not in comm_zh
+                            and not path.endswith(('_zh_CN.qm', '_en.qm', '_en_US.qm', '_en_GB.qm'))):
                         continue
                     plugin = bool(re.search(r'\.so(?:\.[0-9]+)*$', path))
                     if not plugin:
@@ -185,10 +188,13 @@ def main():
                 elif args.desktop and path in ('etc/' + PROFILE_INI, 'etc/' + OFONO_ACCESS):
                     resources['usr/share/' + path[4:]] = archive.extractfile(member).read()
                     continue
-                elif args.desktop and (path in STORE_ACCOUNTS or path in (
+                elif args.desktop and (path in STORE_ACCOUNTS or path in COMM_DATA or path in (
                         'etc/dconf/db/vendor', 'etc/dconf/db/vendor-variant', 'etc/dconf/db/nemo')):
                     resources[path] = archive.extractfile(member).read()
                     continue
+                elif args.desktop and path == HISTORY_SOURCE:
+                    if HISTORY_PLUGIN in providers:
+                        raise ValueError('duplicate voicecall history plugin')
                 elif path not in programs and not re.fullmatch(r'(usr/)?lib64/(pulseaudio/)?[^/]+\.so(\.[^/]+)?', path):
                     continue
                 data = originals[path] if path in originals else archive.extractfile(member).read()
@@ -205,6 +211,11 @@ def main():
                     soname = f'plugin{len(plugins)}'
                     plugins[soname] = path
                 providers[soname] = (data, {tag.needed for tag in dynamic.iter_tags('DT_NEEDED')})
+    if args.desktop:
+        # Append after Qt plugins so their existing IDs stay stable. DesktopFiles binds this one private link.
+        history = f'plugin{len(plugins)}'
+        plugins[history] = HISTORY_DIR + '/' + HISTORY_PLUGIN
+        providers[history] = providers.pop(HISTORY_PLUGIN)
     resolved = {p.name for p in lib.iterdir()} | {'ld-linux-aarch64.so.1', 'libc.so.6', 'libm.so.6'}
     needed = {PurePosixPath(p).name for p in programs} | set(plugins)
     extra = {}
@@ -229,6 +240,8 @@ def main():
         resources['usr/share/sailfish-native/applications.tsv'] = rpm_apps.applications(APPS, originals, records)
         # Keep the original ELF in the kit; verify the payload relocation before writing it.
         private_ofonod(extra['ofonod'] if 'ofonod' in extra else (lib / 'ofonod').read_bytes())
+        for name in COMM_PATHS:
+            private_communication(name, extra[name] if name in extra else (lib / name).read_bytes())
     for name, data in extra.items():
         (lib / name).write_bytes(data)
     mesa(lib)
@@ -260,6 +273,7 @@ def main():
                 elif target in resources:
                     write_resource(data, path, resources[target])
             check_store(data)
+            check_communications(data, lib)
             names = set(data.namelist())
             for zone in ('UTC', 'Etc/GMT', 'Asia/Shanghai', 'America/Anchorage'):
                 if 'usr/share/zoneinfo/' + zone not in names:

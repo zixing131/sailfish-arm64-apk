@@ -13,7 +13,8 @@ from PIL import Image
 # Never drive the personal desktop, even if a test package is absent.
 APP = 'org.sailfishos.nativechecks'
 COMPONENT = APP + '/org.sailfishos.nativequick.QuickActivity'
-BINARIES = {'components': 'silicacomponentgallery-qt5', 'tutorial': 'sailfish-tutorial', 'store': 'store-client show'}
+BINARIES = {'components': 'silicacomponentgallery-qt5', 'tutorial': 'sailfish-tutorial', 'store': 'store-client show',
+            'phone': 'voicecall-ui', 'messages': 'jolla-messages'}
 
 
 def count(image, box, condition):
@@ -22,7 +23,7 @@ def count(image, box, condition):
 
 
 def launcher_icons(drawer):
-    # New installs and upgraded launchers can order the same eight icons differently.
+    # New installs and upgraded launchers can order the same ten icons differently.
     colors = {
         'camera': (lambda r, g, b: r < 54 and g < 105 and b > 117, 300),
         'clock': (lambda r, g, b: min(r, g) > 221 and 140 < b < 215, 1400),
@@ -30,11 +31,13 @@ def launcher_icons(drawer):
         'contacts': (lambda r, g, b: r > 180 and g < 65 and 40 < b < 110, 2500),
         'settings': (lambda r, g, b: r > 220 and 116 < g < 218 and b < 88, 1600),
         'store': (lambda r, g, b: 60 <= r < 95 and 165 < g < 235 and b > 235, 2000),
+        'phone': (lambda r, g, b: r < 80 and g > 130 and b < 125, 2200),
+        'messages': (lambda r, g, b: 110 < r < 165 and g > 220 and b > 210, 1150),
         'tutorial': (lambda r, g, b: r < 60 and g > 130 and b > 200, 1800),
         'components': (lambda r, g, b: 80 < r < 165 and r - 25 < g < r - 4 and b > g and abs(b - r) < 13, 1200),
     }
     icons = {}
-    for y in (114, 255):
+    for y in (114, 255, 396):
         for x in (63, 164, 266, 367):
             box = (x - 35, y - 35, x + 35, y + 35)
             for name, (color, minimum) in colors.items():
@@ -56,7 +59,7 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--timings', action='store_true', help='Measure changed frames with the device-test APK and SurfaceFlinger')
     parser.add_argument('--soak', action='store_true', help='Scroll Settings for 30 minutes with per-swipe presentation checks')
-    parser.add_argument('--mixed', action='store_true', help='Time all eight apps, keyboard and covers; combine with --soak to repeat for at least 30 minutes')
+    parser.add_argument('--mixed', action='store_true', help='Time all ten apps, keyboard and covers; combine with --soak to repeat for at least 30 minutes')
     args = parser.parse_args()
     if args.mixed:
         args.timings = True
@@ -117,7 +120,7 @@ def main():
             raw = timings.swipe_intervals(before[-1], after, discrete=single)
             event = timings.correlate(shell, pid, after, period, before[-1], discrete=single)
             if tracing:
-                record = dict(session=iteration, lap=lap, name=name, intervals_ms=raw, gesture=event, apps=8)
+                record = dict(session=iteration, lap=lap, name=name, intervals_ms=raw, gesture=event, apps=10)
                 with (args.output / 'actions.jsonl').open('a', encoding='utf-8') as output:
                     print(json.dumps(record), file=output)
             else:
@@ -175,7 +178,8 @@ def main():
     cyan = lambda r, g, b: r < 158 and g > 178 and b > 219
 
     def applications():
-        apps = ('clock', 'gallery', 'contacts', 'camera', 'components', 'tutorial', 'store', 'settings') if tracing else ('clock', 'gallery', 'contacts', 'settings')
+        apps = ('clock', 'gallery', 'contacts', 'camera', 'components', 'tutorial', 'store', 'phone', 'messages', 'settings') if tracing else ('clock', 'gallery', 'contacts', 'settings')
+        prompt = lambda r, g, b: 65 < r < 130 and 130 < g < 195 and 160 < b < 220
         for app in apps:
             drawer = action('drawer-' + app, 1.5, 'swipe', 605, 2510, 600, 440, 350, save=None if tracing else 'before-' + app)
             image = open_app(drawer, app, 'switch-' + app)
@@ -195,8 +199,13 @@ def main():
             elif app == 'tutorial':
                 # The lesson owns edge gestures. Test the lesson separately after all switcher cycles.
                 assert count(image, (30, 277, 394, 438), white) > 2900 and count(image, (135, 681, 296, 745), white) > 170
+            elif app == 'phone':
+                assert count(image, (14, 153, 422, 263), cyan) > 1600, 'phone transport warning missing'
+                assert count(image, (140, 398, 290, 582), lambda r, g, b: r < 24 and g < 50 and b < 68) > 27300, 'call history still loading'
+            elif app == 'messages':
+                assert count(image, (14, 191, 405, 503), prompt) > 10500, 'message account prompt missing'
+                assert count(image, (140, 398, 290, 582), prompt) > 1100, 'message prompt incomplete'
             elif app == 'store':
-                prompt = lambda r, g, b: 65 < r < 130 and 130 < g < 195 and 160 < b < 220
                 assert count(image, (231, 71, 420, 135), cyan) > 650, 'store title missing'
                 assert count(image, (68, 282, 363, 398), prompt) > 2000, 'store account prompt missing'
                 assert count(image, (160, 839, 272, 892), white) > 180, 'store retry missing'
@@ -264,14 +273,14 @@ def main():
             applications()
             print('clock, gallery, picture index, People, keyboard and settings reactivation: OK', flush=True)
             if tracing and args.soak and iteration == 5:
-                baseline, initial = soak.sample(APP, shell, expected=20)
+                baseline, initial = soak.sample(APP, shell, expected=25)
                 begin = time.monotonic()
                 with (args.output / 'mixed.jsonl').open('x', encoding='utf-8') as log:
                     print(json.dumps(dict(seconds=0, lap=lap, cpu_seconds=0, **initial)), file=log, flush=True)
                     while time.monotonic() - begin < 1800 or lap < 21:
                         lap += 1
                         applications()
-                        cpu, stats = soak.sample(APP, shell, expected=20)
+                        cpu, stats = soak.sample(APP, shell, expected=25)
                         assert cpu.keys() == baseline.keys(), 'mixed session process set changed'
                         record = dict(seconds=round(time.monotonic() - begin, 2), lap=lap,
                                       cpu_seconds=sum(cpu.values()) - sum(baseline.values()), **stats)
@@ -285,7 +294,7 @@ def main():
                 lesson = action('lesson-start', 1.32, 'tap', 606, 2030)
                 assert count(lesson, (135, 681, 296, 745), white) < 80
                 assert count(lesson, (0, 655, 430, 904), lambda r, g, b: r < 150 and g > 135 and b > 100) > 6000
-                print('Components slider, tutorial, unsigned-in Store and eight retained apps: OK', flush=True)
+                print('Components slider, tutorial, signed-out Store, Phone, Messages and ten retained apps: OK', flush=True)
             tracing = False
         print(f'{iteration}/5 lock, home, drawer, settings, cover: OK; {time.monotonic() - start:.1f}s including waits', flush=True)
         gesture('keyevent', '4')
