@@ -363,7 +363,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             if (desktop) {
                 runOnUiThread(() -> status.setText("正在启动 Sailfish Lipstick…"));
                 float width = screen.bounds.width();
-                if (width > 0) {
+                // Native-resolution clients already have a pixel-calibrated Qt drag threshold.
+                if (width > 0 && width != screen.canvasWidth) {
                     int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
                     env.put("SFOS_DRAG_DISTANCE", Integer.toString(Math.max(1, Math.round(slop * screen.canvasWidth / width))));
                 }
