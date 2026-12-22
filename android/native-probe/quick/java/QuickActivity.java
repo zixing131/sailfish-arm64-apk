@@ -427,7 +427,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                             Log.i(TAG, line + "=" + System.nanoTime());
                         else if (line.startsWith("SFOS_") || deviceChecks || line.startsWith("Wayland client exited: ")
                                 || ((line.contains("org.sailfishos.store.") || line.contains("Store::") || line.contains("qt.network.ssl")
-                                        || line.contains("SignOn") || line.contains("signon"))
+                                        || line.contains("SignOn") || line.contains("signon")
+                                        || line.contains("error while loading") || line.contains("cannot open shared object")
+                                        || line.contains("undefined symbol") || line.contains("is not installed")
+                                        || line.contains("Cannot load") || line.contains("Pragma") || line.contains("file:///"))
                                     && !line.toLowerCase(java.util.Locale.ROOT).contains("token")
                                     && !line.toLowerCase(java.util.Locale.ROOT).contains("password")
                                     && !line.toLowerCase(java.util.Locale.ROOT).contains("bearer")

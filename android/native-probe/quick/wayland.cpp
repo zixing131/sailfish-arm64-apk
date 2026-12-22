@@ -505,7 +505,11 @@ int runQmlApp(QGuiApplication &app, const QString &name, const QString &qmlRelPa
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     QObject::connect(view.engine(), &QQmlEngine::quit, &app, &QCoreApplication::quit);
     view.setSource(QUrl::fromLocalFile(mainQml));
-    if (view.status() == QQuickView::Error) return 17;
+    if (view.status() == QQuickView::Error) {
+        for (const auto &err : view.errors())
+            fprintf(stderr, "SFOS_QML_ERR=%s %s\n", qPrintable(name), qPrintable(err.toString()));
+        return 17;
+    }
     view.showFullScreen();
     fprintf(stderr, "SFOS_QML_APP=%s pid=%lld\n", qPrintable(name), (long long)QCoreApplication::applicationPid());
     return app.exec();

@@ -463,8 +463,8 @@ class InstalledApps final : public QDBusVirtualObject {
             "sailjail", "mapplauncherd", "lipstick", "jolla-settings", "sailfishsilica", "sailfish-content-graphics",
             "nemo-qml-plugin-configuration", "nemo-qml-plugin-connectivity", "nemo-qml-plugin-systemsettings",
             "nemo-qml-plugin-dbus", "nemo-qml-plugin-notifications", "nemo-qml-plugin-time", "nemo-qml-plugin-thumbnailer",
-            "qt5-qtdeclarative-import-localstorageplugin", "qt5-plugin-sqldriver-sqlite", "qt5-qtfeedback",
-            "oneshot", "shadow-utils", "systemd", "coreutils", "glibc", "sailfish-version", "dconf"
+            "qt5-qtdeclarative-import-localstorageplugin", "qt5-plugin-sqldriver-sqlite",
+            "oneshot", "shadow-utils", "systemd", "coreutils", "glibc", "sailfish-version", "dconf", "ca-certificates"
         };
         for (const auto &p : prefixes) if (req.startsWith(p)) return true;
         if (req.startsWith("lib") && req.contains(".so")) {
@@ -638,7 +638,7 @@ class InstalledApps final : public QDBusVirtualObject {
             wf.write((lines.join("\n") + "\n").toLatin1());
     }
 
-    static bool readRpmHeaderTags(const QByteArray &rpm, QString &pkg, QString &ver, QString &arch) {
+    static bool readRpmHeaderTags(const QByteArray &rpm, QString &pkg, QString &ver, QString &arch, QStringList *reqs = nullptr) {
         if (rpm.size() < 112 || readBe32(rpm, 0) != 0xedabeedb) return false;
         auto hdrEnd = [&](int start, bool parse) -> int {
             if (start < 0 || start + 16 > rpm.size() || readBe32(rpm, start) != 0x8eade801 || readBe32(rpm, start + 4) != 0)
@@ -653,6 +653,7 @@ class InstalledApps final : public QDBusVirtualObject {
                     const int e = start + 16 + int(i) * 16;
                     const quint32 tag = readBe32(rpm, e), type = readBe32(rpm, e + 4);
                     const int off = int(readBe32(rpm, e + 8));
+                    const quint32 ecnt = readBe32(rpm, e + 12);
                     if ((type == 6 || type == 9) && off >= 0 && off < int(size)) {
                         const int s = int(store) + off;
                         const int z = rpm.indexOf('\0', s);
@@ -662,6 +663,15 @@ class InstalledApps final : public QDBusVirtualObject {
                             else if (tag == 1001) v = val;
                             else if (tag == 1002) r = val;
                             else if (tag == 1022) arch = val;
+                        }
+                    } else if (reqs && tag == 1049 && type == 8 && off >= 0 && off < int(size)) {
+                        int s = int(store) + off;
+                        for (quint32 k = 0; k < ecnt && s < int(end); ++k) {
+                            const int z = rpm.indexOf('\0', s);
+                            if (z < 0 || z >= int(end)) break;
+                            const QString req = QString::fromUtf8(rpm.mid(s, z - s));
+                            if (!req.isEmpty() && !req.startsWith("rpmlib(")) reqs->append(req);
+                            s = z + 1;
                         }
                     }
                 }
@@ -842,8 +852,16 @@ class InstalledApps final : public QDBusVirtualObject {
                     }
                     out += qml.mid(last);
                     const QString header = "import \"" + QUrl::fromLocalFile(QFileInfo(dst).absolutePath()).toEncoded() + "\"\n";
+                    // Keep QML pragma statements (e.g. pragma Singleton) before any import statement.
+                    static const QRegularExpression pragmaRe("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?");
+                    int insertPos = 0;
+                    auto pi = pragmaRe.globalMatch(out);
+                    while (pi.hasNext()) insertPos = pi.next().capturedEnd();
+                    const QString finalQml = insertPos > 0
+                        ? (out.left(insertPos) + header + out.mid(insertPos))
+                        : (header + out);
                     QFile wf(dst);
-                    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) wf.write((header + out).toUtf8());
+                    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) wf.write(finalQml.toUtf8());
                 } else if (rel == "usr/share/applications/" + appId + ".desktop") {
                     QFile::remove(dst);
                     QFile::copy(src, dst);
@@ -1084,8 +1102,9 @@ public:
                 if (!bus.send(msg.createReply())) return false;
                 if (filePaths.isEmpty()) { failTx(path, PK_ERR_INTERNAL, "Empty RPM file list"); return true; }
                 QTimer::singleShot(0, this, [this, path, filePaths]() {
-                    QList<QByteArray> rpms;
+                    auto rpms = std::make_shared<QList<QByteArray>>();
                     QString mainPkg, ver, arch;
+                    QStringList reqs;
                     qint64 totalBytes = 0;
                     for (const QString &fp : filePaths) {
                         QFile f(fp);
@@ -1099,22 +1118,87 @@ public:
                             failTx(path, PK_ERR_INTERNAL, "RPM file invalid or too large: " + fp);
                             return;
                         }
-                        if (mainPkg.isEmpty() && !readRpmHeaderTags(data, mainPkg, ver, arch)) {
+                        QString p, v, a;
+                        if (!readRpmHeaderTags(data, p, v, a, &reqs)) {
                             failTx(path, PK_ERR_INTERNAL, "Invalid RPM header: " + fp);
                             return;
                         }
-                        rpms.append(data);
+                        if (mainPkg.isEmpty()) { mainPkg = p; ver = v; arch = a; }
+                        rpms->append(data);
                     }
                     if (arch != "aarch64" && arch != "noarch") {
                         failTx(path, PK_ERR_INTERNAL, "Unsupported RPM architecture: " + arch);
                         return;
                     }
-                    fprintf(stderr, "SFOS_PK_INSTALL_FILES=%s ver=%s arch=%s count=%d\n",
-                            qPrintable(mainPkg), qPrintable(ver), qPrintable(arch), rpms.size());
-                    emitPercentage(path, 50);
+                    reqs.removeDuplicates();
+                    QStringList missingReqs;
+                    for (const QString &req : reqs)
+                        if (!shouldSkipReq(req)) missingReqs.append(req);
+                    fprintf(stderr, "SFOS_PK_INSTALL_FILES=%s ver=%s arch=%s count=%d missingReqs=%d\n",
+                            qPrintable(mainPkg), qPrintable(ver), qPrintable(arch), rpms->size(), missingReqs.size());
                     const QString mainId = mainPkg + ";" + ver + ";" + arch + ";local";
-                    emitSignal(path, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(50)});
-                    installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, rpms);
+                    emitPercentage(path, 40);
+                    emitSignal(path, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(40)});
+                    if (missingReqs.isEmpty()) {
+                        installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms);
+                        return;
+                    }
+                    auto resolveAndFinish = [this, path, mainPkg, ver, arch, mainId, rpms, missingReqs](bool, const QString &) {
+                        QStringList depPlan;
+                        QSet<QString> seen{mainPkg};
+                        QStringList queue;
+                        for (const QString &req : missingReqs) {
+                            QString target;
+                            if (repoByName.contains(req)) target = req;
+                            else if (provideToPkg.contains(req)) target = provideToPkg[req];
+                            if (!target.isEmpty() && !seen.contains(target) && !bundledPkgs.contains(target)) {
+                                seen.insert(target);
+                                queue.append(target);
+                            }
+                        }
+                        while (!queue.isEmpty() && depPlan.size() < 20) {
+                            const QString dep = queue.takeFirst();
+                            if (!repoByName.contains(dep)) continue;
+                            depPlan.append(dep);
+                            for (const QString &r : repoByName[dep].requiresList) {
+                                if (shouldSkipReq(r)) continue;
+                                QString t;
+                                if (repoByName.contains(r)) t = r;
+                                else if (provideToPkg.contains(r)) t = provideToPkg[r];
+                                if (!t.isEmpty() && !seen.contains(t) && !bundledPkgs.contains(t)) {
+                                    seen.insert(t);
+                                    queue.append(t);
+                                }
+                            }
+                        }
+                        if (depPlan.isEmpty()) {
+                            installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms);
+                            return;
+                        }
+                        fprintf(stderr, "SFOS_PK_LOCAL_DEPS=%s deps=%s\n", qPrintable(mainPkg), qPrintable(depPlan.join(",")));
+                        auto idx = std::make_shared<int>(0);
+                        auto nextDep = std::make_shared<std::function<void()>>();
+                        *nextDep = [this, path, mainPkg, ver, arch, mainId, rpms, depPlan, idx, nextDep]() {
+                            if (*idx >= depPlan.size()) {
+                                installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms);
+                                return;
+                            }
+                            const auto &dp = repoByName[depPlan[*idx]];
+                            auto *reply = net.get(makeRequest(dp.baseUrl + dp.href + dp.query, dp.useStoreAuth));
+                            connect(reply, &QNetworkReply::finished, this, [this, reply, rpms, idx, nextDep]() {
+                                reply->deleteLater();
+                                if (reply->error() == QNetworkReply::NoError) {
+                                    const QByteArray body = reply->readAll();
+                                    if (body.size() >= 112 && body.size() <= 32 * 1024 * 1024) rpms->append(body);
+                                }
+                                (*idx)++;
+                                (*nextDep)();
+                            });
+                        };
+                        (*nextDep)();
+                    };
+                    if (jollaLoaded) resolveAndFinish(true, {});
+                    else fetchRepo("jolla", jollaBase, QString(), false, false, resolveAndFinish);
                 });
                 return true;
             }

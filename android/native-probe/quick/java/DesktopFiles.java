@@ -126,7 +126,14 @@ final class DesktopFiles {
                             if (!target.startsWith(qmlAppRoot)) throw new IOException("本地应用 QML 导入越界: " + relUnix);
                             imports.appendReplacement(relocated, Matcher.quoteReplacement("import \"" + target.toUri().toASCIIString() + "\""));
                         }
-                        String content = "import \"" + dir + "\"\n" + imports.appendTail(relocated);
+                        String header = "import \"" + dir + "\"\n";
+                        String body = imports.appendTail(relocated).toString();
+                        String content;
+                        var pragma = Pattern.compile("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?").matcher(body);
+                        int insertPos = 0;
+                        while (pragma.find()) insertPos = pragma.end();
+                        if (insertPos > 0) content = body.substring(0, insertPos) + header + body.substring(insertPos);
+                        else content = header + body;
                         Files.write(dst, content.getBytes(StandardCharsets.UTF_8),
                                 java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
                     } else if (relUnix.equals("usr/share/applications/" + info.app + ".desktop")) {
