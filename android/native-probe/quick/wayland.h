@@ -43,5 +43,5 @@ private:
 int runClient();
 #ifdef SFOS_SESSION
 class QGuiApplication;
-int runQmlApp(QGuiApplication &app, const QString &name);
+int runQmlApp(QGuiApplication &app, const QString &name, const QString &qmlRelPath = QString());
 #endif

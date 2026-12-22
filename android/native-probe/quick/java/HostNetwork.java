@@ -167,7 +167,8 @@ final class HostNetwork implements AutoCloseable {
     // 0: no hardware, 1: present but not authorized, 2: off, 3: on.
     static int bluetooth(Context context) {
         if (!context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)) return 0;
-        if (android.os.Build.VERSION.SDK_INT >= 31 && context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+        if (android.os.Build.VERSION.SDK_INT >= 31 && context.getApplicationInfo().targetSdkVersion >= 31
+                && context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
                 != PackageManager.PERMISSION_GRANTED) return 1;
         try {
             var manager = context.getSystemService(BluetoothManager.class);

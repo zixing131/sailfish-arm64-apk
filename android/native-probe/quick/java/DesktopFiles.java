@@ -102,6 +102,95 @@ final class DesktopFiles {
                 (app + "\t" + app + "\t" + version + "\n").getBytes(StandardCharsets.US_ASCII), java.nio.file.StandardOpenOption.APPEND);
     }
 
+    static void bindLocalApp(Path root, LocalRpm.PackageInfo info, Path appRoot) throws IOException {
+        Path srcShare = appRoot.resolve("usr/share");
+        if (Files.isDirectory(srcShare, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            Path qmlAppRoot = root.resolve("usr/share").resolve(info.app);
+            try (var walk = Files.walk(srcShare)) {
+                for (Path src : walk.toList()) {
+                    if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    Path rel = appRoot.relativize(src);
+                    Path dst = root.resolve(rel);
+                    Files.createDirectories(dst.getParent());
+                    String relUnix = rel.toString().replace('\\', '/');
+                    if (Files.isSymbolicLink(src)) {
+                        Files.deleteIfExists(dst);
+                        Files.createSymbolicLink(dst, Files.readSymbolicLink(src));
+                    } else if (relUnix.endsWith(".qml") && relUnix.startsWith("usr/share/" + info.app + "/")) {
+                        String qml = Files.readString(src, StandardCharsets.UTF_8);
+                        String dir = dst.getParent().toUri().toASCIIString();
+                        var imports = LOCAL_IMPORT.matcher(qml);
+                        var relocated = new StringBuffer();
+                        while (imports.find()) {
+                            Path target = dst.getParent().resolve(imports.group(1)).normalize();
+                            if (!target.startsWith(qmlAppRoot)) throw new IOException("本地应用 QML 导入越界: " + relUnix);
+                            imports.appendReplacement(relocated, Matcher.quoteReplacement("import \"" + target.toUri().toASCIIString() + "\""));
+                        }
+                        String content = "import \"" + dir + "\"\n" + imports.appendTail(relocated);
+                        Files.write(dst, content.getBytes(StandardCharsets.UTF_8),
+                                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+                    } else if (relUnix.equals("usr/share/applications/" + info.app + ".desktop")) {
+                        Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    } else {
+                        Files.deleteIfExists(dst);
+                        if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                        else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
+                }
+            }
+        }
+        // Link bundled shared libraries into per-app lib dir so LD_LIBRARY_PATH can load them without clobbering system libs.
+        for (String libDirName : new String[]{"usr/lib64", "usr/lib"}) {
+            Path srcLib = appRoot.resolve(libDirName);
+            if (!Files.isDirectory(srcLib, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+            Path dstLib = Files.createDirectories(root.resolve("local-libs").resolve(info.app));
+            try (var files = Files.list(srcLib)) {
+                for (Path src : files.toList()) {
+                    if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    Path dst = dstLib.resolve(src.getFileName());
+                    Files.deleteIfExists(dst);
+                    if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                    else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+        // Locate highest-resolution icon for Silica theme lookup.
+        Path icon = null;
+        String iconBase = info.iconName.isEmpty() ? info.app : info.iconName;
+        for (String size : new String[]{"172x172", "256x256", "128x128", "108x108", "86x86"}) {
+            for (String ext : new String[]{".png", ".svg"}) {
+                Path candidate = root.resolve("usr/share/icons/hicolor/" + size + "/apps/" + iconBase + ext);
+                if (Files.exists(candidate)) { icon = candidate; break; }
+            }
+            if (icon != null) break;
+        }
+        if (icon != null) {
+            String ext = icon.getFileName().toString().endsWith(".svg") ? ".svg" : ".png";
+            Path themeIcon = root.resolve("usr/share/themes/sailfish-default/silica/z2.0/icons/" + iconBase + ext);
+            Files.createDirectories(themeIcon.getParent());
+            Files.deleteIfExists(themeIcon);
+            if (java.io.File.separatorChar == '/') Files.createSymbolicLink(themeIcon, icon);
+            else Files.copy(icon, themeIcon, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        Path executable = info.mode.equals("elf") ? appRoot.resolve(info.execTarget) : root.resolve("quick");
+        Path binary = root.resolve(info.app);
+        Files.deleteIfExists(binary);
+        if (java.io.File.separatorChar == '/') Files.createSymbolicLink(binary, executable);
+        else Files.copy(executable, binary, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+
+        Path tsv = root.resolve("usr/share/sailfish-native/applications.tsv");
+        var lines = Files.isRegularFile(tsv) ? new java.util.ArrayList<>(Files.readAllLines(tsv, StandardCharsets.US_ASCII))
+                : new java.util.ArrayList<String>();
+        lines.removeIf(l -> l.startsWith(info.app + "\t"));
+        lines.add(info.app + "\t" + info.pkg + "\t" + info.version + "\t" + info.arch);
+        Files.write(tsv, (String.join("\n", lines) + "\n").getBytes(StandardCharsets.US_ASCII),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+
+        Path localTsv = root.resolve("usr/share/sailfish-native/local-apps.tsv");
+        Files.write(localTsv, (info.app + "\t" + info.mode + "\t" + info.execTarget + "\n").getBytes(StandardCharsets.UTF_8),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+    }
+
     static void unpackAccounts(InputStream stream, Path root) throws IOException {
         long budget = 8L << 20;
         byte[] chunk = new byte[65536];
@@ -111,6 +200,11 @@ final class DesktopFiles {
                 if (entry.isDirectory() || name.contains("..") || name.contains("\\") || name.endsWith(".so")
                         || !(name.startsWith("usr/share/accounts/") || name.startsWith("usr/share/libsailfishkeyprovider/")
                             || name.startsWith("usr/share/ssu/") || name.startsWith("etc/ssu/")
+                            || name.startsWith("usr/share/jolla-supported-languages/")
+                            || name.equals("usr/share/zoneinfo/iso3166.tab")
+                            || name.equals("usr/share/zoneinfo/zone.tab")
+                            || name.equals("usr/share/zoneinfo/zone1970.tab")
+                            || name.equals("etc/locale.conf")
                             || name.equals("etc/os-release") || name.equals("etc/hw-release") || name.equals("etc/signond.conf")))
                     throw new IOException("非法账户资源路径: " + name);
                 Path file = root.resolve(name);

@@ -85,7 +85,22 @@ public final class LocalRpmTest {
                 assert Files.isSymbolicLink(stored);
             }
             assert Arrays.equals(rpm, Files.readAllBytes(other));
+
+            // General RPM installer: gzip noarch QML RPM (harbour-geosphere-wetter).
+            var info = LocalRpm.installRpm(home, new ByteArrayInputStream(rpm), null);
+            assert info.app.equals(LocalRpm.APP) && info.arch.equals("noarch") && info.mode.equals("qml");
+            assert LocalRpm.listInstalled(home).size() == 1;
+            assert Files.isRegularFile(LocalRpm.appRoot(home, info.app).resolve(info.execTarget));
+            assert LocalRpm.removeApp(home, info.app);
+            assert LocalRpm.listInstalled(home).isEmpty();
+            // Reject unsupported compressor when no decompressor is supplied.
+            if (args.length > 1) {
+                byte[] zstdRpm = Files.readAllBytes(Paths.get(args[1]));
+                reject(() -> LocalRpm.installRpm(home, new ByteArrayInputStream(zstdRpm), null));
+            }
         } finally {
+            try { LocalRpm.removeApp(home, LocalRpm.APP); } catch (IOException ignored) { }
+            Files.deleteIfExists(LocalRpm.storeDir(home));
             Files.deleteIfExists(stored);
             Files.deleteIfExists(other);
             Files.delete(home);

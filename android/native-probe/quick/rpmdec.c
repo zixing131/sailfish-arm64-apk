@@ -1,0 +1,120 @@
+/* Streaming zstd/xz decompressor for Sailfish local RPM payloads, bounded to 96 MiB output. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    const void *src;
+    size_t size;
+    size_t pos;
+} ZSTD_inBuffer;
+
+typedef struct {
+    void *dst;
+    size_t size;
+    size_t pos;
+} ZSTD_outBuffer;
+
+extern void *ZSTD_createDStream(void);
+extern size_t ZSTD_initDStream(void *zds);
+extern size_t ZSTD_decompressStream(void *zds, ZSTD_outBuffer *output, ZSTD_inBuffer *input);
+extern size_t ZSTD_freeDStream(void *zds);
+extern unsigned ZSTD_isError(size_t code);
+
+typedef struct {
+    const uint8_t *next_in;
+    size_t avail_in;
+    uint64_t total_in;
+    uint8_t *next_out;
+    size_t avail_out;
+    uint64_t total_out;
+    const void *allocator;
+    void *internal;
+    void *reserved_ptr1;
+    void *reserved_ptr2;
+    void *reserved_ptr3;
+    void *reserved_ptr4;
+    uint64_t seek_pos;
+    uint64_t reserved_int2;
+    size_t reserved_int3;
+    size_t reserved_int4;
+    int reserved_enum1;
+    int reserved_enum2;
+} lzma_stream;
+
+extern int lzma_auto_decoder(lzma_stream *strm, uint64_t memlimit, uint32_t flags);
+extern int lzma_code(lzma_stream *strm, int action);
+extern void lzma_end(lzma_stream *strm);
+
+enum { MAX_OUTPUT = 96 * 1024 * 1024, BUF_SIZE = 65536 };
+
+static int write_all(const uint8_t *buf, size_t n, uint64_t *written) {
+    if (*written + n > MAX_OUTPUT) return 0;
+    *written += n;
+    return n == 0 || fwrite(buf, 1, n, stdout) == n;
+}
+
+static int run_zstd(void) {
+    void *ds = ZSTD_createDStream();
+    if (!ds || ZSTD_isError(ZSTD_initDStream(ds))) {
+        if (ds) ZSTD_freeDStream(ds);
+        return 2;
+    }
+    uint8_t inbuf[BUF_SIZE], outbuf[BUF_SIZE];
+    uint64_t written = 0;
+    size_t last = 1;
+    for (;;) {
+        size_t n = fread(inbuf, 1, sizeof(inbuf), stdin);
+        if (n == 0) {
+            if (ferror(stdin)) { ZSTD_freeDStream(ds); return 3; }
+            break;
+        }
+        ZSTD_inBuffer in = { inbuf, n, 0 };
+        while (in.pos < in.size) {
+            ZSTD_outBuffer out = { outbuf, sizeof(outbuf), 0 };
+            last = ZSTD_decompressStream(ds, &out, &in);
+            if (ZSTD_isError(last) || !write_all(outbuf, out.pos, &written)) {
+                ZSTD_freeDStream(ds);
+                return 4;
+            }
+        }
+    }
+    ZSTD_freeDStream(ds);
+    return (last == 0 && fflush(stdout) == 0) ? 0 : 5;
+}
+
+static int run_xz(void) {
+    lzma_stream strm;
+    memset(&strm, 0, sizeof(strm));
+    if (lzma_auto_decoder(&strm, 128ULL * 1024 * 1024, 0x08 /* LZMA_CONCATENATED */) != 0) return 6;
+    uint8_t inbuf[BUF_SIZE], outbuf[BUF_SIZE];
+    uint64_t written = 0;
+    int action = 0; /* LZMA_RUN */
+    for (;;) {
+        if (strm.avail_in == 0 && action == 0) {
+            size_t n = fread(inbuf, 1, sizeof(inbuf), stdin);
+            if (ferror(stdin)) { lzma_end(&strm); return 7; }
+            strm.next_in = inbuf;
+            strm.avail_in = n;
+            if (n == 0) action = 3; /* LZMA_FINISH */
+        }
+        strm.next_out = outbuf;
+        strm.avail_out = sizeof(outbuf);
+        int ret = lzma_code(&strm, action);
+        size_t produced = sizeof(outbuf) - strm.avail_out;
+        if (!write_all(outbuf, produced, &written)) { lzma_end(&strm); return 8; }
+        if (ret == 1 /* LZMA_STREAM_END */) {
+            lzma_end(&strm);
+            return fflush(stdout) == 0 ? 0 : 9;
+        }
+        if (ret != 0 /* LZMA_OK */) { lzma_end(&strm); return 10; }
+    }
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 1;
+    if (strcmp(argv[1], "zstd") == 0) return run_zstd();
+    if (strcmp(argv[1], "xz") == 0 || strcmp(argv[1], "lzma") == 0) return run_xz();
+    return 1;
+}

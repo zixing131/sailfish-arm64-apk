@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent
 WORK = ROOT / '.probe-build'
 ARM64_LIB = 'lib/arm64-v8a/libqemu_probe.so'
 TERMUX = 'https://packages.termux.dev/apt/termux-main/'
-MIN_API = '30'
+MIN_API = '28'
 
 
 sys.path.insert(0, str(ROOT.parent / 'guest'))
@@ -236,7 +236,7 @@ def main():
                           '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n'
                           '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>\n'
                           '    <uses-feature android:name="android.hardware.wifi" android:required="false"/>\n'
-                          '    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>\n'
+                          '    <uses-permission android:name="android.permission.BLUETOOTH"/>\n'
                           '    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>\n'
                           '    <uses-feature android:name="android.hardware.bluetooth" android:required="false"/>\n'
                           '    <uses-permission android:name="android.permission.CAMERA"/>\n'
@@ -276,7 +276,7 @@ def main():
         manifest.write_text(xml, encoding='utf-8')
     run(tool('aapt2'), 'link', '-I', platform, '--manifest', manifest,
         *rename, *resources,
-        '--min-sdk-version', MIN_API, '--target-sdk-version', '36', '-o', 'probe-unsigned.apk')
+        '--min-sdk-version', MIN_API, '--target-sdk-version', '28', '-o', 'probe-unsigned.apk')
     with zipfile.ZipFile(WORK / 'probe-unsigned.apk', 'a') as apk:
         apk.write(WORK / 'classes.dex', 'classes.dex', zipfile.ZIP_DEFLATED)
         if args.vince or args.quick:

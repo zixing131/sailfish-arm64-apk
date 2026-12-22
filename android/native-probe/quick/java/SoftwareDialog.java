@@ -10,12 +10,15 @@ import android.view.ViewTreeObserver;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 final class SoftwareDialog {
     private static final int PICK_RPM = 0x5250;
-    private static final String INFO = "仅支持已批准的 JollaWetter 1.0.3-1.noarch.rpm。\n"
-            + "天气应用会联网获取天气，不读取定位。\n退出并重新打开桌面后生效。卸载保留应用数据。";
+    private static final String INFO = "支持直接安装本地 Sailfish ARM64 (aarch64) 原生软件与纯 QML (noarch) 的 .rpm 安装包（gzip / zstd / xz）。\n"
+            + "安装或卸载后，退出并重新打开桌面即可生效。";
     private static WeakReference<QuickActivity> picker = new WeakReference<>(null);
 
     private SoftwareDialog() {}
@@ -30,22 +33,40 @@ final class SoftwareDialog {
             if (!a.videoForeground() || !unlocked(a) || picker.get() == a) return;
             new Thread(() -> {
                 try {
-                    boolean installed = LocalRpm.installed(a.getFilesDir().toPath());
+                    Path home = a.getFilesDir().toPath();
+                    var list = new ArrayList<>(LocalRpm.listInstalled(home));
+                    if (LocalRpm.installed(home) && list.stream().noneMatch(p -> p.app.equals(LocalRpm.APP))) {
+                        list.add(new LocalRpm.PackageInfo(LocalRpm.APP, LocalRpm.APP, "1.0.3-1", "noarch",
+                                "qml", "usr/share/" + LocalRpm.APP + "/qml/" + LocalRpm.APP + ".qml", "JollaWetter", LocalRpm.APP));
+                    }
                     a.runOnUiThread(() -> {
                         if (!a.videoForeground() || !unlocked(a)) return;
-                        if (installed) confirm(a, null);
-                        else new AlertDialog.Builder(a).setTitle("本地软件 · JollaWetter 未安装")
-                                .setMessage(INFO + "\n选择文件后需手动确认安装。校验失败不会替换原包。")
-                                .setPositiveButton("选择 RPM 文件", (d, which) -> pick(a, (AlertDialog) d))
-                                .setNegativeButton("取消", null).show();
+                        showManager(a, list);
                     });
                 } catch (IOException | SecurityException e) {
                     a.runOnUiThread(() -> {
-                        if (a.videoForeground() && unlocked(a)) notice(a, "无法验证本地软件，原文件未改动。");
+                        if (a.videoForeground() && unlocked(a)) notice(a, "无法读取本地软件列表：" + e.getMessage());
                     });
                 }
             }, "LocalRpmStatus").start();
         });
+    }
+
+    private static void showManager(QuickActivity a, List<LocalRpm.PackageInfo> installed) {
+        var builder = new AlertDialog.Builder(a).setTitle("本地软件 (" + installed.size() + ")");
+        if (installed.isEmpty()) {
+            builder.setMessage(INFO + "\n\n当前未安装本地 RPM 软件。");
+        } else {
+            String[] labels = new String[installed.size()];
+            for (int i = 0; i < installed.size(); i++) {
+                var p = installed.get(i);
+                labels[i] = p.displayName + " (" + p.version + " · " + p.arch + ") — 点击卸载";
+            }
+            builder.setItems(labels, (d, which) -> confirmRemove(a, installed.get(which)));
+        }
+        builder.setPositiveButton("安装本地 RPM", (d, which) -> pick(a, (AlertDialog) d))
+               .setNegativeButton("关闭", null)
+               .show();
     }
 
     private static void notice(QuickActivity a, String message) {
@@ -72,11 +93,10 @@ final class SoftwareDialog {
         Uri uri = data.getData();
         boolean valid = uri != null && "content".equals(uri.getScheme()) && uri.getAuthority() != null
                 && !uri.getAuthority().isEmpty() && data.getClipData() == null;
-        // Android can deliver the picker result before onResume and window focus.
         var decor = a.getWindow().getDecorView();
         Runnable prompt = () -> {
             if (!a.videoForeground() || !unlocked(a)) return;
-            if (valid) confirm(a, uri);
+            if (valid) confirmInstall(a, uri);
             else notice(a, "请选择一个系统文件选择器提供的本地 RPM 文件。");
         };
         if (decor.hasWindowFocus()) decor.post(prompt);
@@ -90,60 +110,79 @@ final class SoftwareDialog {
         return true;
     }
 
-    private static void confirm(QuickActivity a, Uri uri) {
-        boolean install = uri != null;
-        String action = install ? "安装" : "卸载";
-        var dialog = new AlertDialog.Builder(a).setTitle(install ? "安装 JollaWetter？" : "本地软件 · JollaWetter 已安装")
-                .setMessage(INFO + (install ? "\n确认后才会读取并校验所选文件，不覆盖已有安装。" : "\n仅移除已批准的 RPM 文件。"))
-                .setNegativeButton("取消", null).setPositiveButton("确认" + action, null).show();
+    private static void confirmInstall(QuickActivity a, Uri uri) {
+        var dialog = new AlertDialog.Builder(a).setTitle("安装本地 RPM？")
+                .setMessage(INFO + "\n确认后将解析并校验 ARM64/noarch 架构，同名应用将更新。")
+                .setNegativeButton("取消", null).setPositiveButton("确认安装", null).show();
         var button = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         button.setOnClickListener(v -> {
-            // The dialog, not the activity, owns window focus while confirming.
             if (!v.hasWindowFocus() || !unlocked(a)) return;
             button.setEnabled(false);
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
             dialog.setCancelable(false);
-            dialog.setMessage("正在" + action + " JollaWetter…");
+            dialog.setMessage("正在解压并安装 RPM…");
             var active = new AtomicBoolean(true);
             v.getViewTreeObserver().addOnWindowFocusChangeListener(focused -> {
                 if (!focused) active.set(false);
             });
             new Thread(() -> {
-                boolean changed = change(a, uri, active);
+                String msg;
+                try {
+                    var home = a.getFilesDir().toPath();
+                    if (!active.get() || !unlocked(a)) throw new IOException("已取消");
+                    try (var input = a.getContentResolver().openInputStream(uri)) {
+                        if (input == null || !active.get() || !unlocked(a)) throw new IOException("无法读取所选文件");
+                        var info = LocalRpm.installRpm(home, new FilterInputStream(input) {
+                            private int checked(int n) throws IOException {
+                                if (!active.get() || (n < 0 && !unlocked(a))) throw new IOException("安装已中断");
+                                return n;
+                            }
+                            @Override public int read() throws IOException { return checked(super.read()); }
+                            @Override public int read(byte[] b, int off, int len) throws IOException {
+                                return checked(super.read(b, off, len));
+                            }
+                        }, LocalRpm.nativeDecompressor(a));
+                        String kind = info.mode.equals("elf") ? "ARM64 原生程序" : "QML 应用";
+                        msg = "已安装 " + info.displayName + " " + info.version + "（" + kind + "）。\n请退出并重新打开桌面。";
+                    }
+                } catch (IOException | RuntimeException e) {
+                    msg = "安装失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                }
+                final String finalMsg = msg;
                 a.runOnUiThread(() -> {
                     boolean visible = active.get() && v.hasWindowFocus() && unlocked(a);
                     dialog.dismiss();
-                    if (visible) notice(a, changed ? "已" + action + " JollaWetter。请退出并重新打开桌面。"
-                            : action + "失败，未覆盖原包。请检查文件和批准版本。");
+                    if (visible) notice(a, finalMsg);
                 });
-            }, "LocalRpmChange").start();
+            }, "LocalRpmInstall").start();
         });
     }
 
-    private static boolean change(QuickActivity a, Uri uri, AtomicBoolean active) {
-        boolean installed = false;
-        try {
-            var home = a.getFilesDir().toPath();
-            if (!active.get() || !unlocked(a)) return false;
-            if (uri == null) return LocalRpm.remove(home);
-            try (var input = a.getContentResolver().openInputStream(uri)) {
-                if (input == null || !active.get() || !unlocked(a)) return false;
-                // A document provider can block until after the screen locks, even on the final EOF read.
-                LocalRpm.install(home, new FilterInputStream(input) {
-                    private int checked(int n) throws IOException {
-                        if (!active.get() || (n < 0 && !unlocked(a))) throw new IOException();
-                        return n;
-                    }
-                    @Override public int read() throws IOException { return checked(super.read()); }
-                    @Override public int read(byte[] b, int off, int len) throws IOException {
-                        return checked(super.read(b, off, len));
-                    }
+    private static void confirmRemove(QuickActivity a, LocalRpm.PackageInfo info) {
+        var dialog = new AlertDialog.Builder(a).setTitle("卸载 " + info.displayName + "？")
+                .setMessage("包名：" + info.pkg + "\n版本：" + info.version + " (" + info.arch + ")\n卸载将保留应用的用户数据。")
+                .setNegativeButton("取消", null).setPositiveButton("确认卸载", null).show();
+        var button = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        button.setOnClickListener(v -> {
+            if (!v.hasWindowFocus() || !unlocked(a)) return;
+            button.setEnabled(false);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+            dialog.setCancelable(false);
+            dialog.setMessage("正在卸载 " + info.displayName + "…");
+            new Thread(() -> {
+                String msg;
+                try {
+                    boolean ok = LocalRpm.removeApp(a.getFilesDir().toPath(), info.app);
+                    msg = ok ? "已卸载 " + info.displayName + "。请退出并重新打开桌面。" : "未找到可卸载的安装目录。";
+                } catch (IOException | RuntimeException e) {
+                    msg = "卸载失败：" + e.getMessage();
+                }
+                final String finalMsg = msg;
+                a.runOnUiThread(() -> {
+                    dialog.dismiss();
+                    if (a.videoForeground() && unlocked(a)) notice(a, finalMsg);
                 });
-                installed = true;
-            }
-            return true;
-        } catch (IOException | RuntimeException e) {
-            return installed; // Closing the provider after publication cannot undo installation.
-        }
+            }, "LocalRpmRemove").start();
+        });
     }
 }

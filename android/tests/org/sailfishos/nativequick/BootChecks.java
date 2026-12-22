@@ -251,6 +251,29 @@ public final class BootChecks extends DesktopChecks {
             if (!acctOut.contains("SFOS_ACCOUNTS_CHECK=signond-oauth2-password-jolla-ready"))
                 throw new AssertionError("Accounts/SignOn not verified: " + acctOut);
             report.putString("accounts", acctOut.trim());
+            // Verify targetSdk 28 allows executing an ARM64 ELF unpacked into writable files/ and rpmdec works.
+            if (context.getApplicationInfo().targetSdkVersion != 28)
+                throw new AssertionError("expected targetSdkVersion=28, got " + context.getApplicationInfo().targetSdkVersion);
+            File copiedElf = new File(context.getFilesDir(), ".exec-probe-rpmdec");
+            try {
+                Files.copy(new File(dir, "rpmdec").toPath(), copiedElf.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                copiedElf.setExecutable(true, false);
+                var probePb = new ProcessBuilder(new File(dir, "ld-linux-aarch64.so.1").getPath(), "--inhibit-cache",
+                        copiedElf.getPath(), "zstd").directory(dir).redirectErrorStream(true);
+                probePb.environment().clear();
+                probePb.environment().put("LD_LIBRARY_PATH", dir.getPath());
+                // Empty zstd frame (magic 28 b5 2f fd, FHD=0x20 single-segment 1-byte FCS=0, raw empty block 01 00 00).
+                byte[] emptyZstd = new byte[]{0x28, (byte) 0xb5, 0x2f, (byte) 0xfd, 0x20, 0x00, 0x01, 0x00, 0x00};
+                Process p = probePb.start();
+                try (var os = p.getOutputStream()) { os.write(emptyZstd); }
+                byte[] outBytes = p.getInputStream().readAllBytes();
+                if (!p.waitFor(5, TimeUnit.SECONDS) || p.exitValue() != 0 || outBytes.length != 0)
+                    throw new AssertionError("files/ ELF execution failed under targetSdk 28: exit=" + p.exitValue()
+                            + " out=" + new String(outBytes, java.nio.charset.StandardCharsets.UTF_8));
+                report.putString("targetSdk28ElfExec", "verified ARM64 ELF + zstd execution directly from writable files/");
+            } finally {
+                Files.deleteIfExists(copiedElf.toPath());
+            }
             if (transport != null) {
                 state();
                 NetworkChecks.run(getTargetContext(), session, report, transport);

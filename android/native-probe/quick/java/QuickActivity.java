@@ -84,7 +84,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         desktop = getPackageName().equals("org.sailfishos.nativedesktop") || getPackageName().equals("org.sailfishos.nativechecks");
         layout.setFitsSystemWindows(!desktop);
         if (desktop) {
-            if (android.os.Build.VERSION.SDK_INT < 35) getWindow().setDecorFitsSystemWindows(false);
+            if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
             var attrs = getWindow().getAttributes();
             attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             getWindow().setAttributes(attrs);

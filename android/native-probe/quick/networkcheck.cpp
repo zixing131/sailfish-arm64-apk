@@ -129,6 +129,10 @@ int main(int argc, char **argv) {
         // Confirm Jolla provider + jolla-store service + SSU DeviceInfo + storedkeys load cleanly.
         const QString keysPath = QDir::homePath() + "/.local/share/system/privileged/Keys/storedkeys.ini";
         if (!QFile::exists(keysPath)) return 49;
+        QFile iso(QDir::current().absoluteFilePath("usr/share/zoneinfo/iso3166.tab"));
+        QFile zones(QDir::current().absoluteFilePath("usr/share/zoneinfo/zone.tab"));
+        QDir langs(QDir::current().absoluteFilePath("usr/share/jolla-supported-languages"));
+        if (!iso.exists() || !zones.exists() || langs.entryList({"*.conf"}, QDir::Files).size() < 10) return 50;
         QQmlEngine engine;
         QQmlComponent check(&engine);
         check.setData(R"qml(

@@ -23,11 +23,38 @@
 #include <QtQuick/qquickview.h>
 #include <GLES2/gl2.h>
 #endif
+#include <QtCore/qregularexpression.h>
 #include <cstdio>
 
 namespace {
 constexpr int width = 360, height = 56;
 
+struct LocalAppEntry {
+    QString mode;
+    QString target;
+};
+
+const QMap<QString, LocalAppEntry> &localApps() {
+    static QMap<QString, LocalAppEntry> cache;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        QFile f("usr/share/sailfish-native/local-apps.tsv");
+        if (f.open(QIODevice::ReadOnly) && f.size() <= 32768) {
+            const QRegularExpression idRe("\\A[A-Za-z0-9_+.-]+\\z");
+            while (!f.atEnd()) {
+                const auto parts = QString::fromUtf8(f.readLine()).trimmed().split('\t');
+                if (parts.size() != 3) continue;
+                const QString &app = parts[0], &mode = parts[1], &target = parts[2];
+                if (app.startsWith('.') || !idRe.match(app).hasMatch()) continue;
+                if (mode != "elf" && mode != "qml") continue;
+                if (target.contains("..") || target.contains('\\')) continue;
+                cache[app] = {mode, target};
+            }
+        }
+    }
+    return cache;
+}
 
 bool usesContacts(const QString &binary) {
     return binary == "jolla-contacts" || binary == "jolla-messages" || binary == "voicecall-ui";
@@ -38,6 +65,8 @@ QStringList commandFor(const QString &binary) {
     QStringList command{dir.absoluteFilePath("launch-" + binary), "--inhibit-cache"};
     command << dir.absoluteFilePath(binary);
     if (binary == "store-client") command << "show";
+    else if (localApps().contains(binary) && localApps().value(binary).mode == "qml")
+        command << "--qml-app" << binary << localApps().value(binary).target;
     else if (binary == "harbour-geosphere-wetter") command << "--qml-app" << binary;
     return command;
 }
@@ -149,13 +178,31 @@ void configureCommands() {
         return command.join(' ').toUtf8();
     };
     replace(home + "layers/AppLayer.qml", "'/usr/bin/jolla-startupwizard'", "'" + bind("jolla-startupwizard") + "'");
+    // Accounts are configured from Settings or Store; keep first-boot wizard non-blocking.
+    replace("usr/share/jolla-startupwizard/main.qml", "return _createStoreAccountPage()", "return root._pageAfterAccountSetup");
     for (const auto &app : bundled)
         replace(QString("usr/share/applications/%1.desktop").arg(app.binary), QByteArray("Exec=") + app.original,
                 "Exec=" + bind(app.binary));
     for (const auto &app : optionalApps) {
+        if (localApps().contains(app.binary)) continue;
         const QString desktop = QString("usr/share/applications/%1.desktop").arg(app.binary);
         if (!QFileInfo(desktop).isFile() || !QFileInfo(app.binary).isFile()) continue;
         replace(desktop, QByteArray("Exec=") + app.original, "Exec=" + bind(app.binary));
+    }
+    for (auto it = localApps().cbegin(); it != localApps().cend(); ++it) {
+        const QString desktop = QString("usr/share/applications/%1.desktop").arg(it.key());
+        if (!QFileInfo(desktop).isFile() || !QFileInfo(it.key()).isFile()) continue;
+        QFile file(desktop);
+        if (!file.open(QIODevice::ReadOnly)) qFatal("Could not open %s", qPrintable(desktop));
+        QString text = QString::fromUtf8(file.readAll());
+        file.close();
+        const QRegularExpression execRe("(?m)^Exec=[^\\r\\n]*");
+        if (!execRe.match(text).hasMatch()) qFatal("Missing Exec= in %s", qPrintable(desktop));
+        const QString replacement = "Exec=" + QString::fromUtf8(bind(it.key()));
+        text.replace(execRe, replacement);
+        const QByteArray out = text.toUtf8();
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(out) != out.size() || !file.flush())
+            qFatal("Could not configure %s", qPrintable(desktop));
     }
     replace(home + "compositor.qml", "function launch(item, arguments) {\n        launchManager.launch(item, arguments || [])", R"qml(
     property QtObject androidApps: NemoDBus.DBusInterface {
@@ -444,14 +491,17 @@ int runClient() {
 }
 
 #ifdef SFOS_SESSION
-int runQmlApp(QGuiApplication &app, const QString &name) {
-    if (name != "harbour-geosphere-wetter") return 15;
+int runQmlApp(QGuiApplication &app, const QString &name, const QString &qmlRelPath) {
+    const QRegularExpression idRe("\\A[A-Za-z0-9_+.-]+\\z");
+    if (name.startsWith('.') || !idRe.match(name).hasMatch()) return 15;
+    const QString rel = qmlRelPath.isEmpty() ? ("usr/share/" + name + "/qml/" + name + ".qml") : qmlRelPath;
+    if (!rel.startsWith("usr/share/") || !rel.endsWith(".qml") || rel.contains("..") || rel.contains('\\')) return 15;
     app.setApplicationName(name);
     app.setOrganizationName(name);
-    const QString mainQml = QDir::current().absoluteFilePath("usr/share/" + name + "/qml/" + name + ".qml");
+    const QString mainQml = QDir::current().absoluteFilePath(rel);
     if (!QFileInfo(mainQml).isFile()) return 16;
     QQuickView view;
-    view.setTitle("JollaWetter");
+    view.setTitle(name);
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     QObject::connect(view.engine(), &QQmlEngine::quit, &app, &QCoreApplication::quit);
     view.setSource(QUrl::fromLocalFile(mainQml));
@@ -582,6 +632,8 @@ void Session::launch(QProcess &process, const QString &binary) {
     }
     if (binary == "jolla-gallery" && env.contains("SFOS_DEVICE_TESTS"))
         env.insert("HOME", dir.absoluteFilePath("gallery-test"));
+    if (dir.exists("local-libs/" + binary))
+        env.insert("LD_LIBRARY_PATH", env.value("LD_LIBRARY_PATH") + ":" + dir.absoluteFilePath("local-libs/" + binary));
     env.insert("QT_IM_MODULE", "Maliit");
     env.insert("MALIIT_SERVER_ADDRESS", address);
     process.setProcessEnvironment(env);
@@ -604,6 +656,16 @@ bool Session::openApplication(const QString &entry) {
                     && QFileInfo("usr/share/applications/" + entry).isFile()
                     && QFileInfo(app.binary).isFile()) {
                 binary = app.binary;
+                break;
+            }
+        }
+    }
+    if (binary.isEmpty()) {
+        for (auto it = localApps().cbegin(); it != localApps().cend(); ++it) {
+            if (entry == it.key() + ".desktop"
+                    && QFileInfo("usr/share/applications/" + entry).isFile()
+                    && QFileInfo(it.key()).isFile()) {
+                binary = it.key();
                 break;
             }
         }

@@ -75,10 +75,10 @@ bool respond(QQuickItem *root, Session &session) {
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
 #ifdef SFOS_SESSION
-    if (app.arguments().size() == 3 && app.arguments().at(1) == "--qml-app"
-            && app.arguments().at(2) == "harbour-geosphere-wetter"
+    if ((app.arguments().size() == 3 || app.arguments().size() == 4) && app.arguments().at(1) == "--qml-app"
             && qgetenv("WAYLAND_DISPLAY") == "sfos-desktop")
-        return runQmlApp(app, app.arguments().at(2));
+        return runQmlApp(app, app.arguments().at(2),
+                         app.arguments().size() == 4 ? app.arguments().at(3) : QString());
 #endif
     bool client = app.arguments().contains("--client");
     const bool desktop = qEnvironmentVariableIsSet("SFOS_DESKTOP");

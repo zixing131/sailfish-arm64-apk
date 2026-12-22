@@ -107,6 +107,14 @@ final class QuickRuntime {
             try { weather = LocalRpm.assets(context.getFilesDir().toPath()); }
             catch (IOException e) { Log.w(QuickActivity.TAG, "本地 RPM 校验失败，未加载"); }
             if (weather != null) DesktopFiles.bind(root, LocalRpm.APP, "1.0.3-1\tnoarch", root.resolve("quick"), weather);
+            try {
+                for (var local : LocalRpm.listInstalled(context.getFilesDir().toPath())) {
+                    if (local.app.equals(LocalRpm.APP) && weather != null) continue;
+                    DesktopFiles.bindLocalApp(root, local, LocalRpm.appRoot(context.getFilesDir().toPath(), local.app));
+                }
+            } catch (IOException e) {
+                Log.w(QuickActivity.TAG, "加载本地安装软件失败: " + e.getMessage());
+            }
             var xul = root.resolve(DesktopFiles.XUL);
             Files.createSymbolicLink(root.resolve("mozembed"), root.resolve("usr/lib64/mozembedlite"));
             for (String lib : new String[]{"libxul.so", "liblgpllibs.so", "libmozavcodec.so", "libmozavutil.so", "plugin-container"})
