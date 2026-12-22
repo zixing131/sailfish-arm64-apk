@@ -27,6 +27,9 @@ final class QuickRuntime {
         File libraryDirectory = new File(context.getApplicationInfo().nativeLibraryDir);
         if (desktop) {
             DesktopFiles.unpack(context.getAssets().open("desktop.zip"), work.toPath(), libraryDirectory.toPath());
+            try (var accounts = context.getAssets().open("accounts.zip")) {
+                DesktopFiles.unpackAccounts(accounts, work.toPath());
+            } catch (java.io.FileNotFoundException ignored) { }
             Files.createDirectory(work.toPath().resolve("tmp"));
             Files.createSymbolicLink(work.toPath().resolve("etc/profiled"), work.toPath().resolve("usr/share/profiled"));
             var ofono = work.toPath().resolve("etc/ofono");
@@ -80,6 +83,7 @@ final class QuickRuntime {
             if (!name.startsWith("libsf_") || !name.endsWith(".so")) continue;
             String base = name.substring(6, name.length() - 3);
             if (base.equals("dconf")) base = "dconf-cli"; // XDG_RUNTIME_DIR/dconf is the runtime directory.
+            if (base.equals("signond")) base = "signond-bin"; // XDG_RUNTIME_DIR/signond is the runtime socket directory.
             File folder = switch (base) {
                 case "libqtquick2plugin.so" -> module;
                 case "libsfosshm.so" -> integration;
@@ -111,6 +115,45 @@ final class QuickRuntime {
                 Files.createSymbolicLink(root.resolve(asset), xul.resolve(asset));
             for (String lib : new String[]{"libfreebl3", "libfreeblpriv3", "libnssdbm3", "libsoftokn3"})
                 Files.createSymbolicLink(root.resolve(lib + ".chk"), root.resolve("usr/lib64/" + lib + ".chk"));
+            var signonDir = Files.createDirectories(root.resolve("signon"));
+            Files.createDirectories(signonDir.resolve("extensions"));
+            Os.chmod(Files.createDirectories(root.resolve("signond")).toString(), 0700);
+            Os.chmod(Files.createDirectories(root.resolve("signonui")).toString(), 0700);
+            for (String plugin : new String[]{"liboauth2plugin.so", "libpasswordplugin.so"}) {
+                if (Files.exists(root.resolve(plugin), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    Files.createSymbolicLink(signonDir.resolve(plugin), root.resolve(plugin));
+            }
+            if (Files.exists(root.resolve("signonpluginwrap"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                var bin = Files.createDirectories(root.resolve("bin"));
+                Files.createSymbolicLink(bin.resolve("signonpluginprocess"), root.resolve("signonpluginwrap"));
+            }
+            boolean daily = "org.sailfishos.nativedesktop".equals(context.getPackageName()) && !QuickActivity.deviceChecks;
+            var homePath = context.getFilesDir().toPath();
+            var machineFile = daily ? homePath.resolve(".local/share/sailfish-native/machine-id") : root.resolve("machine-id.txt");
+            if (!Files.isRegularFile(machineFile)) {
+                Files.createDirectories(machineFile.getParent());
+                byte[] random = new byte[16];
+                new java.security.SecureRandom().nextBytes(random);
+                var hex = new StringBuilder(33);
+                for (byte b : random) hex.append(String.format(java.util.Locale.ROOT, "%02x", b));
+                hex.append('\n');
+                Files.write(machineFile, hex.toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                Os.chmod(machineFile.toString(), 0600);
+            }
+            Files.createDirectories(root.resolve("etc"));
+            Files.createDirectories(root.resolve("var/lib/dbus"));
+            for (String link : new String[]{"etc/machine-id", "etc/unique-id", "var/lib/dbus/machine-id"}) {
+                var dst = root.resolve(link);
+                if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.createSymbolicLink(dst, machineFile);
+            }
+            var defaultKeys = root.resolve("usr/share/libsailfishkeyprovider/storedkeys.ini");
+            if (Files.isRegularFile(defaultKeys)) {
+                var keysDir = Files.createDirectories(homePath.resolve(".local/share/system/privileged/Keys"));
+                Os.chmod(keysDir.toString(), 0700);
+                var storedKeys = keysDir.resolve("storedkeys.ini");
+                if (!Files.exists(storedKeys, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    Files.copy(defaultKeys, storedKeys);
+            }
         }
         var pb = new ProcessBuilder(new File(work, "ld-linux-aarch64.so.1").getPath(),
             "--inhibit-cache", new File(work, "quick").getPath()).directory(work);
@@ -152,6 +195,22 @@ final class QuickRuntime {
             env.put("XDG_CONFIG_HOME", context.getFilesDir() + "/.config");
             env.put("XDG_DATA_HOME", context.getFilesDir() + "/.local/share");
             env.put("XDG_CACHE_HOME", context.getCacheDir().getPath());
+            boolean daily = "org.sailfishos.nativedesktop".equals(context.getPackageName()) && !QuickActivity.deviceChecks;
+            var homePath = context.getFilesDir().toPath();
+            var accountsDir = daily ? Files.createDirectories(homePath.resolve(".config/libaccounts-glib")) : work.toPath().resolve("store-data");
+            var ssoDir = daily ? Files.createDirectories(homePath.resolve(".config/signond")) : Files.createDirectories(work.toPath().resolve("signon-data"));
+            Os.chmod(accountsDir.toString(), 0700);
+            Os.chmod(ssoDir.toString(), 0700);
+            env.put("ACCOUNTS", accountsDir.toString());
+            env.put("AG_PROVIDERS", work + "/usr/share/accounts/providers");
+            env.put("AG_SERVICES", work + "/usr/share/accounts/services");
+            env.put("AG_SERVICE_TYPES", work + "/usr/share/accounts/service_types");
+            env.put("SSO_STORAGE_PATH", ssoDir.toString());
+            env.put("SSO_PLUGINS_DIR", work + "/signon");
+            env.put("SSO_EXTENSIONS_DIR", work + "/signon/extensions");
+            env.put("SSO_CONFIG_FILE_DIR", work + "/etc");
+            env.put("SSU_SANDBOX_DIR", work.getPath());
+            env.put("PATH", work + "/bin");
             env.put("GIO_EXTRA_MODULES", gio.getPath());
             env.put("QT_LOGGING_TO_CONSOLE", "1");
             var profile = new File(work, "profile");

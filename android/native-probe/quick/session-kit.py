@@ -120,7 +120,9 @@ def main():
     programs = PROGRAMS
     if args.desktop:
         programs += ('usr/libexec/dconf-service', 'usr/bin/dconf', 'usr/bin/timed', 'usr/bin/profiled', 'usr/sbin/ofonod',
-                     'usr/bin/fileoperationsd', 'usr/bin/jolla-startupwizard', 'usr/bin/maliit-server',
+                     'usr/bin/fileoperationsd', 'usr/bin/signond', 'usr/bin/jolla-signon-ui', 'usr/bin/signonpluginprocess',
+                     'usr/lib64/signon/liboauth2plugin.so', 'usr/lib64/signon/libpasswordplugin.so',
+                     'usr/bin/jolla-startupwizard', 'usr/bin/maliit-server',
                      'usr/libexec/mission-control-5', 'usr/bin/commhistoryd', 'usr/bin/voicecall-manager',
                      'usr/lib64/tinysparql-3.0/libtracker-parser-libicu.so',
                      'usr/lib64/gio/modules/libdconfsettings.so', 'usr/bin/pulseaudio', 'usr/bin/pacat', 'usr/bin/curl')

@@ -559,9 +559,11 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("SFOS_CONTACTS_IPC", "1");
     }
     if (binary == "store-client") {
-        env.insert("ACCOUNTS", dir.absoluteFilePath("store-data"));
+        // Keep QuickRuntime's persistent ACCOUNTS in daily builds; fallback to isolated store-data if unset.
+        if (!env.contains("ACCOUNTS")) env.insert("ACCOUNTS", dir.absoluteFilePath("store-data"));
         env.insert("AG_PROVIDERS", dir.absoluteFilePath("usr/share/accounts/providers"));
         env.insert("AG_SERVICES", dir.absoluteFilePath("usr/share/accounts/services"));
+        env.insert("AG_SERVICE_TYPES", dir.absoluteFilePath("usr/share/accounts/service_types"));
     }
     if (binary == "sailfish-browser") {
         // Gecko 115 crashes while opening its separate web surface with the ANGLE Wayland backend.

@@ -240,6 +240,8 @@ bool SessionBus::start() {
             "<allow own=\"org.freedesktop.Telepathy.Client.qmlmessages\"/><allow own=\"org.nemomobile.CommHistory\"/>"
             "<allow own=\"org.nemomobile.AccountPresence\"/><allow own=\"org.nemomobile.MmsHandler\"/>"
             "<allow own=\"org.ofono.SmartMessagingAgent\"/><allow own=\"org.nemomobile.FileOperations\"/>"
+            "<allow own=\"com.google.code.AccountsSSO.SingleSignOn\"/><allow own=\"com.nokia.singlesignonui\"/>"
+            "<allow own_prefix=\"com.google.code.AccountsSSO.Accounts\"/>"
             "<allow own=\"org.nemomobile.voicecall\"/><allow own=\"com.jolla.voicecall.ui\"/><allow own=\"org.sailfishos.Messages\"/>"
             "<allow own=\"com.nokia.time\"/><allow own=\"com.nokia.voland\"/><allow own=\"com.nokia.profiled\"/>"
             "<allow own=\"org.freedesktop.Tracker3.Miner.Files\"/><allow own=\"com.jolla.contacts.ui\"/>"
@@ -252,17 +254,21 @@ bool SessionBus::start() {
             "<deny send_path=\"/com/nokia/time\" send_member=\"wall_clock_settings\"/></policy>");
     }
     const QByteArray deviceXml = xml;
-    if (qEnvironmentVariableIsSet("SFOS_DESKTOP") && dir.exists("fileoperationsd")) {
-        if (!dir.mkpath("dbus-services")) return false;
-        const auto serviceDir = dir.absoluteFilePath("dbus-services").toUtf8();
-        QFile svc(dir.absoluteFilePath("dbus-services/org.nemomobile.FileOperations.service"));
-        const QByteArray body = "[D-BUS Service]\nName=org.nemomobile.FileOperations\nExec="
-                + dir.absoluteFilePath("ld-linux-aarch64.so.1").toUtf8() + " --inhibit-cache "
-                + dir.absoluteFilePath("fileoperationsd").toUtf8() + "\n";
-        if (!svc.open(QIODevice::WriteOnly | QIODevice::Truncate) || svc.write(body) != body.size() || !svc.flush())
+    if (qEnvironmentVariableIsSet("SFOS_DESKTOP")) {
+        auto addService = [&](const QString &serviceName, const QString &binary) {
+            if (!dir.exists(binary)) return true;
+            if (!dir.mkpath("dbus-services")) return false;
+            QFile svc(dir.absoluteFilePath("dbus-services/" + serviceName + ".service"));
+            const QByteArray body = "[D-BUS Service]\nName=" + serviceName.toUtf8() + "\nExec="
+                    + dir.absoluteFilePath("ld-linux-aarch64.so.1").toUtf8() + " --inhibit-cache "
+                    + dir.absoluteFilePath(binary).toUtf8() + "\n";
+            return svc.open(QIODevice::WriteOnly | QIODevice::Truncate) && svc.write(body) == body.size() && svc.flush();
+        };
+        if (!addService("org.nemomobile.FileOperations", "fileoperationsd")
+                || !addService("com.google.code.AccountsSSO.SingleSignOn", "signond-bin"))
             return false;
-        svc.close();
-        xml.replace("</busconfig>", "<servicedir>" + serviceDir + "</servicedir></busconfig>");
+        if (dir.exists("dbus-services"))
+            xml.replace("</busconfig>", "<servicedir>" + dir.absoluteFilePath("dbus-services").toUtf8() + "</servicedir></busconfig>");
     }
     auto writeConfig = [](const QString &name, const QByteArray &data) {
         QFile f(name);

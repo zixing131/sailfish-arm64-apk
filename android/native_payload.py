@@ -111,6 +111,10 @@ MEECALC_ELF_SHA256 = '7f18911d67a5d23a077df17312e9e460302ee5821514d66e538c133eef
 MEECALC_ASSETS_SHA256 = '4ebc8ffd1c377874047d2af5ead31c79ddffe66af2a40e5f166a95b28296b01f'
 FILEOPERATIONS = 'fileoperationsd'
 FILEOPERATIONS_SHA256 = '8f7e78623ea962b68353ce5dc9fdf57154a5c93692b3d44f0522b10880be2054'
+SIGNON_BINS = ('signond', 'jolla-signon-ui', 'signonpluginprocess', 'signonpluginwrap',
+               'liboauth2plugin.so', 'libpasswordplugin.so',
+               'libsignon-extension.so.1', 'libsignon-plugins.so.1', 'libsignon-plugins-common.so.1',
+               'libjollasignontrampolineservice-qt5.so.0')
 XUL = 'usr/lib64/xulrunner-qt5-115.40.0/'
 XUL_ELF = ('libxul.so', 'liblgpllibs.so', 'libmozavcodec.so', 'libmozavutil.so', 'plugin-container')
 WEB_QML = ('usr/lib64/qt5/qml/Qt5Mozilla/', 'usr/lib64/qt5/qml/Sailfish/WebView/', 'usr/lib64/qt5/qml/Sailfish/WebEngine/')
@@ -246,13 +250,16 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.write(src / 'Main.qml', 'assets/Main.qml')
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
         if (quick / 'desktop.zip').is_file():
-            for name in (*APPS, MEECALC, FILEOPERATIONS, 'lipstick', 'maliit-server', 'ofonod', 'mission-control-5', 'commhistoryd', 'voicecall-manager', 'contacts-init',
+            for name in (*APPS, MEECALC, FILEOPERATIONS, *SIGNON_BINS, 'lipstick', 'maliit-server', 'ofonod', 'mission-control-5', 'commhistoryd', 'voicecall-manager', 'contacts-init',
                          SAILFISHAPP, 'libvoicecall.so.1', 'libmission-control-plugins.so.0', 'libtelepathy-glib.so.0', 'libdbus-glib-1.so.2',
                          'libmaliit-plugins.so.2', 'libsfoscontacts.so', 'timed', 'libiodata-qt5.so.0', 'profiled',
                          'dbus-daemon', 'pictures', 'libtracker-parser-libicu.so', 'libsfosdata.so', 'libsfoscamera.so', 'libnss_sfos.so.2',
                          'pulseaudio', 'module-pipe-sink.so', 'module-native-protocol-unix.so', 'pacat'):
                 if not (quick / 'lib' / name).is_file():
                     raise ValueError(f'incomplete desktop kit: missing {name}')
+            if not (quick / 'accounts.zip').is_file():
+                raise ValueError('incomplete desktop kit: missing accounts.zip')
+            apk.write(quick / 'accounts.zip', 'assets/accounts.zip', zipfile.ZIP_STORED)
             framework = quick / 'lib' / SAILFISHAPP
             if framework.is_symlink() or hashlib.sha256(framework.read_bytes()).hexdigest() != SAILFISHAPP_SHA256:
                 raise ValueError(f'unexpected desktop library: {SAILFISHAPP}')

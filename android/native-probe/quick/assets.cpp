@@ -46,6 +46,10 @@ struct PathMap {
         if (path.startsWith("/usr/share/") || path.startsWith("/usr/lib64/qt5/")
                 || path.startsWith("/usr/lib64/maliit/"))
             return root + path;
+        if (path == "/etc/os-release" || path == "/etc/hw-release" || path == "/etc/machine-id"
+                || path == "/etc/unique-id" || path == "/etc/signond.conf"
+                || path == "/var/lib/dbus/machine-id" || path.startsWith("/etc/ssu/"))
+            return root + path;
         if (!argShare.isEmpty() && path.startsWith(argShare))
             return root + "/usr/share/" + path.mid(argShare.size());
         return {};

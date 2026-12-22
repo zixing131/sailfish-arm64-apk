@@ -103,6 +103,37 @@ public final class DesktopFilesTest {
                 assert Files.readString(addonRoot.resolve("usr/share/sailfish-native/applications.tsv"))
                         .contains("harbour-meecalc\tharbour-meecalc\t1.0.10-1.3.1.jolla\taarch64\n");
             }
+            var acctRoot = Files.createTempDirectory(base, "accounts");
+            Files.createDirectories(acctRoot.resolve("usr/share/accounts/providers"));
+            Files.writeString(acctRoot.resolve("usr/share/accounts/providers/jolla.provider"), "<tag>user-group:old</tag>");
+            var acctZip = new ByteArrayOutputStream();
+            try (var z = new ZipOutputStream(acctZip)) {
+                z.putNextEntry(new ZipEntry("usr/share/accounts/providers/jolla.provider"));
+                z.write("<provider id=\"jolla\"><tags><tag>user-group:account-jolla</tag><tag>keep</tag></tags></provider>".getBytes(StandardCharsets.UTF_8));
+                z.putNextEntry(new ZipEntry("usr/share/accounts/ui/jolla.qml"));
+                z.write("import \"sub\"\nItem {}".getBytes(StandardCharsets.UTF_8));
+                z.putNextEntry(new ZipEntry("etc/os-release"));
+                z.write("VERSION_ID=5.2.0.22\n".getBytes(StandardCharsets.UTF_8));
+                z.putNextEntry(new ZipEntry("etc/signond.conf"));
+                z.write("[General]\n".getBytes(StandardCharsets.UTF_8));
+                z.putNextEntry(new ZipEntry("usr/share/libsailfishkeyprovider/storedkeys.ini"));
+                z.write("[jolla]\n".getBytes(StandardCharsets.UTF_8));
+            }
+            DesktopFiles.unpackAccounts(new ByteArrayInputStream(acctZip.toByteArray()), acctRoot);
+            String jollaXml = Files.readString(acctRoot.resolve("usr/share/accounts/providers/jolla.provider"));
+            assert !jollaXml.contains("user-group:") && jollaXml.contains("<tag>keep</tag>");
+            assert Files.readString(acctRoot.resolve("usr/share/accounts/ui/jolla.qml"))
+                    .contains(acctRoot.resolve("usr/share/accounts/ui/sub").toUri().toASCIIString());
+            assert Files.readString(acctRoot.resolve("etc/os-release")).contains("5.2.0.22");
+            var badAcct = new ByteArrayOutputStream();
+            try (var z = new ZipOutputStream(badAcct)) {
+                z.putNextEntry(new ZipEntry("usr/bin/untrusted"));
+                z.write("bad".getBytes(StandardCharsets.UTF_8));
+            }
+            try {
+                DesktopFiles.unpackAccounts(new ByteArrayInputStream(badAcct.toByteArray()), Files.createTempDirectory(base, "badacct"));
+                throw new AssertionError("disallowed accounts entry");
+            } catch (IOException expected) { }
         } finally {
             try (var tree = Files.walk(base)) {
                 for (var p : tree.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p);

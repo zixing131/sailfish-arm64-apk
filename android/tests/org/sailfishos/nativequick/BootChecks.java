@@ -240,6 +240,17 @@ public final class BootChecks extends DesktopChecks {
             if (!fileopsOut.contains("SFOS_FILEOPS_CHECK=on-demand-verified"))
                 throw new AssertionError("on-demand fileoperationsd not verified: " + fileopsOut);
             report.putString("fileOperations", "on-demand D-Bus activation, owner PID, introspection and isolated Copy/Rename/Delete verified");
+            var acct = new ProcessBuilder(new File(dir, "ld-linux-aarch64.so.1").getPath(), "--inhibit-cache",
+                    new File(dir, "networkcheck").getPath(), "--accounts-test").directory(dir).redirectErrorStream(true);
+            acct.environment().clear();
+            acct.environment().putAll(session.environment());
+            acct.environment().put("SFOS_DEVICE_TESTS", "1");
+            acct.environment().put("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + dir.getCanonicalPath() + "/device-bus");
+            acct.environment().put("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + dir.getCanonicalPath() + "/user-bus");
+            String acctOut = execute(acct, null, "accounts-test");
+            if (!acctOut.contains("SFOS_ACCOUNTS_CHECK=signond-oauth2-password-jolla-ready"))
+                throw new AssertionError("Accounts/SignOn not verified: " + acctOut);
+            report.putString("accounts", acctOut.trim());
             if (transport != null) {
                 state();
                 NetworkChecks.run(getTargetContext(), session, report, transport);

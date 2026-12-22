@@ -102,6 +102,69 @@ final class DesktopFiles {
                 (app + "\t" + app + "\t" + version + "\n").getBytes(StandardCharsets.US_ASCII), java.nio.file.StandardOpenOption.APPEND);
     }
 
+    static void unpackAccounts(InputStream stream, Path root) throws IOException {
+        long budget = 8L << 20;
+        byte[] chunk = new byte[65536];
+        try (var zip = new ZipInputStream(new BufferedInputStream(stream))) {
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                String name = entry.getName();
+                if (entry.isDirectory() || name.contains("..") || name.contains("\\") || name.endsWith(".so")
+                        || !(name.startsWith("usr/share/accounts/") || name.startsWith("usr/share/libsailfishkeyprovider/")
+                            || name.startsWith("usr/share/ssu/") || name.startsWith("etc/ssu/")
+                            || name.equals("etc/os-release") || name.equals("etc/hw-release") || name.equals("etc/signond.conf")))
+                    throw new IOException("非法账户资源路径: " + name);
+                Path file = root.resolve(name);
+                boolean provider = name.endsWith(".provider") && name.startsWith("usr/share/accounts/providers/");
+                if (!provider && Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                Files.createDirectories(file.getParent());
+                try (var out = provider
+                        ? Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)
+                        : Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE_NEW)) {
+                    if (provider) {
+                        var bytes = new java.io.ByteArrayOutputStream();
+                        for (int n; (n = zip.read(chunk)) != -1;) {
+                            budget -= n;
+                            if (budget < 0 || bytes.size() + n > 512 * 1024) throw new IOException("账户配置过大");
+                            bytes.write(chunk, 0, n);
+                        }
+                        // Android runs as a single app UID without Sailfish /etc/group multi-user groups.
+                        String xml = new String(bytes.toByteArray(), StandardCharsets.UTF_8)
+                                .replaceAll("<tag>\\s*user-group:[^<]+</tag>", "")
+                                .replaceAll("<tags>\\s*</tags>", "");
+                        out.write(xml.getBytes(StandardCharsets.UTF_8));
+                        continue;
+                    }
+                    if (name.endsWith(".qml") && name.startsWith("usr/share/accounts/ui/")) {
+                        String dir = file.getParent().toUri().toASCIIString();
+                        out.write(("import \"" + dir + "\"\n").getBytes(StandardCharsets.UTF_8));
+                        var bytes = new java.io.ByteArrayOutputStream();
+                        for (int n; (n = zip.read(chunk)) != -1;) {
+                            budget -= n;
+                            if (budget < 0 || bytes.size() + n > 512 * 1024) throw new IOException("账户 QML 过大");
+                            bytes.write(chunk, 0, n);
+                        }
+                        String qml = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                        var imports = LOCAL_IMPORT.matcher(qml);
+                        var relocated = new StringBuffer();
+                        Path uiRoot = root.resolve("usr/share/accounts/ui");
+                        while (imports.find()) {
+                            Path path = file.getParent().resolve(imports.group(1)).normalize();
+                            if (!path.startsWith(uiRoot)) throw new IOException("账户 QML 导入越界: " + name);
+                            imports.appendReplacement(relocated, Matcher.quoteReplacement("import \"" + path.toUri().toASCIIString() + "\""));
+                        }
+                        out.write(imports.appendTail(relocated).toString().getBytes(StandardCharsets.UTF_8));
+                        continue;
+                    }
+                    for (int n; (n = zip.read(chunk)) != -1;) {
+                        budget -= n;
+                        if (budget < 0) throw new IOException("账户资源过大");
+                        out.write(chunk, 0, n);
+                    }
+                }
+            }
+        }
+    }
+
     static void unpack(InputStream stream, Path root, Path libraries) throws IOException {
         extract(stream, root, libraries, null);
         for (String path : new String[]{"lipstick-jolla-home-qt5/compositor.qml", "lipstick-jolla-home-qt5/main.qml",

@@ -25,6 +25,7 @@
 | 服务 / 进程 | 总线名 | 行为与验证说明 |
 |---|---|---|
 | `fileoperationsd` | `org.nemomobile.FileOperations` | 会话总线 `<servicedir>` 按需激活，闲置后按原版 linger 定时器自动退出；**不计入常驻进程数**。已通过私有临时目录验证按需拉起、所有者 PID、内省接口及 `Copy`/`Rename`/`Delete`。 |
+| `signond`（+ `signonpluginprocess` / `liboauth2plugin` / `libpasswordplugin`） | `com.google.code.AccountsSSO.SingleSignOn` | 会话总线 `<servicedir>` 按需激活（符号链接 `signond-bin` 让出 `$XDG_RUNTIME_DIR/signond/` socket 目录）；通过静态跳板 `signonpluginwrap` 挂载 glibc `signonpluginprocess` 加载原版 `oauth2` / `password` 插件。配合 `accounts.zip`（Jolla provider/service/UI、SSU 配置、设备标识与 `storedkeys.ini`），日常版持久化到私有 `.config/{libaccounts-glib,signond}`，测试包严格隔离在临时目录。 |
 
 ## 3. Android 宿主桥接的最小 D-Bus 等价实现
 

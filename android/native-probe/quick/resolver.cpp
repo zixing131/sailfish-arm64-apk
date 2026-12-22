@@ -124,3 +124,7 @@ extern "C" nss_status _nss_sfos_gethostbyname_r(const char *name, hostent *out, 
         size_t size, int *err, int *herr) {
     return _nss_sfos_gethostbyname2_r(name, AF_INET, out, buffer, size, err, herr);
 }
+
+__attribute__((constructor)) static void enableSfosResolver() {
+    if (getenv("SFOS_RESOLVER")) __nss_configure_lookup("hosts", "sfos");
+}

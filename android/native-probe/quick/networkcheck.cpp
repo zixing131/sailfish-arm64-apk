@@ -99,6 +99,72 @@ int main(int argc, char **argv) {
         printf("SFOS_FILEOPS_CHECK=on-demand-verified pid=%u\n", pid.value());
         return 0;
     }
+    if (argc == 2 && QByteArray(argv[1]) == "--accounts-test" && qgetenv("SFOS_DEVICE_TESTS") == "1") {
+        qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + QDir::current().absoluteFilePath("user-bus").toUtf8());
+        auto bus = QDBusConnection::sessionBus();
+        const QString sso = "com.google.code.AccountsSSO.SingleSignOn";
+        const QString ssoPath = "/com/google/code/AccountsSSO/SingleSignOn";
+        if (!bus.isConnected() || bus.interface()->isServiceRegistered(sso).value()) return 42;
+        QDBusReply<QStringList> methods = bus.call(QDBusMessage::createMethodCall(sso, ssoPath,
+                sso + ".AuthService", "queryMethods"), QDBus::Block, 8000);
+        if (!methods.isValid() || !methods.value().contains("oauth2") || !methods.value().contains("password")) {
+            fprintf(stderr, "SFOS_ACCOUNTS_ERR=methods valid=%d err=%s list=%s\n", int(methods.isValid()),
+                    qPrintable(methods.error().message()), qPrintable(methods.value().join(",")));
+            return 43;
+        }
+        auto mechCall = QDBusMessage::createMethodCall(sso, ssoPath, sso + ".AuthService", "queryMechanisms");
+        mechCall << QStringLiteral("oauth2");
+        QDBusReply<QStringList> mechs = bus.call(mechCall, QDBus::Block, 6000);
+        if (!mechs.isValid() || !mechs.value().contains("web_server")) {
+            fprintf(stderr, "SFOS_ACCOUNTS_ERR=mechs valid=%d err=%s list=%s\n", int(mechs.isValid()),
+                    qPrintable(mechs.error().message()), qPrintable(mechs.value().join(",")));
+            return 44;
+        }
+        const auto pid = bus.interface()->servicePid(sso);
+        if (!pid.isValid() || pid.value() == 0) return 45;
+        QFile osRel(QDir::current().absoluteFilePath("etc/os-release"));
+        QFile mid(QDir::current().absoluteFilePath("etc/machine-id"));
+        if (!osRel.open(QIODevice::ReadOnly) || !osRel.readAll().contains("5.2.0.22")) return 46;
+        if (!mid.open(QIODevice::ReadOnly) || mid.readAll().trimmed().size() != 32) return 47;
+        // Confirm Jolla provider + jolla-store service + SSU DeviceInfo + storedkeys load cleanly.
+        const QString keysPath = QDir::homePath() + "/.local/share/system/privileged/Keys/storedkeys.ini";
+        if (!QFile::exists(keysPath)) return 49;
+        QQmlEngine engine;
+        QQmlComponent check(&engine);
+        check.setData(R"qml(
+            import QtQml 2.2
+            import Sailfish.Accounts 1.0
+            import Sailfish.Policy 1.0
+            import Nemo.Ssu 1.1
+            QtObject {
+                property AccountManager mgr: AccountManager {}
+                property var providers: mgr.providerNames
+                property var services: mgr.serviceNames
+                property var jolla: mgr.provider("jolla")
+                property var storeSvc: mgr.service("jolla-store")
+                readonly property string jollaName: jolla ? (jolla.name || "") : ""
+                readonly property string storeName: storeSvc ? (storeSvc.name || "") : ""
+                readonly property bool policyOk: AccessPolicy.accountCreationEnabled
+                readonly property bool ok: jollaName === "jolla" && storeName === "jolla-store" && policyOk
+                readonly property string model: DeviceInfo.deviceModel()
+            }
+        )qml", QUrl());
+        std::unique_ptr<QObject> obj(check.create());
+        if (!obj || !obj->property("ok").toBool()) {
+            fprintf(stderr, "SFOS_ACCOUNTS_ERR=qml err=%s providers=%s services=%s jolla=%s store=%s model=%s\n",
+                    qPrintable(check.errorString()),
+                    obj ? qPrintable(obj->property("providers").toStringList().join(",")) : "",
+                    obj ? qPrintable(obj->property("services").toStringList().join(",")) : "",
+                    obj ? qPrintable(obj->property("jollaName").toString()) : "",
+                    obj ? qPrintable(obj->property("storeName").toString()) : "",
+                    obj ? qPrintable(obj->property("model").toString()) : "");
+            return 48;
+        }
+        printf("SFOS_ACCOUNTS_CHECK=signond-oauth2-password-jolla-ready pid=%u methods=%s mechs=%s model=%s\n",
+               pid.value(), qPrintable(methods.value().join(",")), qPrintable(mechs.value().join(",")),
+               qPrintable(obj->property("model").toString()));
+        return 0;
+    }
     if (argc != 1 || !configureNetwork()) return 1;
     qputenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + QDir::current().absoluteFilePath("device-bus").toUtf8());
     qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + QDir::current().absoluteFilePath("user-bus").toUtf8());
