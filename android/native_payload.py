@@ -111,7 +111,7 @@ MEECALC_ELF_SHA256 = '7f18911d67a5d23a077df17312e9e460302ee5821514d66e538c133eef
 MEECALC_ASSETS_SHA256 = '4ebc8ffd1c377874047d2af5ead31c79ddffe66af2a40e5f166a95b28296b01f'
 FILEOPERATIONS = 'fileoperationsd'
 FILEOPERATIONS_SHA256 = '8f7e78623ea962b68353ce5dc9fdf57154a5c93692b3d44f0522b10880be2054'
-SIGNON_BINS = ('signond', 'jolla-signon-ui', 'signonpluginprocess', 'signonpluginwrap',
+SIGNON_BINS = ('signond', 'jolla-signon-ui', 'signonpluginprocess', 'signonpluginwrap', 'libsfosnet.so',
                'liboauth2plugin.so', 'libpasswordplugin.so',
                'libsignon-extension.so.1', 'libsignon-plugins.so.1', 'libsignon-plugins-common.so.1',
                'libjollasignontrampolineservice-qt5.so.0')
@@ -331,6 +331,14 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
             if binary.count(old) != 1:
                 raise ValueError('unexpected TinySPARQL parser path')
             binary = binary.replace(old, b'./%s\0'.ljust(len(old), b'\0'))
+        if name == 'libssusysinfo.so.1' and quick and (quick / 'desktop.zip').is_file():
+            # libssusysinfo reads release and board files via POSIX I/O outside Qt's file engine.
+            for path in (b'/etc/hw-release', b'/etc/os-release', b'/etc/ssu/ssu.ini',
+                         b'/usr/share/ssu/board-mappings.d/*.ini'):
+                old = b'\0' + path + b'\0'
+                if binary.count(old) != 1:
+                    raise ValueError(f'unexpected ssusysinfo path {path!r}')
+                binary = binary.replace(old, b'\0' + path[1:] + b'\0\0')
         verify_elf(binary, name)
         apk.writestr('lib/arm64-v8a/libsf_' + name + '.so', binary, zipfile.ZIP_DEFLATED)
 

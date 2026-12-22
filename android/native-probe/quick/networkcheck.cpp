@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
                 readonly property string jollaName: jolla ? (jolla.name || "") : ""
                 readonly property string storeName: storeSvc ? (storeSvc.name || "") : ""
                 readonly property bool policyOk: AccessPolicy.accountCreationEnabled
-                readonly property bool ok: jollaName === "jolla" && storeName === "jolla-store" && policyOk
+                readonly property bool ok: jollaName === "jolla" && storeName === "jolla-store" && policyOk && model === "vince"
                 readonly property string model: DeviceInfo.deviceModel()
             }
         )qml", QUrl());
