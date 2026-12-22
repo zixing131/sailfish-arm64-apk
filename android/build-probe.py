@@ -152,11 +152,17 @@ def main():
     parser.add_argument('--test-profile', action='store_true', help='构建与日常桌面数据隔离、无仪器代码的回归包')
     parser.add_argument('--device-tests', action='store_true', help='在独立回归包中加入仪器自检和显示计时')
     parser.add_argument('--boot-test', action='store_true', help='构建独立的无窗口启动自检包，不向 Android 屏幕发送输入')
+    parser.add_argument('--release', action='store_true', help='构建 Release 发布版 APK（关闭调试符号、启用 D8 --release 优化）')
+    parser.add_argument('--keystore', type=Path, help='自定义签名 keystore 路径（默认复用构建目录密钥以兼容覆盖安装）')
+    parser.add_argument('--ks-pass', default='pass:android', help='apksigner --ks-pass 参数')
+    parser.add_argument('--ks-alias', help='签名密钥别名（可选）')
     parser.add_argument('--termux-mirror', default=TERMUX)
     parser.add_argument('--alpine-mirror', default=ALPINE)
     args = parser.parse_args()
     desktop = args.quick and (args.quick / 'desktop.zip').is_file()
     test_profile = args.test_profile or args.device_tests
+    if args.release and (test_profile or args.boot_test):
+        parser.error('--release cannot be combined with test flags')
     if (test_profile or args.boot_test) and not desktop:
         parser.error('native tests require a --quick desktop kit')
     if test_profile and args.boot_test:
@@ -210,8 +216,10 @@ def main():
             sources.append(tests / 'BootChecks.java')
         else:
             sources.append(tests / 'SessionChecks.java')
-    run('javac', '-encoding', 'UTF-8', '--release', '17', '-cp', platform, '-d', 'classes', *sources)
-    run('java', '-cp', tools / 'lib/d8.jar', 'com.android.tools.r8.D8', '--lib', platform,
+    javac_flags = ['-g:none'] if args.release else []
+    run('javac', '-encoding', 'UTF-8', '--release', '17', *javac_flags, '-cp', platform, '-d', 'classes', *sources)
+    d8_flags = ['--release'] if args.release else []
+    run('java', '-cp', tools / 'lib/d8.jar', 'com.android.tools.r8.D8', *d8_flags, '--lib', platform,
         '--min-api', MIN_API, '--output', '.', *sorted(classes.rglob('*.class')))
     manifest = src / 'AndroidManifest.xml'
     resources = []
@@ -245,6 +253,8 @@ def main():
                           '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>\n    <application')
         xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.6-m4"')
+        if args.release:
+            xml = xml.replace('<application ', '<application android:debuggable="false" ')
         xml = xml.replace('</activity>', '<meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>'
                           '</activity><activity android:name="org.sailfishos.nativequick.DisplaySettingsActivity" '
                           f'android:taskAffinity="{package}.display" android:excludeFromRecents="true" android:exported="false"/>')
@@ -300,12 +310,21 @@ def main():
         else:
             add_vm(apk, args)
     run(tool('zipalign'), '-f', '16384', 'probe-unsigned.apk', 'probe-aligned.apk')
-    if not (WORK / 'debug.jks').exists():
-        run('keytool', '-genkeypair', '-keystore', 'debug.jks', '-storepass', 'android',
-            '-alias', 'androiddebugkey', '-keypass', 'android', '-keyalg', 'RSA', '-keysize', '2048',
-            '-validity', '3650', '-dname', 'CN=Android Debug')
+    if args.keystore:
+        ks_path = args.keystore.resolve()
+        if not ks_path.is_file():
+            parser.error(f'keystore not found: {ks_path}')
+        ks_pass = args.ks_pass
+    else:
+        ks_path = WORK / 'debug.jks'
+        ks_pass = 'pass:android'
+        if not ks_path.exists():
+            run('keytool', '-genkeypair', '-keystore', 'debug.jks', '-storepass', 'android',
+                '-alias', 'androiddebugkey', '-keypass', 'android', '-keyalg', 'RSA', '-keysize', '2048',
+                '-validity', '3650', '-dname', 'CN=Android Debug')
     signing = ('java', '-jar', tools / 'lib/apksigner.jar')
-    run(*signing, 'sign', '--ks', 'debug.jks', '--ks-pass', 'pass:android',
+    alias_args = ('--ks-key-alias', args.ks_alias) if args.ks_alias else ()
+    run(*signing, 'sign', '--ks', ks_path, '--ks-pass', ks_pass, *alias_args,
         '--min-sdk-version', MIN_API, '--v1-signing-enabled', 'false', '--alignment-preserved', 'true',
         '--out', 'probe-signed.apk', 'probe-aligned.apk')
     run(*signing, 'verify', 'probe-signed.apk')
@@ -318,7 +337,10 @@ def main():
     elif args.test_profile:
         output = 'sailfish-native-profile.apk'
     elif args.quick:
-        output = 'sailfish-native-desktop.apk' if desktop else 'sailfish-native-quick.apk'
+        if desktop and args.release:
+            output = 'sailfish-native-desktop-release.apk'
+        else:
+            output = 'sailfish-native-desktop.apk' if desktop else 'sailfish-native-quick.apk'
     elif args.vince:
         output = 'sailfish-native-glibc.apk' if args.termux_glibc else 'sailfish-native-test.apk'
     elif args.test_from:
