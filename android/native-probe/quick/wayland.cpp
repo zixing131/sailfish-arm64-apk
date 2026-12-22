@@ -116,6 +116,9 @@ void configureCommands() {
         replace(home + "compositor.qml", "Screen.topCutout.width / 2 + Theme.paddingLarge + width / 2",
                 QByteArray::number((right - left + 1) / 2) + " + Theme.paddingLarge + width / 2");
     }
+    // Show Silica's own pressed state on touch-down; keep its drag cancellation and release handling.
+    replace("usr/lib64/qt5/qml/Sailfish/Silica/BackgroundItem.qml",
+            "property bool _pressEffectDelay: true", "property bool _pressEffectDelay: false");
     // The original fade stops at the gesture threshold. Only the visual follows the rest of the drag.
     const QString lock = home + "lockscreen/LockItem.qml";
     replace(lock, "property real peekOffset: clock.followPeekPosition", R"qml(
@@ -449,6 +452,7 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
     env.insert("LIBGL_DRIVERS_PATH", QDir::currentPath());
     env.insert("LP_NUM_THREADS", desktop ? "4" : "2");
     env.insert("QSG_RENDER_LOOP", "basic");
+    if (desktop) env.insert("QT_QPA_UPDATE_IDLE_TIME", "0");
 #else
     env.insert("QT_QPA_PLATFORM", "wayland");
 #endif
@@ -622,28 +626,16 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
     if (image.format() == QImage::Format_RGB16) packing = 2;
     else if (image.format() == QImage::Format_RGB32 || image.format() == QImage::Format_ARGB32) packing = 1;
     else if (image.format() != QImage::Format_RGBA8888) source = image.convertToFormat(QImage::Format_RGBA8888);
-    const int size = packing == 2 ? frameBytes / 2 : frameBytes;
     const int stride = desktopSize.width() * (packing == 2 ? 2 : 4);
     if (source.bytesPerLine() < stride) qFatal("Invalid desktop stride");
     // Compare to the published slot, not a pending commit: A -> B -> A before the tick needs no upload.
     const auto *published = pixels + (writing ^ 1) * frameBytes;
     auto *dest = pixels + writing * frameBytes;
-    if (source.bytesPerLine() == stride) {
-        changed = packing != publishedPacking || std::memcmp(published, source.constBits(), size) != 0;
-        if (changed) std::memcpy(dest, source.constBits(), size);
-    } else {
-        // Some RGB565 buffers pad odd-width scanlines. Android uploads tightly packed pixels.
-        for (int row = 0; row < source.height(); ++row)
-            std::memcpy(dest + row * stride, source.constScanLine(row), stride);
-        changed = packing != publishedPacking || std::memcmp(published, dest, size) != 0;
-    }
-    if (changed) {
-        // A cursor or clock can change while Android is pacing an idle surface at a lower refresh rate.
-        if ((inputFrame.isValid() && inputFrame.elapsed() < 120) || (lastChange.isValid() && lastChange.elapsed() > 40))
-            fputs("SFOS_FRAME_READY\n", stderr);
-        inputFrame.invalidate();
-        lastChange.start();
-    }
+    const bool pending = changed;
+    changed = rows.copy(dest, published, source.constBits(), stride, source.bytesPerLine(),
+                        source.height(), packing == publishedPacking);
+    // A presentation-only request consumes a ready buffer without issuing another animation callback.
+    if (changed && !pending) fputs("SFOS_FRAME_READY\n", stderr);
 }
 
 int Session::tick(unsigned op, const quint32 *points) {
@@ -671,19 +663,14 @@ int Session::tick(unsigned op, const quint32 *points) {
     }
     if (op && qEnvironmentVariableIsSet("SFOS_DEVICE_TESTS"))
         fprintf(stderr, "SFOS_TOUCH_MASK=%u\n", pressed);
-    if (op == 1 || op == 3) inputFrame.start();
-    if (op == 4) {
-        inputFrame.invalidate();
-        lastChange.invalidate();
-        radioRequest = 0;
-    }
+    if (op == 4) radioRequest = 0;
     if (radioRequest) {
         const int request = radioRequest;
         radioRequest = 0;
         return request;
     }
     if (!changed) return -1;
-    int slot = writing | (packing << 1);
+    int slot = rows.message(writing, packing);
     publishedPacking = packing;
     writing ^= 1;
     changed = false;

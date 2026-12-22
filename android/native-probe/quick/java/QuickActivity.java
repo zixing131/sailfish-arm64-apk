@@ -420,8 +420,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                             runOnUiThread(() -> openRadio(message));
                             continue;
                         }
-                        int slot = QuickFrame.desktopSlot(message);
-                        screen.publishDesktop(buffers[slot], message >> 1);
+                        int slot = QuickFrame.desktopSlot(message, screen.canvasHeight);
+                        screen.publishDesktop(buffers[slot], message);
                         if (!started) {
                             started = true;
                             if (deviceChecks) checkRuntime = pb;

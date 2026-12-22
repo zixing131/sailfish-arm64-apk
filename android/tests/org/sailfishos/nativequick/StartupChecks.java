@@ -110,12 +110,19 @@ abstract class DesktopChecks extends Instrumentation {
     }
 
     void gesture(int x, int y, int endX, int endY, int duration) {
-        long down = SystemClock.uptimeMillis();
+        gesture(x, y, endX, endY, duration, false);
+    }
+
+    long gesture(int x, int y, int endX, int endY, int duration, boolean stopBeforeRelease) {
+        long down = SystemClock.uptimeMillis(), end = 0;
         int steps = Math.max(1, duration / 16);
-        for (int i = 0; i <= steps; i++) {
-            int action = i == 0 ? MotionEvent.ACTION_DOWN : i == steps ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
-            float fraction = (float)i / steps;
+        int release = steps + (stopBeforeRelease ? 1 : 0);
+        for (int i = 0; i <= release; i++) {
+            int action = i == 0 ? MotionEvent.ACTION_DOWN : i == release ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+            float fraction = Math.min(1, (float)i / steps);
             SystemClock.sleep(Math.max(0, down + Math.round(duration * fraction) - SystemClock.uptimeMillis()));
+            // Measure all 800 ms of motion, then let the finger rest to separate a drag from kinetic scrolling.
+            if (i > steps) SystemClock.sleep(180);
             runOnMainSync(() -> {
                 var screen = activity.screen;
                 if (!screen.hasWindowFocus() || !screen.isShown()) throw new AssertionError("lost native window");
@@ -127,7 +134,9 @@ abstract class DesktopChecks extends Instrumentation {
                 try { if (!screen.dispatchTouchEvent(touch)) throw new AssertionError("input not handled"); }
                 finally { touch.recycle(); }
             });
+            if (i == steps) end = System.nanoTime();
         }
+        return end;
     }
 
     int settingsSlot, gallerySlot, componentsSlot, tutorialSlot, storeSlot, phoneSlot, messagesSlot, browserSlot;
@@ -298,10 +307,11 @@ abstract class DesktopChecks extends Instrumentation {
 
 /** Measurements begin in an already running instrumentation process. */
 public final class StartupChecks extends DesktopChecks {
-    private boolean scroll;
+    private boolean scroll, drag;
 
     @Override public void onCreate(Bundle args) {
-        scroll = args != null && "true".equals(args.getString("scroll"));
+        drag = args != null && "drag".equals(args.getString("scroll"));
+        scroll = drag || args != null && "true".equals(args.getString("scroll"));
         // Exercise launcher choices without changing the tester's saved preferences.
         QuickActivity.checkDisplay = switch (args == null ? "saved" : args.getString("display", "saved")) {
             case "saved" -> null;
@@ -340,8 +350,8 @@ public final class StartupChecks extends DesktopChecks {
                 for (int i = 0; i < 8; i++) {
                     boolean up = i % 2 == 0;
                     long down = System.nanoTime();
-                    gesture(180, up ? 534 : 328, 180, up ? 335 : 559, 800);
-                    report.putString("drag" + i, down + ":" + System.nanoTime());
+                    long end = gesture(180, up ? 534 : 328, 180, up ? 335 : 559, 800, drag);
+                    report.putString("drag" + i, down + ":" + end);
                     settle();
                     await("scroll" + i, () -> count(0, 70, 360, 715, WHITE) > 1800
                             && (count(211, 100, 344, 149, CYAN) > 260) != up);

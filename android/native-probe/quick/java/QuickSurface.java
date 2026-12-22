@@ -6,6 +6,7 @@ import android.opengl.GLSurfaceView;
 import android.util.Log;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 import static android.opengl.GLES30.*;
@@ -18,12 +19,14 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     private final ByteBuffer layer = ByteBuffer.allocateDirect(QuickFrame.LAYER_WIDTH * QuickFrame.LAYER_HEIGHT * 4);
     private boolean visible, upload;
     private ByteBuffer desktop;
-    private int textureHeight, packing, uploadType;
+    private int textureHeight, packing, uploadType, skipTop, skipBottom;
     private final long[] intervals = new long[600];
     private long last, draws, queued;
     private int count;
 
     private final QuickFrame.Trace trace;
+    private final ByteBuffer snapshot;
+    private CompletableFuture<Void> measured;
     volatile boolean measureUploads;
 
     QuickSurface(Context context, int width, int height, boolean measure) {
@@ -31,6 +34,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         canvasWidth = width;
         canvasHeight = height;
         trace = measure ? new QuickFrame.Trace() : null;
+        snapshot = measure ? ByteBuffer.allocateDirect(QuickFrame.frameBytes(width, height)) : null;
         setEGLContextClientVersion(3);
         // Final composition is a 2-D pass. Keep its program and texture on a short pause when possible.
         setEGLConfigChooser(8, 8, 8, 0, 0, 0);
@@ -53,12 +57,16 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         requestRender();
     }
 
-    void publishDesktop(ByteBuffer pixels, int format) {
+    void publishDesktop(ByteBuffer pixels, int message) {
         // The writer only reuses the previous slot after this lock is released and we send the next request.
         synchronized (current) {
             if (trace != null) queued = System.nanoTime();
             desktop = pixels;
-            packing = format;
+            // The newest slot is complete, but the GPU may still lack several intervening changes.
+            int top = QuickFrame.skipTop(message), bottom = QuickFrame.skipBottom(message);
+            skipTop = upload ? Math.min(skipTop, top) : top;
+            skipBottom = upload ? Math.min(skipBottom, bottom) : bottom;
+            packing = QuickFrame.format(message);
             visible = upload = true;
         }
         requestRender();
@@ -155,10 +163,22 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             new android.graphics.Rect(0, top, edge, bottom), new android.graphics.Rect(w - edge, top, w, bottom))));
     }
 
+    // One immutable test snapshot at a time. Keep GL submission timestamps and hash every upload in order.
+    private void measureDraw(long now, int format, long published, long sample, long submit) {
+        measured = CompletableFuture.runAsync(() -> {
+            if (format >= 0) trace.sample(snapshot, format, canvasWidth, canvasHeight, sample);
+            else trace.damage = "";
+            Log.i(QuickActivity.TAG, "SFOS_DRAW=" + now + " content=" + trace.full
+                    + " body=" + trace.body + " center=" + trace.center + trace.damage
+                    + " queued=" + published + " sample=" + sample + " submit=" + submit);
+        });
+    }
+
     @Override public void onDrawFrame(GL10 gl) {
         glClear(GL_COLOR_BUFFER_BIT);
         long published = 0, sample = 0, submit = 0;
-        if (trace != null) trace.damage = "";
+        int snapshotFormat = -1;
+        if (measured != null) measured.join();
         synchronized (current) {
             if (size == 0 && desktop == null) return;
             for (int i = 0; i < size; i += 6) {
@@ -178,18 +198,22 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                         glTexImage2D(GL_TEXTURE_2D, 0, rgb565 ? GL_RGB565 : GL_RGBA8, canvasWidth, h, 0, format, type, null);
                         textureHeight = h;
                         uploadType = type;
+                        skipTop = skipBottom = 0;
                         Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD format=" + packing + " size=" + canvasWidth + "x" + h
                                 + " bytes=" + canvasWidth * h * (rgb565 ? 2 : 4));
                     }
                     if (trace != null && desktop != null) {
                         published = queued;
                         sample = System.nanoTime();
-                        trace.sample(desktop, packing, canvasWidth, h, sample);
+                        snapshotFormat = packing;
+                        snapshot.clear().put(desktop.duplicate().limit(canvasWidth * h * (rgb565 ? 2 : 4))).flip();
                         submit = System.nanoTime();
                     }
                     long begin = measureUploads ? System.nanoTime() : 0;
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, canvasWidth, h, format, type, desktop == null ? layer : desktop);
-                    if (begin != 0) Log.i(QuickActivity.TAG, "SFOS_UPLOAD_NS=" + (System.nanoTime() - begin) + " rows=" + h);
+                    int rows = h - skipTop - skipBottom;
+                    glPixelStorei(GL_UNPACK_SKIP_ROWS, skipTop);
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, skipTop, canvasWidth, rows, format, type, desktop == null ? layer : desktop);
+                    if (begin != 0) Log.i(QuickActivity.TAG, "SFOS_UPLOAD_NS=" + (System.nanoTime() - begin) + " rows=" + rows);
                     upload = false;
                 }
                 glUniform1i(raster, packing == 1 ? 2 : 1);
@@ -199,10 +223,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             }
         }
         long now = System.nanoTime();
-        // GLSurfaceView can redraw a cached texture without a new Wayland upload.
-        if (trace != null) Log.i(QuickActivity.TAG, "SFOS_DRAW=" + now + " content=" + trace.full
-                + " body=" + trace.body + " center=" + trace.center + trace.damage
-                + " queued=" + published + " sample=" + sample + " submit=" + submit);
+        if (trace != null) measureDraw(now, snapshotFormat, published, sample, submit);
         if (last != 0) intervals[count++] = now - last;
         last = now;
         draws++;

@@ -118,10 +118,17 @@ public final class QuickFrameTest {
             BootPixels.decode(input, format, colors, new int[]{0, 1, 2});
             assert input.position() == 0 && java.util.Arrays.equals(colors, new int[]{0xffff0000, 0xff00ff00, 0xff0000ff});
         }
-        for (int message = 0; message <= 5; message++) assert QuickFrame.desktopSlot(message) == message % 2;
-        for (int message : new int[]{-2, -1, 6, Integer.MAX_VALUE}) {
+        for (int low = 0; low <= 5; low++) {
+            for (int top : new int[]{0, 135, 8191}) {
+                int message = low | top << 3 | (8191 - top) << 16;
+                assert QuickFrame.desktopSlot(message, 8192) == low % 2;
+                assert QuickFrame.format(message) == low / 2 && QuickFrame.skipTop(message) == top;
+                assert QuickFrame.skipBottom(message) == 8191 - top;
+            }
+        }
+        for (int message : new int[]{-2, -1, 6, Integer.MAX_VALUE, 1 << 29, 719 << 3 | 1 << 16, 721 << 16}) {
             try {
-                QuickFrame.desktopSlot(message);
+                QuickFrame.desktopSlot(message, 720);
                 throw new AssertionError("accepted bad frame metadata");
             } catch (IOException expected) { }
         }

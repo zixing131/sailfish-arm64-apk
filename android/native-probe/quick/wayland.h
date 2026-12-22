@@ -6,7 +6,7 @@
 #include <QtCompositor/qwaylandoutput.h>
 #include "child.h"
 #include <QtCore/qfile.h>
-#include <QtCore/qelapsedtimer.h>
+#include "frame-rows.h"
 #include <QtCompositor/qwaylandsurfaceview.h>
 #include <map>
 #include <memory>
@@ -36,7 +36,7 @@ private:
     int writing = 0, packing = 0, publishedPacking = -1;
     int radioRequest = 0;
     unsigned pressed = 0;
-    QElapsedTimer inputFrame, lastChange;
+    FrameRows rows;
     std::unique_ptr<QWaylandSurfaceView> focus;
 };
 

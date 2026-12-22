@@ -83,8 +83,8 @@ public final class BootChecks extends DesktopChecks {
             out.flush();
             int message = in.readInt();
             if (message == -1) return;
-            int slot = QuickFrame.desktopSlot(message);
-            sampler.sample(slots[slot], message >> 1, pixels);
+            int slot = QuickFrame.desktopSlot(message, sampler.height);
+            sampler.sample(slots[slot], QuickFrame.format(message), pixels);
             frames++;
         } catch (IOException e) { throw new IllegalStateException("private session stopped", e); }
     }
