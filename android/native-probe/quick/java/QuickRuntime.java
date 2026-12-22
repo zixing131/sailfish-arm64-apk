@@ -137,24 +137,66 @@ final class QuickRuntime {
             }
             boolean daily = "org.sailfishos.nativedesktop".equals(context.getPackageName()) && !QuickActivity.deviceChecks;
             var homePath = context.getFilesDir().toPath();
+            var rng = new java.security.SecureRandom();
             var machineFile = daily ? homePath.resolve(".local/share/sailfish-native/machine-id") : root.resolve("machine-id.txt");
             if (!Files.isRegularFile(machineFile)) {
                 Files.createDirectories(machineFile.getParent());
                 byte[] random = new byte[16];
-                new java.security.SecureRandom().nextBytes(random);
+                rng.nextBytes(random);
                 var hex = new StringBuilder(33);
                 for (byte b : random) hex.append(String.format(java.util.Locale.ROOT, "%02x", b));
                 hex.append('\n');
                 Files.write(machineFile, hex.toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII));
                 Os.chmod(machineFile.toString(), 0600);
             }
+            var imeiFile = daily ? homePath.resolve(".local/share/sailfish-native/imei") : root.resolve("imei.txt");
+            if (!Files.isRegularFile(imeiFile)) {
+                Files.createDirectories(imeiFile.getParent());
+                int[] d = new int[15];
+                d[0] = 3; d[1] = 5;
+                for (int i = 2; i < 14; i++) d[i] = rng.nextInt(10);
+                int sum = 0;
+                for (int i = 0; i < 14; i++) {
+                    int v = d[i];
+                    if ((i & 1) == 1) { v *= 2; if (v > 9) v -= 9; }
+                    sum += v;
+                }
+                d[14] = (10 - (sum % 10)) % 10;
+                var imei = new StringBuilder(16);
+                for (int digit : d) imei.append((char) ('0' + digit));
+                imei.append('\n');
+                Files.write(imeiFile, imei.toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                Os.chmod(imeiFile.toString(), 0600);
+            }
             Files.createDirectories(root.resolve("etc"));
             Files.createDirectories(root.resolve("var/lib/dbus"));
             Files.createDirectories(root.resolve("var/cache/ssu"));
-            for (String link : new String[]{"etc/machine-id", "etc/unique-id", "var/lib/dbus/machine-id"}) {
-                var dst = root.resolve(link);
-                if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.createSymbolicLink(dst, machineFile);
-            }
+            // D-Bus uses the 32-hex machine-id; SSU deviceUid reads etc/unique-id (15-digit IMEI) when etc/machine-id is absent.
+            var dbusMid = root.resolve("var/lib/dbus/machine-id");
+            if (!Files.exists(dbusMid, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.createSymbolicLink(dbusMid, machineFile);
+            var uniqueId = root.resolve("etc/unique-id");
+            if (!Files.exists(uniqueId, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.createSymbolicLink(uniqueId, imeiFile);
+            String rawMan = android.os.Build.MANUFACTURER == null ? "Android" : android.os.Build.MANUFACTURER.trim();
+            String rawModel = android.os.Build.MODEL == null ? "SailfishNative" : android.os.Build.MODEL.trim();
+            String man = rawMan.replaceAll("[^A-Za-z0-9 ._+-]", "").trim();
+            if (man.isEmpty()) man = "Android";
+            String model = rawModel.replaceAll("[^A-Za-z0-9 ._+-]", "").trim();
+            if (model.isEmpty()) model = "SailfishNative";
+            String slug = model.replaceAll("[^A-Za-z0-9._-]+", "-");
+            String hwRelease = "NAME=\"" + man + " " + model + "\"\n"
+                    + "ID=" + slug + "\n"
+                    + "MER_HA_DEVICE=" + slug + "\n"
+                    + "MER_HA_VENDOR=" + man + "\n"
+                    + "VERSION=\"5.2.0.22 (Sailfish Native)\"\n"
+                    + "VERSION_ID=5.2.0.22\n"
+                    + "PRETTY_NAME=\"" + man + " " + model + "\"\n"
+                    + "HOME_URL=\"https://sailfishos.org/\"\n";
+            Files.write(root.resolve("etc/hw-release"), hwRelease.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var boardDir = Files.createDirectories(root.resolve("usr/share/ssu/board-mappings.d"));
+            String boardIni = "[hwrelease.device]\n" + slug + "=" + slug + "\n\n[" + slug + "]\n"
+                    + "prettyModel=" + model + "\ndeviceManufacturer=" + man + "\ndeviceDesignation=" + slug
+                    + "\nimg-arch=aarch64\nimg-type=fs\n\n[var-" + slug + "]\nvendor=" + man + "\nmaintainer=sailfish-native\n";
+            Files.write(boardDir.resolve("05-android-host.ini"), boardIni.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             var defaultKeys = root.resolve("usr/share/libsailfishkeyprovider/storedkeys.ini");
             if (Files.isRegularFile(defaultKeys)) {
                 var keysDir = Files.createDirectories(homePath.resolve(".local/share/system/privileged/Keys"));

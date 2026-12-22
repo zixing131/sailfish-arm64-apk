@@ -123,9 +123,14 @@ int main(int argc, char **argv) {
         const auto pid = bus.interface()->servicePid(sso);
         if (!pid.isValid() || pid.value() == 0) return 45;
         QFile osRel(QDir::current().absoluteFilePath("etc/os-release"));
-        QFile mid(QDir::current().absoluteFilePath("etc/machine-id"));
+        QFile mid(QDir::current().absoluteFilePath("var/lib/dbus/machine-id"));
+        QFile uidFile(QDir::current().absoluteFilePath("etc/unique-id"));
         if (!osRel.open(QIODevice::ReadOnly) || !osRel.readAll().contains("5.2.0.22")) return 46;
         if (!mid.open(QIODevice::ReadOnly) || mid.readAll().trimmed().size() != 32) return 47;
+        if (QFile::exists(QDir::current().absoluteFilePath("etc/machine-id"))) return 47;
+        const QByteArray imei = uidFile.open(QIODevice::ReadOnly) ? uidFile.readAll().trimmed() : QByteArray();
+        if (imei.size() != 15) return 47;
+        for (char c : imei) if (c < '0' || c > '9') return 47;
         // Confirm Jolla provider + jolla-store service + SSU DeviceInfo + storedkeys load cleanly.
         const QString keysPath = QDir::homePath() + "/.local/share/system/privileged/Keys/storedkeys.ini";
         if (!QFile::exists(keysPath)) return 49;
@@ -149,8 +154,9 @@ int main(int argc, char **argv) {
                 readonly property string jollaName: jolla ? (jolla.name || "") : ""
                 readonly property string storeName: storeSvc ? (storeSvc.name || "") : ""
                 readonly property bool policyOk: AccessPolicy.accountCreationEnabled
-                readonly property bool ok: jollaName === "jolla" && storeName === "jolla-store" && policyOk && model === "vince"
                 readonly property string model: DeviceInfo.deviceModel()
+                readonly property bool ok: jollaName === "jolla" && storeName === "jolla-store" && policyOk
+                                           && model.length > 0 && model !== "UNKNOWN"
             }
         )qml", QUrl());
         std::unique_ptr<QObject> obj(check.create());
@@ -164,9 +170,9 @@ int main(int argc, char **argv) {
                     obj ? qPrintable(obj->property("model").toString()) : "");
             return 48;
         }
-        printf("SFOS_ACCOUNTS_CHECK=signond-oauth2-password-jolla-ready pid=%u methods=%s mechs=%s model=%s\n",
+        printf("SFOS_ACCOUNTS_CHECK=signond-oauth2-password-jolla-ready pid=%u methods=%s mechs=%s model=%s imeiLen=%d\n",
                pid.value(), qPrintable(methods.value().join(",")), qPrintable(mechs.value().join(",")),
-               qPrintable(obj->property("model").toString()));
+               qPrintable(obj->property("model").toString()), int(imei.size()));
         return 0;
     }
     if (argc != 1 || !configureNetwork()) return 1;
