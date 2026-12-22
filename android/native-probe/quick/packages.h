@@ -393,6 +393,7 @@ class InstalledApps final : public QDBusVirtualObject {
     }
 
     QNetworkRequest makeRequest(const QString &url, bool useAuth) {
+        ensureNet();
         QNetworkRequest req((QUrl(url)));
         req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
         req.setRawHeader("User-Agent", "SailfishNative/5.2.0.22");
@@ -1058,6 +1059,20 @@ public:
                             QFile::remove(dst);
                             ::symlink(fi.absoluteFilePath().toUtf8().constData(), dst.toUtf8().constData());
                         }
+                        for (const QString &sub : {"qt5/qml", "qt5/plugins"}) {
+                            const QString srcQt = srcLib + "/" + sub;
+                            if (!QDir(srcQt).exists()) continue;
+                            QDirIterator it(srcQt, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+                            while (it.hasNext()) {
+                                const QString src = it.next();
+                                const QString rel = QDir(srcLib).relativeFilePath(src);
+                                const QString dst = work + "/usr/lib64/" + rel;
+                                if (QFileInfo::exists(dst)) continue;
+                                QDir().mkpath(QFileInfo(dst).absolutePath());
+                                QFile::remove(dst);
+                                ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                            }
+                        }
                     }
                     fprintf(stderr, "SFOS_AUTO_LIBS=ready\n");
                     onDone();
@@ -1065,14 +1080,18 @@ public:
                 }
                 const auto &dp = repoByName[plan[*idx]];
                 auto *reply = net.get(makeRequest(dp.baseUrl + dp.href + dp.query, dp.useStoreAuth));
-                connect(reply, &QNetworkReply::finished, this, [this, reply, idx, sharedRoot, nextPkg]() {
+                connect(reply, &QNetworkReply::finished, this, [this, reply, dp, idx, sharedRoot, nextPkg]() {
                     reply->deleteLater();
-                    if (reply->error() == QNetworkReply::NoError) {
+                    if (reply->error() != QNetworkReply::NoError) {
+                        fprintf(stderr, "SFOS_AUTO_LIBS_DL_ERR=%s %s\n", qPrintable(dp.name), qPrintable(reply->errorString()));
+                    } else {
                         const QByteArray body = reply->readAll();
                         QStringList bins, desktops;
                         QString err;
-                        if (body.size() >= 112 && body.size() <= 32 * 1024 * 1024)
-                            unpackRpmInto(body, sharedRoot, bins, desktops, err);
+                        if (body.size() >= 112 && body.size() <= 32 * 1024 * 1024) {
+                            if (!unpackRpmInto(body, sharedRoot, bins, desktops, err))
+                                fprintf(stderr, "SFOS_AUTO_LIBS_UNPACK_ERR=%s %s\n", qPrintable(dp.name), qPrintable(err));
+                        }
                     }
                     (*idx)++;
                     (*nextPkg)();

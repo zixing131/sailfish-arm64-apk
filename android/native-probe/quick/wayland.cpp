@@ -417,6 +417,24 @@ void configureCommands() {
     const auto wallpaper = QUrl::fromLocalFile(dir.absoluteFilePath("usr/share/ambience/sailfish5-2/images/ambience_sailfish5-2.jpg")).toEncoded();
     replace(home + "backgrounds/HomeWallpaperLoader.qml", "return Lipstick.compositor.wallpaper.ambience.wallpaperUrl",
             "return String(Lipstick.compositor.wallpaper.ambience.wallpaperUrl) || '" + wallpaper + "'");
+    // MDesktopEntry (GLib g_key_file) reads .desktop files outside Qt's file engine; supply real session paths.
+    replace("usr/share/store-client/pages/AppLauncher.qml", "filePath = files[i]",
+            "filePath = '" + dir.absolutePath().toUtf8() + "' + files[i]");
+    const QString clubDetail = "usr/share/harbour-sailfishclub-repo/qml/pages/DetailPage.qml";
+    if (QFileInfo(clubDetail).isFile()) {
+        QFile f(clubDetail);
+        if (f.open(QIODevice::ReadOnly)) {
+            QByteArray b = f.readAll();
+            f.close();
+            const QByteArray from = "filePath: page.desktopFile";
+            const QByteArray to = "filePath: page.desktopFile.indexOf('/usr/share/applications/') === 0 ? '"
+                + dir.absolutePath().toUtf8() + "' + page.desktopFile : page.desktopFile";
+            if (b.contains(from)) {
+                b.replace(from, to);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(b);
+            }
+        }
+    }
 }
 class Layer : public QWaylandBufferAttacher {
     Session *session;
