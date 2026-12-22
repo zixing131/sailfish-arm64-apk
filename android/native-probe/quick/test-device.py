@@ -170,23 +170,32 @@ def main():
         assert sum(row.endswith('/' + BINARIES.get(app, 'jolla-' + app)) for row in processes()) == 1, f'{app} did not start exactly once'
         return image
 
+    def ty(y, dy):
+        return y + round(dy * 934 / 2640)
+
+    def shift(box, dy):
+        d = round(dy * 934 / 2640)
+        return (box[0], box[1] + d, box[2], box[3] + d)
+
     def check_keyboard(people):
-        empty = lambda im: count(im, (88, 305, 350, 375), lambda r, g, b: 25 < r < 160 and g > 120 and b > 140) > 1400
+        dt = top - 135
+        db = bottom - 2528
+        empty = lambda im: count(im, shift((88, 305, 350, 375), dt), lambda r, g, b: 25 < r < 160 and g > 120 and b > 140) > 1400
         assert empty(people), 'use an empty private People database'
-        menu = action('people-menu', 1.5, 'swipe', 594, 784, 595, 1612, 700)
-        assert count(menu, (116, 115, 316, 213), white) > 350, 'Add contact menu missing'
-        editor = action('people-editor', 2, 'tap', 605, 430)
-        assert count(editor, (15, 600, 415, 878), white) > 1600, 'Jolla keyboard missing'
-        assert count(editor, (8, 73, 145, 131), white) > 220 and count(editor, (289, 75, 408, 137), white) < 50
-        for i, (x, y) in enumerate(((545, 1864), (304, 1864), (243, 2071), (545, 1864))):  # Test
+        menu = action('people-menu', 1.5, 'swipe', 594, 784 + dt, 595, 1612 + dt, 700)
+        assert count(menu, shift((116, 115, 316, 213), dt), white) > 350, 'Add contact menu missing'
+        editor = action('people-editor', 2, 'tap', 605, 430 + dt)
+        assert count(editor, shift((15, 600, 415, 878), db), white) > 1600, 'Jolla keyboard missing'
+        assert count(editor, shift((8, 73, 145, 131), dt), white) > 220 and count(editor, shift((289, 75, 408, 137), dt), white) < 50
+        for i, (x, y) in enumerate(((545, 1864 + db), (304, 1864 + db), (243, 2071 + db), (545, 1864 + db))):  # Test
             action('key-' + str(i), .25, 'tap', x, y, image=False)
         typed = capture(None, .35)
         ink = lambda r, g, b: r > 70 and g > 155 and b > 170
-        assert count(typed, (289, 75, 408, 137), white) > 220 and count(typed, (208, 162, 216, 197), ink) > 40
-        erased = action('key-erase', .7, 'tap', 1124, 2266)
-        assert count(erased, (160, 162, 202, 197), ink) > 170 and count(erased, (208, 162, 216, 197), ink) < 8
-        assert count(erased, (8, 73, 145, 131), white) > 220, 'Cancel missing'
-        assert empty(action('people-cancel', 1.5, 'tap', 158, 273)), 'contact editor did not cancel cleanly'
+        assert count(typed, shift((289, 75, 408, 137), dt), white) > 220 and count(typed, shift((208, 162, 216, 197), dt), ink) > 40
+        erased = action('key-erase', .7, 'tap', 1124, 2266 + db)
+        assert count(erased, shift((160, 162, 202, 197), dt), ink) > 170 and count(erased, shift((208, 162, 216, 197), dt), ink) < 8
+        assert count(erased, shift((8, 73, 145, 131), dt), white) > 220, 'Cancel missing'
+        assert empty(action('people-cancel', 1.5, 'tap', 158, 273 + dt)), 'contact editor did not cancel cleanly'
 
     pink = lambda r, g, b: r > 190 and b > 85 and g < 95
     white = lambda r, g, b: min(r, g, b) > 222
@@ -194,57 +203,61 @@ def main():
     display = (0, 70, 430, 906)
 
     def check_components(image):
+        dt = top - 135
         def controls(page):
-            return (count(page, (16, 227, 386, 664), white) > 2700
-                    and count(page, (170, 69, 417, 132), cyan) > 920)
+            return (count(page, shift((16, 227, 386, 664), dt), white) > 2700
+                    and count(page, shift((170, 69, 417, 132), dt), cyan) > 920)
 
         assert controls(image), 'Components list missing'
-        slider = action('slider', 1.25, 'tap', 608, 1534)
-        center, right = (197, 239, 233, 276), (270, 238, 340, 276)
-        assert count(slider, (71, 158, 371, 207), cyan) > 640 and count(slider, center, white) > 92
-        moved = action('slider-drag', 1.25, 'swipe', 608, 717, 932, 717, 500)
+        slider = action('slider', 1.25, 'tap', 608, 1534 + dt)
+        center, right = shift((197, 239, 233, 276), dt), shift((270, 238, 340, 276), dt)
+        assert count(slider, shift((71, 158, 371, 207), dt), cyan) > 640 and count(slider, center, white) > 92
+        moved = action('slider-drag', 1.25, 'swipe', 608, 717 + dt, 932, 717 + dt, 500)
         assert count(moved, center, white) < 72 and count(moved, right, white) > 94, 'slider did not move'
         assert controls(action('slider-back', 1.25, 'swipe', 261, 1364, 1017, 1364, 355)), 'component page did not pop'
 
     cyan = lambda r, g, b: r < 158 and g > 178 and b > 219
 
     def applications():
+        dt = top - 135
+        db = bottom - 2528
         apps = ('clock', 'gallery', 'contacts', 'camera', 'components', 'tutorial', 'store', 'phone', 'messages', 'browser', 'settings') if tracing else ('clock', 'gallery', 'contacts', 'settings')
         prompt = lambda r, g, b: 65 < r < 130 and 130 < g < 195 and 160 < b < 220
         for app in apps:
             drawer = action('drawer-' + app, 1.5, 'swipe', 605, 2510, 600, 440, 350, save=None if tracing else 'before-' + app)
             image = open_app(drawer, app, 'switch-' + app)
             if app == 'clock':
-                assert count(image, (20, 155, 402, 312), cyan) > 3500, 'clock did not render'
+                assert count(image, shift((20, 155, 402, 312), dt), cyan) > 3500, 'clock did not render'
                 if tracing:
-                    watch = action('stopwatch', 1.25, 'tap', 924, 280)
-                    assert count(watch, (94, 700, 343, 858), white) > 1000, 'stopwatch missing'
-                    alarms = action('alarms', 1.25, 'tap', 555, 280)
-                    assert count(alarms, (20, 155, 402, 312), cyan) > 3500, 'alarm view missing'
+                    watch = action('stopwatch', 1.25, 'tap', 924, 280 + dt)
+                    assert count(watch, shift((94, 700, 343, 858), db), white) > 1000, 'stopwatch missing'
+                    alarms = action('alarms', 1.25, 'tap', 555, 280 + dt)
+                    assert count(alarms, shift((20, 155, 402, 312), dt), cyan) > 3500, 'alarm view missing'
             elif app == 'gallery':
-                assert (count(image, (105, 295, 210, 415), white) > 850
-                        and count(image, (210, 295, 420, 415), white) > 620), 'gallery categories missing'
+                assert (count(image, shift((105, 295, 210, 415), dt), white) > 850
+                        and count(image, shift((210, 295, 420, 415), dt), white) > 620), 'gallery categories missing'
             elif app == 'contacts':
                 check_keyboard(image)
             elif app == 'components':
                 check_components(image)
             elif app == 'tutorial':
                 # The lesson owns edge gestures. Test the lesson separately after all switcher cycles.
-                assert count(image, (30, 277, 394, 438), white) > 2900 and count(image, (135, 681, 296, 745), white) > 170
+                start_ty = round((top + 3 * (bottom - top) // 4) * image.height / 2640)
+                assert count(image, (30, 220, 394, 460), white) > 2900 and count(image, (135, start_ty - 36, 296, start_ty + 36), white) > 170
             elif app == 'browser':
                 # The isolated session has only the original bookmarks; never enter or follow an address.
-                assert count(image, (5, 333, 422, 483), white) > 3900, 'browser bookmarks missing'
-                assert count(image, (10, 135, 335, 227), lambda r, g, b: r < 140 and g > 115 and b > 150) > 900, 'browser address field missing'
+                assert count(image, shift((5, 333, 422, 483), dt), white) > 3900, 'browser bookmarks missing'
+                assert count(image, shift((10, 135, 335, 227), dt), lambda r, g, b: r < 140 and g > 115 and b > 150) > 900, 'browser address field missing'
             elif app == 'phone':
-                assert count(image, (14, 153, 422, 263), cyan) > 1600, 'phone transport warning missing'
-                assert count(image, (140, 398, 290, 582), lambda r, g, b: r < 24 and g < 50 and b < 68) > 27300, 'call history still loading'
+                assert count(image, shift((14, 153, 422, 263), dt), cyan) > 1600, 'phone transport warning missing'
+                assert count(image, shift((140, 398, 290, 582), dt), lambda r, g, b: r < 24 and g < 50 and b < 68) > 27300, 'call history still loading'
             elif app == 'messages':
-                assert count(image, (14, 191, 405, 503), prompt) > 10500, 'message account prompt missing'
-                assert count(image, (140, 398, 290, 582), prompt) > 1100, 'message prompt incomplete'
+                assert count(image, shift((14, 191, 405, 503), dt), prompt) > 10500, 'message account prompt missing'
+                assert count(image, shift((140, 398, 290, 582), dt), prompt) > 1100, 'message prompt incomplete'
             elif app == 'store':
-                assert count(image, (231, 71, 420, 135), cyan) > 650, 'store title missing'
-                assert count(image, (68, 282, 363, 398), prompt) > 2000, 'store account prompt missing'
-                assert count(image, (160, 839, 272, 892), white) > 180, 'store retry missing'
+                assert count(image, shift((231, 71, 420, 135), dt), cyan) > 650, 'store title missing'
+                assert count(image, shift((68, 282, 363, 398), dt), prompt) > 2000, 'store account prompt missing'
+                assert count(image, shift((160, 839, 272, 892), db), white) > 180, 'store retry missing'
             elif app == 'camera':
                 # Only switch modes on the permission-blocked instrumentation build. Never press the shutter.
                 assert 'SFOS_CAMERA_TEST_BLOCKED' in shell('logcat', '-d', '--pid=' + str(pid), '-s', 'SailfishQuick')
@@ -294,8 +307,9 @@ def main():
         top, bottom = map(int, geometry[-1])
         if top not in (0, 135) or bottom not in (2528, 2640):
             raise RuntimeError('unrecognized display insets')
+        display = (0, ty(70, top - 135), 430, min(934, ty(906, bottom - 2528)))
         lock = capture('lock', 0)
-        assert count(lock, (30, 150, 398, 325), white) > 3600, 'lock screen clock missing'
+        assert count(lock, shift((30, 150, 398, 325), top - 135), white) > 3600, 'lock screen clock missing'
         assert any('/lipstick --wayland-socket-name sfos-desktop' in row for row in processes())
         if args.timings:
             layer = timings.surface(shell, COMPONENT)
@@ -314,7 +328,7 @@ def main():
             import soak
             soak.run(COMPONENT, shell, gesture, capture, settings, args.output / 'soak.jsonl', args.timings)
         cover = action('cover', 1.5, 'swipe', 1203, 1372, 188, 1372, 395, save='cover')
-        assert count(cover, display, pink) > 20000 and count(cover, (18, 106, 206, 405), blue) > 19000, 'Settings cover missing'
+        assert count(cover, display, pink) > 20000 and count(cover, shift((18, 106, 206, 405), top - 135), blue) > 19000, 'Settings cover missing'
         if iteration == 1 or args.mixed:
             original = next(row for row in processes() if row.endswith('/jolla-settings'))
             tracing = args.mixed
@@ -339,10 +353,11 @@ def main():
             if tracing:
                 drawer = action('lesson-drawer', 1.5, 'swipe', 605, 2510, 600, 440, 350)
                 welcome = open_app(drawer, 'tutorial')
-                assert count(welcome, (30, 277, 394, 438), white) > 2900 and count(welcome, (135, 681, 296, 745), white) > 170
+                start_ty = round((top + 3 * (bottom - top) // 4) * welcome.height / 2640)
+                assert count(welcome, (30, 220, 394, 460), white) > 2900 and count(welcome, (135, start_ty - 36, 296, start_ty + 36), white) > 170
                 lesson = action('lesson-start', 1.32, 'tap', 606, top + 3 * (bottom - top) // 4)
-                assert count(lesson, (135, 681, 296, 745), white) < 80
-                assert count(lesson, (0, 655, 430, 904), lambda r, g, b: r < 150 and g > 135 and b > 100) > 6000
+                assert count(lesson, (135, start_ty - 36, 296, start_ty + 36), white) < 80
+                assert count(lesson, shift((0, 655, 430, 904), bottom - 2528), lambda r, g, b: r < 150 and g > 135 and b > 100) > 6000
                 print('Components slider, tutorial, signed-out Store, Phone, Messages, Browser and eleven retained apps: OK', flush=True)
             tracing = False
         print(f'{iteration}/5 lock, home, drawer, settings, cover: OK; {time.monotonic() - start:.1f}s including waits', flush=True)
