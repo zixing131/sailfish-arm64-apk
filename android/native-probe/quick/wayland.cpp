@@ -170,6 +170,8 @@ void configureCommands() {
         replace(web, "onAfterRendering: {", R"qml(onAfterRendering: {
                 if (frameCounter < 3) console.warn("\nSFOS_WEB_COMPOSITE", frameCounter, painted))qml");
     }
+    // Fade in alongside Silica's 200 ms panel resize, rather than leaving the keyboard invisible until it ends.
+    replace("usr/lib64/maliit/plugins/jolla-keyboard.qml", "PauseAnimation { duration: 200 }", "");
     // Compile both pages without creating a contact. Silica prepares the post-save page at the end of the slide.
     const auto contacts = rootUrl + "/usr/lib64/qt5/qml/Sailfish/Contacts/";
     replace("usr/share/jolla-contacts/pages/ContactsListPage.qml", "property Person selectedContact",
@@ -601,10 +603,11 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
     changed = packing != publishedPacking || std::memcmp(published, source.constBits(), size) != 0;
     if (changed) {
         std::memcpy(pixels + writing * frameBytes, source.constBits(), size);
-        if (inputFrame.isValid()) {
-            if (inputFrame.elapsed() < 120) fputs("SFOS_TOUCH_FRAME_READY\n", stderr);
-            inputFrame.invalidate();
-        }
+        // A cursor or clock can change while Android is pacing an idle surface at a lower refresh rate.
+        if ((inputFrame.isValid() && inputFrame.elapsed() < 120) || (lastChange.isValid() && lastChange.elapsed() > 40))
+            fputs("SFOS_FRAME_READY\n", stderr);
+        inputFrame.invalidate();
+        lastChange.start();
     }
 }
 
@@ -636,6 +639,7 @@ int Session::tick(unsigned op, const quint32 *points) {
     if (op == 1 || op == 3) inputFrame.start();
     if (op == 4) {
         inputFrame.invalidate();
+        lastChange.invalidate();
         radioRequest = 0;
     }
     if (radioRequest) {

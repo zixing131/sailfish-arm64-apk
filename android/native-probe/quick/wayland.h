@@ -34,7 +34,7 @@ private:
     int writing = 0, packing = 0, publishedPacking = -1;
     int radioRequest = 0;
     unsigned pressed = 0;
-    QElapsedTimer inputFrame;
+    QElapsedTimer inputFrame, lastChange;
     std::unique_ptr<QWaylandSurfaceView> focus;
 };
 

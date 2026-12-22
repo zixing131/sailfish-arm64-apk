@@ -30,6 +30,7 @@ final class NetworkChecks {
 
     private static void checkDisplayValues() {
         if (HostPower.brightness(-1) != 255 || HostPower.brightness(0) != 1 || HostPower.brightness(1) != 1
+                || HostPower.brightness(93) != 36 || HostPower.brightness(94) != 37
                 || HostPower.brightness(128) != 50 || HostPower.brightness(129) != 51
                 || HostPower.brightness(255) != 100 || HostPower.brightness(256) != 255
                 || HostPower.automatic(-1) != 255 || HostPower.automatic(0) != 0
@@ -139,6 +140,7 @@ final class NetworkChecks {
         if (!network.contains("SFOS_POWER=" + powerState + "\n")) throw new AssertionError("battery mismatch: " + network);
         report.putString("power", "Sailfish and Android agree: percent:state:source:saver=" + powerState);
         int raw = readSetting(context, Settings.System.SCREEN_BRIGHTNESS);
+        if (raw >= 0) report.putInt("brightnessWithDefault", Settings.System.getInt(context.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, -1));
         int brightness = raw >= 0 && raw <= 255 ? Math.max(1, Math.round(raw * 100f / 255)) : 255;
         int mode = readSetting(context, Settings.System.SCREEN_BRIGHTNESS_MODE);
         if (raw != beforeBrightness || mode != beforeMode) throw new AssertionError("display changed during probe: "

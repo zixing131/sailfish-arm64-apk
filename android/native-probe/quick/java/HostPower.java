@@ -65,8 +65,8 @@ final class HostPower extends BroadcastReceiver implements AutoCloseable {
 
     private int setting(String key) {
         // The provider enforces read access; canWrite() checks an unrelated write permission.
-        try { return Settings.System.getInt(context.getContentResolver(), key, -1); }
-        catch (RuntimeException e) { return -1; }
+        try { return Settings.System.getInt(context.getContentResolver(), key); }
+        catch (Settings.SettingNotFoundException | RuntimeException e) { return -1; }
     }
 
     @Override public void onReceive(Context context, Intent intent) {

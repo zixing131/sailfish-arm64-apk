@@ -88,6 +88,20 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         layout.addView(status, title);
         setContentView(layout);
         desktop = getPackageName().equals("org.sailfishos.nativedesktop") || getPackageName().equals("org.sailfishos.nativechecks");
+        // Request the measured 90 Hz cadence for this window only. Android retains power and thermal control.
+        var display = getDisplay();
+        if (desktop && display != null) {
+            var current = display.getMode();
+            for (var mode : display.getSupportedModes()) {
+                if (mode.getPhysicalWidth() == current.getPhysicalWidth() && mode.getPhysicalHeight() == current.getPhysicalHeight()
+                        && Math.abs(mode.getRefreshRate() - 90) < 0.5f) {
+                    var attrs = getWindow().getAttributes();
+                    attrs.preferredRefreshRate = mode.getRefreshRate();
+                    getWindow().setAttributes(attrs);
+                    break;
+                }
+            }
+        }
         if (android.os.Build.VERSION.SDK_INT >= 33)
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::finish);
     }
@@ -319,7 +333,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             new Thread(() -> {
                 try (var reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
                     for (String line; (line = reader.readLine()) != null;) {
-                        if (line.equals("SFOS_TOUCH_FRAME_READY")) {
+                        if (line.equals("SFOS_FRAME_READY")) {
                             if (videoForeground()) touch.signal(true);
                             continue;
                         }

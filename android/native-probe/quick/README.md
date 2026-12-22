@@ -46,7 +46,7 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
 3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。每次会话需要解包约 114 MiB 数据。内层 `desktop.zip` 对已压缩的 JPEG 和 PNG 直接存储，减少启动时的解压开销；更新制备脚本后需重新生成资源包才会生效。
 4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera`、`jolla-contacts`、`sailfish-tutorial`、`silicacomponentgallery-qt5`、`store-client`、`voicecall-ui`、`jolla-messages` 和 `sailfish-browser`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
-5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。两端都完成映射后立即删除帧文件的目录项。按下或抬起后 120 ms 内首次提交不同画面时，合成器唤醒 Android 请求缓冲槽。仅取帧的请求使用操作码 5，不重复触发动画回调；遇到输入或正常刷新时优先处理原请求。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
+5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。两端都完成映射后立即删除帧文件的目录项。按下或抬起后 120 ms 内首次提交不同画面时，或连续 40 ms 以上没有内容变化后提交新画面时，合成器唤醒 Android 请求缓冲槽。设备支持当前分辨率下的 90 Hz 时，桌面窗口请求该刷新率，实际调度仍由 Android 决定。仅取帧的请求使用操作码 5，不重复触发动画回调；遇到输入或正常刷新时优先处理原请求。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
 
 ### 原版浏览器
 
@@ -64,7 +64,7 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 
 ### 屏幕键盘与联系人
 
-快速点击的按下和抬起可能共享一次 Android 唤醒。通信线程按序发送已排队的触摸包，不等下一显示周期；移动仍会合并，取消事件清空旧队列并唤醒线程。
+显示键盘时将原有 200 ms 淡入与面板调整同时开始，保留布局计算、输入区域更新、淡入和隐藏动画。快速点击的按下和抬起可能共享一次 Android 唤醒。通信线程按序发送已排队的触摸包，不等下一显示周期；移动仍会合并，取消事件清空旧队列并唤醒线程。
 
 首个内层应用或向导启动时，监督进程在会话私有路径启动一个 `maliit-server`，运行镜像中的原版 Jolla 键盘。应用通过 Maliit 输入上下文接收按键，未接入 Android 剪贴板、实体键盘或系统输入法。当前只验证了英文布局。
 
