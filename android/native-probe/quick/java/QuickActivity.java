@@ -297,7 +297,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         }
         if (action == MotionEvent.ACTION_DOWN) {
             if (!rect.contains(e.getX(), e.getY())) return false;
-            if (desktop) screen.requestUnbufferedDispatch(e);
+            // Keep Android's vsync batching for moves: each input packet also advances Wayland callbacks.
             if (testPackage && !deviceChecks) Log.i(TAG, "SFOS_DOWN=" + e.getEventTime() * 1000000L);
         }
         int id = e.getPointerId(e.getActionIndex());
@@ -397,7 +397,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                             checkTouches.append(line.substring("SFOS_TOUCH_MASK=".length())).append(',');
                         if (testPackage && (line.equals("SFOS_CURSOR_TICK") || line.equals("SFOS_CLOCK_TICK") || line.equals("SFOS_STATUS_TICK")))
                             Log.i(TAG, line + "=" + System.nanoTime());
-                        else if (line.startsWith("SFOS_") || deviceChecks) Log.i(TAG, line);
+                        else if (line.startsWith("SFOS_") || deviceChecks || line.startsWith("Wayland client exited: ")) Log.i(TAG, line);
                     }
                 } catch (IOException e) { if (!closing) Log.w(TAG, "Qt 日志中断", e); }
             }, "QuickLog").start();

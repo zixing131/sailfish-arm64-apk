@@ -28,7 +28,8 @@ final class QuickFrame {
     static final class Trace {
         private final CRC32 crc = new CRC32();
         long full, body, center;
-        private byte[] previous, scratch;
+        private byte[][] previous;
+        private byte[] scratch;
         private int lastFormat = -1;
         private long lastTime;
         String damage = "";
@@ -38,30 +39,32 @@ final class QuickFrame {
             int stride = width * bpp;
             var source = pixels.duplicate().limit(stride * height);
             // Keep the previous upload in test memory only. Report dimensions, never positions or pixels.
-            int size = source.limit();
-            if (previous == null || previous.length < size) {
-                previous = new byte[size];
-                scratch = new byte[size];
+            if (previous == null || previous.length != height || scratch.length != stride) {
+                previous = new byte[height][stride];
+                scratch = new byte[stride];
                 lastFormat = -1;
             }
-            source.rewind().get(scratch, 0, size);
-            damage = "";
-            if (format == lastFormat && time - lastTime >= 80_000_000L) {
-                int left = width, top = height, right = -1, bottom = -1;
-                for (int i = 0; i < size; i++) {
-                    if (previous[i] == scratch[i]) continue;
-                    int y = i / stride, x = i % stride / bpp;
-                    left = Math.min(left, x);
-                    right = Math.max(right, x);
-                    top = Math.min(top, y);
-                    bottom = Math.max(bottom, y);
-                    i += bpp - 1 - i % bpp;
+            boolean compare = format == lastFormat && time - lastTime >= 80_000_000L;
+            int left = stride, right = -1, top = height, bottom = -1;
+            source.rewind();
+            for (int y = 0; y < height; y++) {
+                byte[] row = previous[y];
+                source.get(scratch);
+                // Skip identical rows in bulk; only the outermost changed bytes can expand the bounds.
+                if (compare && !java.util.Arrays.equals(row, scratch)) {
+                    top = Math.min(y, top);
+                    bottom = y;
+                    for (int x = 0; x < left; x++) {
+                        if (row[x] != scratch[x]) { left = x; break; }
+                    }
+                    for (int x = stride - 1; x > right; x--) {
+                        if (row[x] != scratch[x]) { right = x; break; }
+                    }
                 }
-                if (right >= left) damage = " base=" + full + " area=" + (right - left + 1) + "x" + (bottom - top + 1);
+                previous[y] = scratch;
+                scratch = row;
             }
-            byte[] swap = previous;
-            previous = scratch;
-            scratch = swap;
+            damage = bottom < 0 ? "" : " base=" + full + " area=" + (right / bpp - left / bpp + 1) + "x" + (bottom - top + 1);
             lastFormat = format;
             lastTime = time;
             crc.reset();

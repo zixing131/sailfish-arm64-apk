@@ -41,10 +41,15 @@ public final class QuickFrameTest {
         raw.put(width * height * bytes - 1, (byte)4);
         trace.sample(input, format, width, height, 1_010_000_000);
         assert trace.full != all && trace.center == center && trace.damage.endsWith(" area=1x1");
+        raw.put((width * 2 - 1) * bytes, (byte)9);
+        raw.put(width * 2 * bytes + bytes - 1, (byte)8);
+        raw.put(width * 3 * bytes, (byte)7);
+        trace.sample(input, format, width, height, 1_100_000_000);
+        assert trace.damage.endsWith(" area=" + width + "x3");
         if (bytes == 2) {
             all = trace.full;
             raw.put(width * height * bytes, (byte)4);
-            trace.sample(input, format, width, height, 1_110_000_000);
+            trace.sample(input, format, width, height, 1_200_000_000);
             assert trace.full == all && trace.damage.isEmpty();
         }
     }

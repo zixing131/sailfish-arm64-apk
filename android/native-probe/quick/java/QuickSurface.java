@@ -24,6 +24,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     private int count;
 
     private final QuickFrame.Trace trace;
+    volatile boolean measureUploads;
 
     QuickSurface(Context context, int width, int height, boolean measure) {
         super(context);
@@ -31,6 +32,9 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         canvasHeight = height;
         trace = measure ? new QuickFrame.Trace() : null;
         setEGLContextClientVersion(3);
+        // Final composition is a 2-D pass. Keep its program and texture on a short pause when possible.
+        setEGLConfigChooser(8, 8, 8, 0, 0, 0);
+        setPreserveEGLContextOnPause(true);
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
         setContentDescription(width == 360 && height == 720 ? "Qt Quick 图形测试，拖动青色圆环，观察黄色圆点移动" : "Sailfish 桌面");
@@ -118,7 +122,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         raster = glGetUniformLocation(program, "raster");
         glUseProgram(program);
         glUniform2f(glGetUniformLocation(program, "canvas"), canvasWidth, canvasHeight);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, (canvasWidth & 1) == 0 ? 4 : 2);
         int[] texture = new int[1];
         glGenTextures(1, texture, 0);
         glBindTexture(GL_TEXTURE_2D, texture[0]);
@@ -176,7 +180,9 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                                 + " bytes=" + canvasWidth * h * (rgb565 ? 2 : 4));
                     }
                     if (trace != null && desktop != null) trace.sample(desktop, packing, canvasWidth, h, System.nanoTime());
+                    long begin = measureUploads ? System.nanoTime() : 0;
                     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, canvasWidth, h, format, type, desktop == null ? layer : desktop);
+                    if (begin != 0) Log.i(QuickActivity.TAG, "SFOS_UPLOAD_NS=" + (System.nanoTime() - begin) + " rows=" + h);
                     upload = false;
                 }
                 glUniform1i(raster, packing == 1 ? 2 : 1);

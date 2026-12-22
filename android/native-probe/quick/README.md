@@ -188,6 +188,10 @@ adb shell am instrument -w org.sailfishos.nativechecks/org.sailfishos.nativequic
 
 从测试进程发起 Activity 启动时开始，按 Android 单调时钟记录累计毫秒。测试只向自己的 `SurfaceView` 发送手势，通过 `PixelCopy` 识别锁屏、解锁后主屏、应用列表、设置和 WLAN 页，读回像素不写盘。不点击 WLAN 开关。它包含手势、应用加载和像素采样时间，不含 Android 创建测试进程的时间。要求 `INSTRUMENTATION_CODE: -1`，计时包与正常包按自检说明切换。
 
+在 `-w` 后加 `-e display full -e scroll true` 可在设置页执行 8 次交替滚动，每次 800 ms，核实页面往返后再进入 WLAN。报告中 `drag0` 至 `drag7` 为 `System.nanoTime()` 记录的手势起止，运行时需同步轮询对应 `SurfaceView` 的 `dumpsys SurfaceFlinger --latency`，防止历史记录被覆盖。`SFOS_UPLOAD_NS` 只量度 `glTexSubImage2D` 调用，不代表 GPU 执行完成。该模式不做每帧校验，不能替代按内容去重的长测。
+
+Android 的最终二维合成不再要求深度缓冲，并请求短暂切到后台时保留 EGL 上下文。系统回收后仍从共享帧重建纹理。Mesa 开启独立的 GL 命令线程，仍是软件渲染。移动事件使用 Android 默认批处理，按下、抬起和取消仍立即唤醒会话。
+
 ### 连续交互与资源采样
 
 在无仪器代码的 `--test-profile` 回归包上运行 `python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/native-soak --soak`。在第五轮设置页面上下滚动 30 分钟，每次滚动后检查画面变化，至少 600 次。约每分钟检查进程集合、累计 CPU 时间、总 PSS（按比例分摊的内存）、电量、电池温度和热状态，结果保存在 `soak.jsonl`。失去前台、画面不响应、进程改变、过热或低电时停止。采样用 `/proc/<pid>/status` 中的 `Tgid` 检查 `ps` 返回的应用进程，避免把工作线程误认为第二个应用实例，仍检查独立进程重复和退出。另使用 `dumpsys meminfo`、`battery` 和 `thermalservice` 的本机输出格式，不等于逐帧监测；外接电源时不能做续航判断。

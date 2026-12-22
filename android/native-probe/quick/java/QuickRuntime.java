@@ -116,6 +116,7 @@ final class QuickRuntime {
         env.put("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "sfos-shm");
         if (desktop) {
             env.put("SFOS_DESKTOP", "1");
+            env.put("mesa_glthread", "true");
             // NativeTouch already coalesces moves before Wayland delivery.
             env.put("QML_NO_TOUCH_COMPRESSION", "1");
             env.put("HOME", context.getFilesDir().getPath());

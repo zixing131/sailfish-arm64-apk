@@ -292,7 +292,10 @@ abstract class DesktopChecks extends Instrumentation {
 
 /** Measurements begin in an already running instrumentation process. */
 public final class StartupChecks extends DesktopChecks {
+    private boolean scroll;
+
     @Override public void onCreate(Bundle args) {
+        scroll = args != null && "true".equals(args.getString("scroll"));
         // Exercise launcher choices without changing the tester's saved preferences.
         QuickActivity.checkDisplay = switch (args == null ? "saved" : args.getString("display", "saved")) {
             case "saved" -> null;
@@ -325,6 +328,20 @@ public final class StartupChecks extends DesktopChecks {
             tapLauncher(settingsSlot);
             await("settingsMs", () -> count(0, 70, 360, 715, (r, g, b) -> r < 46 && g > 20 && g < 82 && b > g && b < 106) > 180000
                     && count(0, 70, 360, 715, WHITE) > 1800 && count(211, 100, 344, 149, CYAN) > 260);
+            if (scroll) {
+                settle();
+                screen.measureUploads = true;
+                for (int i = 0; i < 8; i++) {
+                    boolean up = i % 2 == 0;
+                    long down = System.nanoTime();
+                    gesture(180, up ? 534 : 328, 180, up ? 335 : 559, 800);
+                    report.putString("drag" + i, down + ":" + System.nanoTime());
+                    settle();
+                    await("scroll" + i, () -> count(0, 70, 360, 715, WHITE) > 1800
+                            && (count(211, 100, 344, 149, CYAN) > 260) != up);
+                }
+                screen.measureUploads = false;
+            }
             int wlan = themeY(653);
             gesture(118, wlan, 118, wlan, 55);
             await("wlanMs", () -> count(241, 12, 352, 68, CYAN) > 300 && count(0, 70, 360, 715, WHITE) < 1100);
