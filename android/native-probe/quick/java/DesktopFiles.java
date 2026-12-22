@@ -103,8 +103,68 @@ final class DesktopFiles {
                 (app + "\t" + app + "\t" + version + "\n").getBytes(StandardCharsets.US_ASCII), java.nio.file.StandardOpenOption.APPEND);
     }
 
-    static void bindSharedLibs(Path root, Path sharedRoot) throws IOException {
-        if (!Files.isDirectory(sharedRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+    static void bindLibraryPackages(Path root, Path localAppsDir) throws IOException {
+        if (!Files.isDirectory(localAppsDir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        int libCount = 0;
+        try (var dirs = Files.list(localAppsDir)) {
+            for (Path dir : dirs.sorted().collect(java.util.stream.Collectors.toList())) {
+                String name = dir.getFileName().toString();
+                if (name.startsWith(".") || !Files.isDirectory(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                if (Files.isRegularFile(dir.resolve("meta.tsv"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                Path pkgRoot = dir.resolve("root");
+                if (!Files.isDirectory(pkgRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                libCount += bindSharedLibs(root, pkgRoot);
+                Path srcShare = pkgRoot.resolve("usr/share");
+                if (Files.isDirectory(srcShare, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    try (var walk = Files.walk(srcShare)) {
+                        for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
+                            if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                            Path rel = pkgRoot.relativize(src);
+                            Path dst = root.resolve(rel);
+                            String relUnix = rel.toString().replace('\\', '/');
+                            if (relUnix.startsWith("usr/share/applications/") && relUnix.endsWith(".desktop")) continue;
+                            Files.createDirectories(dst.getParent());
+                            Path qmlBase = qmlRelocationRoot(root, name, relUnix);
+                            if (Files.isSymbolicLink(src)) {
+                                Files.deleteIfExists(dst);
+                                Files.createSymbolicLink(dst, Files.readSymbolicLink(src));
+                            } else if (qmlBase != null) {
+                                String qml = new String(Files.readAllBytes(src), StandardCharsets.UTF_8);
+                                String qdir = dst.getParent().toUri().toASCIIString();
+                                var imports = LOCAL_IMPORT.matcher(qml);
+                                var relocated = new StringBuffer();
+                                while (imports.find()) {
+                                    Path target = dst.getParent().resolve(imports.group(1)).normalize();
+                                    if (target.startsWith(qmlBase))
+                                        imports.appendReplacement(relocated, Matcher.quoteReplacement("import \"" + target.toUri().toASCIIString() + "\""));
+                                    else
+                                        imports.appendReplacement(relocated, Matcher.quoteReplacement(imports.group(0)));
+                                }
+                                String header = "import \"" + qdir + "\"\n";
+                                String body = imports.appendTail(relocated).toString();
+                                var pragma = Pattern.compile("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?").matcher(body);
+                                int insertPos = 0;
+                                while (pragma.find()) insertPos = pragma.end();
+                                String content = insertPos > 0
+                                        ? (body.substring(0, insertPos) + header + body.substring(insertPos))
+                                        : (header + body);
+                                Files.write(dst, content.getBytes(StandardCharsets.UTF_8),
+                                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+                            } else if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                                if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                                else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (libCount > 0) android.util.Log.i(QuickActivity.TAG, "SFOS_SHARED_LIBS=" + libCount);
+    }
+
+    static int bindSharedLibs(Path root, Path sharedRoot) throws IOException {
+        if (!Files.isDirectory(sharedRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return 0;
+        int count = 0;
         for (String libDirName : new String[]{"usr/lib64", "usr/lib"}) {
             Path srcLib = sharedRoot.resolve(libDirName);
             if (!Files.isDirectory(srcLib, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
@@ -114,7 +174,7 @@ final class DesktopFiles {
                     String fn = src.getFileName().toString();
                     Path dst = root.resolve(fn);
                     if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                    if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                    if (java.io.File.separatorChar == '/') { Files.createSymbolicLink(dst, src); count++; }
                 }
             }
             for (String sub : new String[]{"qt5/qml", "qt5/plugins"}) {
@@ -132,12 +192,20 @@ final class DesktopFiles {
                 }
             }
         }
+        return count;
+    }
+
+    private static Path qmlRelocationRoot(Path root, String appId, String relUnix) {
+        if (!relUnix.endsWith(".qml")) return null;
+        if (relUnix.startsWith("usr/share/" + appId + "/")) return root.resolve("usr/share").resolve(appId);
+        if (relUnix.startsWith("usr/share/maliit/plugins/")) return root.resolve("usr/share/maliit/plugins");
+        if (relUnix.startsWith("usr/share/jolla-settings/")) return root.resolve("usr/share/jolla-settings");
+        return null;
     }
 
     static void bindLocalApp(Path root, LocalRpm.PackageInfo info, Path appRoot) throws IOException {
         Path srcShare = appRoot.resolve("usr/share");
         if (Files.isDirectory(srcShare, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            Path qmlAppRoot = root.resolve("usr/share").resolve(info.app);
             try (var walk = Files.walk(srcShare)) {
                 for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
                     if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
@@ -145,18 +213,22 @@ final class DesktopFiles {
                     Path dst = root.resolve(rel);
                     Files.createDirectories(dst.getParent());
                     String relUnix = rel.toString().replace('\\', '/');
+                    Path qmlBase = qmlRelocationRoot(root, info.app, relUnix);
                     if (Files.isSymbolicLink(src)) {
                         Files.deleteIfExists(dst);
                         Files.createSymbolicLink(dst, Files.readSymbolicLink(src));
-                    } else if (relUnix.endsWith(".qml") && relUnix.startsWith("usr/share/" + info.app + "/")) {
+                    } else if (qmlBase != null) {
                         String qml = new String(Files.readAllBytes(src), StandardCharsets.UTF_8);
                         String dir = dst.getParent().toUri().toASCIIString();
                         var imports = LOCAL_IMPORT.matcher(qml);
                         var relocated = new StringBuffer();
                         while (imports.find()) {
                             Path target = dst.getParent().resolve(imports.group(1)).normalize();
-                            if (!target.startsWith(qmlAppRoot)) throw new IOException("本地应用 QML 导入越界: " + relUnix);
-                            imports.appendReplacement(relocated, Matcher.quoteReplacement("import \"" + target.toUri().toASCIIString() + "\""));
+                            if (target.startsWith(qmlBase)) {
+                                imports.appendReplacement(relocated, Matcher.quoteReplacement("import \"" + target.toUri().toASCIIString() + "\""));
+                            } else {
+                                imports.appendReplacement(relocated, Matcher.quoteReplacement(imports.group(0)));
+                            }
                         }
                         String header = "import \"" + dir + "\"\n";
                         String body = imports.appendTail(relocated).toString();

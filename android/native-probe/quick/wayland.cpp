@@ -101,6 +101,7 @@ public:
     std::function<bool(uint, int)> radio;
     QString introspect(const QString &) const override {
         return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"Open\">"
+                              "<arg type=\"s\" direction=\"in\"/></method><method name=\"SetLocale\">"
                               "<arg type=\"s\" direction=\"in\"/></method><method name=\"Wifi\"/>"
                               "<method name=\"Bluetooth\"/><method name=\"ManageBluetooth\"/><method name=\"PairedDevices\"/>"
                               "<method name=\"Internet\"/></interface>");
@@ -110,6 +111,18 @@ public:
         const auto method = message.member();
         if (method == "Open" && message.signature() == "s") {
             if (!open(message.arguments().first().toString())) return false;
+        } else if (method == "SetLocale" && message.signature() == "s") {
+            const QString loc = message.arguments().first().toString().trimmed();
+            static const QRegularExpression locRe("\\A[A-Za-z0-9_@.-]{2,32}\\z");
+            if (!locRe.match(loc).hasMatch()) return false;
+            const QByteArray body = "LANG=" + loc.toUtf8() + "\n";
+            const QString dir = QDir::homePath() + "/.local/share/sailfish-native";
+            QDir().mkpath(dir);
+            QFile pf(dir + "/locale.conf");
+            if (pf.open(QIODevice::WriteOnly | QIODevice::Truncate)) pf.write(body);
+            QFile ef("etc/locale.conf");
+            if (ef.open(QIODevice::WriteOnly | QIODevice::Truncate)) ef.write(body);
+            fprintf(stderr, "SFOS_SET_LOCALE=%s\n", qPrintable(loc));
         } else if (message.arguments().isEmpty()) {
             static const QMap<QString, int> requests{{"Wifi", -2}, {"Bluetooth", -3}, {"ManageBluetooth", -4},
                                                       {"PairedDevices", -5}, {"Internet", -6}};
@@ -417,6 +430,13 @@ void configureCommands() {
     const auto wallpaper = QUrl::fromLocalFile(dir.absoluteFilePath("usr/share/ambience/sailfish5-2/images/ambience_sailfish5-2.jpg")).toEncoded();
     replace(home + "backgrounds/HomeWallpaperLoader.qml", "return Lipstick.compositor.wallpaper.ambience.wallpaperUrl",
             "return String(Lipstick.compositor.wallpaper.ambience.wallpaperUrl) || '" + wallpaper + "'");
+    // Persist system language inside the Android sandbox instead of blocking on a dsme device reboot.
+    const QString langPage = "usr/share/jolla-settings/pages/language/language.qml";
+    replace(langPage, "import QtQuick 2.0", "import QtQuick 2.0\nimport Nemo.DBus 2.0");
+    replace(langPage, "id: root", "id: root" + hostRadio);
+    replace(langPage,
+            "script: root.languageModel.setSystemLocale(updateAndRebootAnimation.locale, LanguageModel.UpdateAndReboot)",
+            "script: { hostRadio.call('SetLocale', [updateAndRebootAnimation.locale]); fadeOutRectangle.opacity = 0; pageStack.pop(); }");
     // MDesktopEntry (GLib g_key_file) reads .desktop files outside Qt's file engine; supply real session paths.
     replace("usr/share/store-client/pages/AppLauncher.qml", "filePath = files[i]",
             "filePath = '" + dir.absolutePath().toUtf8() + "' + files[i]");
@@ -522,6 +542,7 @@ int runXdgOpen(const QString &target) {
                                                    "org.sailfishos.NativeQuick", "Open");
         call << entry;
         const auto reply = bus.call(call, QDBus::Block, 3000);
+        fprintf(stderr, "SFOS_XDG_OPEN=%s ok=%d\n", qPrintable(entry), int(reply.type() == QDBusMessage::ReplyMessage));
         return reply.type() == QDBusMessage::ReplyMessage ? 0 : 3;
     }
     if (arg.startsWith("http://") || arg.startsWith("https://")) {
@@ -585,6 +606,7 @@ QStringList findMissingLibs(const QString &binary, const QProcessEnvironment &en
     auto it = re.globalMatch(out);
     while (it.hasNext()) missing.append(it.next().captured(1));
     missing.removeDuplicates();
+    fprintf(stderr, "SFOS_LDD_CHECK=%s exit=%d missing=%d\n", qPrintable(binary), probe.exitCode(), missing.size());
     return missing;
 }
 

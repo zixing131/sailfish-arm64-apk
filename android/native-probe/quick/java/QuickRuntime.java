@@ -117,7 +117,7 @@ final class QuickRuntime {
             catch (IOException e) { Log.w(QuickActivity.TAG, "本地 RPM 校验失败，未加载"); }
             if (weather != null) DesktopFiles.bind(root, LocalRpm.APP, "1.0.3-1\tnoarch", root.resolve("quick"), weather);
             try {
-                DesktopFiles.bindSharedLibs(root, context.getFilesDir().toPath().resolve("local-apps/_shared-libs/root"));
+                DesktopFiles.bindLibraryPackages(root, context.getFilesDir().toPath().resolve("local-apps"));
                 for (var local : LocalRpm.listInstalled(context.getFilesDir().toPath())) {
                     if (local.app.equals(LocalRpm.APP) && weather != null) continue;
                     DesktopFiles.bindLocalApp(root, local, LocalRpm.appRoot(context.getFilesDir().toPath(), local.app));
@@ -296,7 +296,25 @@ final class QuickRuntime {
             env.put("QML2_IMPORT_PATH", work + "/usr/lib64/qt5/qml:" + work);
             env.put("QT_PLUGIN_PATH", work + ":" + work + "/usr/lib64/qt5/plugins");
             env.put("LANG", "C.UTF-8");
-            env.put("LANGUAGE", "zh_CN:en");
+            String language = "zh_CN:en";
+            if (daily) {
+                var localeFile = homePath.resolve(".local/share/sailfish-native/locale.conf");
+                if (Files.isRegularFile(localeFile)) {
+                    String saved = new String(Files.readAllBytes(localeFile), java.nio.charset.StandardCharsets.UTF_8).trim();
+                    for (String l : saved.split("\\R")) {
+                        if (l.startsWith("LANG=")) {
+                            String loc = l.substring(5).replace("\"", "").trim();
+                            if (loc.matches("[A-Za-z0-9_@.-]+")) {
+                                Files.write(work.toPath().resolve("etc/locale.conf"),
+                                        ("LANG=" + loc + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                                String base = loc.contains(".") ? loc.substring(0, loc.indexOf('.')) : loc;
+                                language = base.startsWith("en") ? base : (base + ":en");
+                            }
+                        }
+                    }
+                }
+            }
+            env.put("LANGUAGE", language);
             var zones = work.toPath().resolve("usr/share/zoneinfo");
             var zone = java.util.TimeZone.getDefault();
             String id = zone.getID();

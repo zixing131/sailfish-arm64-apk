@@ -750,15 +750,52 @@ class InstalledApps final : public QDBusVirtualObject {
             }
             const QString srcShare = appRoot + "/usr/share";
             if (QDir(srcShare).exists()) {
+                const QRegularExpression localImport("(?m)^(\\s*import\\s+)\"([^\"]+)\"");
                 QDirIterator it(srcShare, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
                 while (it.hasNext()) {
                     const QString src = it.next();
                     const QString rel = QDir(appRoot).relativeFilePath(src);
+                    if (rel.startsWith("usr/share/applications/") && rel.endsWith(".desktop")) continue;
                     const QString dst = work + "/" + rel;
-                    if (QFileInfo::exists(dst)) continue;
                     QDir().mkpath(QFileInfo(dst).absolutePath());
-                    QFile::remove(dst);
-                    ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                    const QString qmlBase = rel.endsWith(".qml")
+                        ? (rel.startsWith("usr/share/maliit/plugins/") ? (work + "/usr/share/maliit/plugins")
+                           : rel.startsWith("usr/share/jolla-settings/") ? (work + "/usr/share/jolla-settings")
+                           : QString())
+                        : QString();
+                    if (!qmlBase.isEmpty()) {
+                        QFile f(src);
+                        if (!f.open(QIODevice::ReadOnly)) continue;
+                        QString qml = QString::fromUtf8(f.readAll());
+                        QString out;
+                        int last = 0;
+                        auto mi = localImport.globalMatch(qml);
+                        while (mi.hasNext()) {
+                            const auto m = mi.next();
+                            out += qml.mid(last, m.capturedStart() - last);
+                            const QString target = QDir::cleanPath(QFileInfo(dst).absolutePath() + "/" + m.captured(2));
+                            if (target.startsWith(qmlBase))
+                                out += m.captured(1) + "\"" + QUrl::fromLocalFile(target).toEncoded() + "\"";
+                            else
+                                out += m.captured(0);
+                            last = m.capturedEnd();
+                        }
+                        out += qml.mid(last);
+                        const QString header = "import \"" + QUrl::fromLocalFile(QFileInfo(dst).absolutePath()).toEncoded() + "\"\n";
+                        static const QRegularExpression pragmaRe("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?");
+                        int insertPos = 0;
+                        auto pi = pragmaRe.globalMatch(out);
+                        while (pi.hasNext()) insertPos = pi.next().capturedEnd();
+                        const QString finalQml = insertPos > 0
+                            ? (out.left(insertPos) + header + out.mid(insertPos))
+                            : (header + out);
+                        QFile wf(dst);
+                        if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) wf.write(finalQml.toUtf8());
+                    } else {
+                        if (QFileInfo::exists(dst)) continue;
+                        QFile::remove(dst);
+                        ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                    }
                 }
             }
             packages[mainPkg] = mainPkg + ";" + ver + ";" + arch + ";installed";
@@ -844,7 +881,13 @@ class InstalledApps final : public QDBusVirtualObject {
                 const QString rel = QDir(appRoot).relativeFilePath(src);
                 const QString dst = work + "/" + rel;
                 QDir().mkpath(QFileInfo(dst).absolutePath());
-                if (rel.endsWith(".qml") && rel.startsWith("usr/share/" + appId + "/")) {
+                const QString qmlBase = rel.endsWith(".qml")
+                    ? (rel.startsWith("usr/share/" + appId + "/") ? qmlAppRoot
+                       : rel.startsWith("usr/share/maliit/plugins/") ? (work + "/usr/share/maliit/plugins")
+                       : rel.startsWith("usr/share/jolla-settings/") ? (work + "/usr/share/jolla-settings")
+                       : QString())
+                    : QString();
+                if (!qmlBase.isEmpty()) {
                     QFile f(src);
                     if (!f.open(QIODevice::ReadOnly)) continue;
                     QString qml = QString::fromUtf8(f.readAll());
@@ -855,7 +898,7 @@ class InstalledApps final : public QDBusVirtualObject {
                         const auto m = mi.next();
                         out += qml.mid(last, m.capturedStart() - last);
                         const QString target = QDir::cleanPath(QFileInfo(dst).absolutePath() + "/" + m.captured(2));
-                        if (target.startsWith(qmlAppRoot))
+                        if (target.startsWith(qmlBase))
                             out += m.captured(1) + "\"" + QUrl::fromLocalFile(target).toEncoded() + "\"";
                         else
                             out += m.captured(0);

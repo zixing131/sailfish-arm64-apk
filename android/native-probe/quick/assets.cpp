@@ -145,15 +145,24 @@ public:
             if (translator->load(path)) QCoreApplication::installTranslator(translator);
             else delete translator;
         };
+        const QString langEnv = QString::fromUtf8(qgetenv("LANGUAGE"));
+        const QString langPrimary = langEnv.section(':', 0, 0).section('.', 0, 0);
         auto translate = [&](const QString &dirPath, const QString &catalog) {
             const QString base = dirPath + "/" + catalog;
-            // Qt checks translators in reverse install order: English fallback first, zh_CN on top.
+            // Qt checks translators in reverse install order: English fallback first, user locale on top.
             installQm(base + "_eng_en.qm");
             installQm(base + "-eng_en.qm");
             installQm(base + "-en_US.qm");
             installQm(base + "-en_GB.qm");
-            installQm(base + "-zh_CN.qm");
-            installQm(base + "_zh_CN.qm");
+            if (!langPrimary.isEmpty() && !langPrimary.startsWith("en")) {
+                installQm(base + "-" + langPrimary + ".qm");
+                installQm(base + "_" + langPrimary + ".qm");
+                const QString langShort = langPrimary.section('_', 0, 0);
+                if (langShort != langPrimary) {
+                    installQm(base + "-" + langShort + ".qm");
+                    installQm(base + "_" + langShort + ".qm");
+                }
+            }
         };
         const QString shortName = app.section('-', -1);
         QStringList catalogs;

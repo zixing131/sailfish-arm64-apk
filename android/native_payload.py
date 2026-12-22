@@ -359,6 +359,12 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
                 if binary.count(old) != 1:
                     raise ValueError(f'unexpected ssu path {path!r}')
                 binary = binary.replace(old, b'\0' + path[1:] + b'\0\0')
+        if name == 'libcontentaction5.so.0' and quick and (quick / 'desktop.zip').is_file():
+            # Route ContentAction launcher calls through our PATH invoker shim instead of /usr/bin/invoker.
+            old = b'\0/usr/bin/invoker\0'
+            if binary.count(old) != 1:
+                raise ValueError('unexpected ContentAction invoker path')
+            binary = binary.replace(old, b'\0invoker' + b'\0' * (len(old) - 8))
         if name == 'libnssckbi.so' and quick and (quick / 'desktop.zip').is_file():
             # Point p11-kit-trust at the session-local Android CA bundle so Gecko/Browser verifies HTTPS.
             old = b'\0/etc/pki/ca-trust/source:/usr/share/pki/ca-trust-source\0'
