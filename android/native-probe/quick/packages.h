@@ -286,7 +286,9 @@ class InstalledApps final : public QDBusVirtualObject {
         if (!f.open(QIODevice::ReadOnly)) return false;
         int count = 0;
         while (!f.atEnd()) {
-            const auto cols = QString::fromUtf8(f.readLine()).trimmed().split('\t');
+            QString line = QString::fromUtf8(f.readLine());
+            while (line.endsWith('\n') || line.endsWith('\r')) line.chop(1);
+            const auto cols = line.split('\t');
             if (cols.size() < 7) continue;
             RepoPkg p;
             p.name = cols[0]; p.version = cols[1]; p.arch = cols[2]; p.repo = repoId;
@@ -463,6 +465,9 @@ class InstalledApps final : public QDBusVirtualObject {
             "sailjail", "mapplauncherd", "lipstick", "jolla-settings", "sailfishsilica", "sailfish-content-graphics",
             "nemo-qml-plugin-configuration", "nemo-qml-plugin-connectivity", "nemo-qml-plugin-systemsettings",
             "nemo-qml-plugin-dbus", "nemo-qml-plugin-notifications", "nemo-qml-plugin-time", "nemo-qml-plugin-thumbnailer",
+            "nemo-qml-plugin-contacts-qt5", "nemo-qml-plugin-messages-internal-qt5", "libcommhistory-qt5",
+            "maliit-framework-wayland", "sailfish-components-media-qt5", "sailfish-components-telephony-qt5",
+            "voicecall-qt5", "qtcontacts-sqlite-qt5", "qt5-qtdeclarative-import-qtquick2plugin",
             "qt5-qtdeclarative-import-localstorageplugin", "qt5-plugin-sqldriver-sqlite",
             "oneshot", "shadow-utils", "systemd", "coreutils", "glibc", "sailfish-version", "dconf", "ca-certificates"
         };
@@ -1003,6 +1008,82 @@ class InstalledApps final : public QDBusVirtualObject {
 public:
     explicit InstalledApps(QObject *parent) : QDBusVirtualObject(parent) {}
 
+    void repairMissingLibs(const QStringList &missingSonames, std::function<void()> onDone) {
+        auto run = [this, missingSonames, onDone](bool ok, const QString &) {
+            if (!ok) { onDone(); return; }
+            QStringList plan;
+            QSet<QString> seen;
+            QStringList queue;
+            for (const QString &so : missingSonames) {
+                const QString key = so + "()(64bit)";
+                QString target = provideToPkg.value(key);
+                if (target.isEmpty()) {
+                    for (auto it = provideToPkg.cbegin(); it != provideToPkg.cend(); ++it) {
+                        if (it.key().startsWith(so + "(")) { target = it.value(); break; }
+                    }
+                }
+                if (!target.isEmpty() && !seen.contains(target) && !bundledPkgs.contains(target)) {
+                    seen.insert(target);
+                    queue.append(target);
+                }
+            }
+            while (!queue.isEmpty() && plan.size() < 32) {
+                const QString pkg = queue.takeFirst();
+                if (!repoByName.contains(pkg)) continue;
+                plan.append(pkg);
+                for (const QString &req : repoByName[pkg].requiresList) {
+                    if (shouldSkipReq(req)) continue;
+                    QString t = repoByName.contains(req) ? req : provideToPkg.value(req);
+                    if (!t.isEmpty() && !seen.contains(t) && !bundledPkgs.contains(t)) {
+                        seen.insert(t);
+                        queue.append(t);
+                    }
+                }
+            }
+            if (plan.isEmpty()) { onDone(); return; }
+            fprintf(stderr, "SFOS_AUTO_LIBS_PLAN=%s\n", qPrintable(plan.join(",")));
+            auto idx = std::make_shared<int>(0);
+            auto nextPkg = std::make_shared<std::function<void()>>();
+            const QString sharedRoot = QDir::homePath() + "/local-apps/_shared-libs/root";
+            QDir().mkpath(sharedRoot);
+            *nextPkg = [this, plan, idx, sharedRoot, nextPkg, onDone]() {
+                if (*idx >= plan.size()) {
+                    const QString work = QDir::currentPath();
+                    for (const QString &libName : {"usr/lib64", "usr/lib"}) {
+                        const QString srcLib = sharedRoot + "/" + libName;
+                        if (!QDir(srcLib).exists()) continue;
+                        for (const auto &fi : QDir(srcLib).entryInfoList(QDir::Files | QDir::System | QDir::NoDotAndDotDot)) {
+                            const QString dst = work + "/" + fi.fileName();
+                            if (QFileInfo::exists(dst)) continue;
+                            QFile::remove(dst);
+                            ::symlink(fi.absoluteFilePath().toUtf8().constData(), dst.toUtf8().constData());
+                        }
+                    }
+                    fprintf(stderr, "SFOS_AUTO_LIBS=ready\n");
+                    onDone();
+                    return;
+                }
+                const auto &dp = repoByName[plan[*idx]];
+                auto *reply = net.get(makeRequest(dp.baseUrl + dp.href + dp.query, dp.useStoreAuth));
+                connect(reply, &QNetworkReply::finished, this, [this, reply, idx, sharedRoot, nextPkg]() {
+                    reply->deleteLater();
+                    if (reply->error() == QNetworkReply::NoError) {
+                        const QByteArray body = reply->readAll();
+                        QStringList bins, desktops;
+                        QString err;
+                        if (body.size() >= 112 && body.size() <= 32 * 1024 * 1024)
+                            unpackRpmInto(body, sharedRoot, bins, desktops, err);
+                    }
+                    (*idx)++;
+                    (*nextPkg)();
+                });
+            };
+            (*nextPkg)();
+        };
+        if (jollaLoaded) run(true, {});
+        else fetchRepo("jolla", jollaBase, QString(), false, false, run);
+    }
+
     bool start(QDBusConnection bus) {
         busConn = bus;
         QFile file("usr/share/sailfish-native/applications.tsv");
@@ -1035,6 +1116,9 @@ public:
         fprintf(stderr, "SFOS_REGISTRY_LOAD=pkgs:%d desktops:%d\n", packages.size(), entries.size());
         auto *ssu = new SsuRepoManager(this);
         if (!ssu->start(bus)) fprintf(stderr, "SFOS_SSU_DBUS=unavailable\n");
+        setMissingLibRepairHandler([this](const QStringList &missing, std::function<void()> done) {
+            repairMissingLibs(missing, std::move(done));
+        });
         return !packages.isEmpty() && entries.size() >= packages.size()
             && bus.registerVirtualObject(root, this, QDBusConnection::SubPath) && bus.registerService(service);
     }

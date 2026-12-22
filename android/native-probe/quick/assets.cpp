@@ -44,6 +44,7 @@ struct PathMap {
     QString root, argShare, parentProc;
     QString map(const QString &file) const {
         const auto path = QDir::cleanPath(file);
+        if (path == "/usr/bin/invoker") return root + "/bin/invoker";
         if (path.startsWith("/usr/share/") || path.startsWith("/usr/lib64/qt5/")
                 || path.startsWith("/usr/lib64/maliit/"))
             return root + path;

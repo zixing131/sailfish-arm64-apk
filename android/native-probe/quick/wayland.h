@@ -42,9 +42,11 @@ private:
 
 int runClient();
 #ifdef SFOS_SESSION
+#include <functional>
 class QGuiApplication;
 int runQmlApp(QGuiApplication &app, const QString &name, const QString &qmlRelPath = QString());
 int runXdgOpen(const QString &target);
 bool registerHotLocalApp(const QString &app, const QString &mode, const QString &target);
 void unregisterHotLocalApp(const QString &app);
+void setMissingLibRepairHandler(std::function<void(const QStringList &, std::function<void()>)> handler);
 #endif

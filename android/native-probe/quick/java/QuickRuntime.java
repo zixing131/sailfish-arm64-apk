@@ -111,6 +111,7 @@ final class QuickRuntime {
             catch (IOException e) { Log.w(QuickActivity.TAG, "本地 RPM 校验失败，未加载"); }
             if (weather != null) DesktopFiles.bind(root, LocalRpm.APP, "1.0.3-1\tnoarch", root.resolve("quick"), weather);
             try {
+                DesktopFiles.bindSharedLibs(root, context.getFilesDir().toPath().resolve("local-apps/_shared-libs/root"));
                 for (var local : LocalRpm.listInstalled(context.getFilesDir().toPath())) {
                     if (local.app.equals(LocalRpm.APP) && weather != null) continue;
                     DesktopFiles.bindLocalApp(root, local, LocalRpm.appRoot(context.getFilesDir().toPath(), local.app));
@@ -145,6 +146,10 @@ final class QuickRuntime {
             if (Files.exists(root.resolve("xdg-open"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 var bin = Files.createDirectories(root.resolve("bin"));
                 Files.createSymbolicLink(bin.resolve("xdg-open"), root.resolve("xdg-open"));
+            }
+            if (Files.exists(root.resolve("invoker"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                var bin = Files.createDirectories(root.resolve("bin"));
+                Files.createSymbolicLink(bin.resolve("invoker"), root.resolve("invoker"));
             }
             boolean daily = "org.sailfishos.nativedesktop".equals(context.getPackageName()) && !QuickActivity.deviceChecks;
             var homePath = context.getFilesDir().toPath();

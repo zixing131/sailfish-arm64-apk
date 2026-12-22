@@ -102,6 +102,37 @@ final class DesktopFiles {
                 (app + "\t" + app + "\t" + version + "\n").getBytes(StandardCharsets.US_ASCII), java.nio.file.StandardOpenOption.APPEND);
     }
 
+    static void bindSharedLibs(Path root, Path sharedRoot) throws IOException {
+        if (!Files.isDirectory(sharedRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        for (String libDirName : new String[]{"usr/lib64", "usr/lib"}) {
+            Path srcLib = sharedRoot.resolve(libDirName);
+            if (!Files.isDirectory(srcLib, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+            try (var files = Files.list(srcLib)) {
+                for (Path src : files.collect(java.util.stream.Collectors.toList())) {
+                    if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    String fn = src.getFileName().toString();
+                    Path dst = root.resolve(fn);
+                    if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                }
+            }
+            for (String sub : new String[]{"qt5/qml", "qt5/plugins"}) {
+                Path srcQt = srcLib.resolve(sub);
+                if (!Files.isDirectory(srcQt, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                try (var walk = Files.walk(srcQt)) {
+                    for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
+                        if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                        Path rel = srcLib.relativize(src);
+                        Path dst = root.resolve("usr/lib64").resolve(rel);
+                        if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                        Files.createDirectories(dst.getParent());
+                        if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                    }
+                }
+            }
+        }
+    }
+
     static void bindLocalApp(Path root, LocalRpm.PackageInfo info, Path appRoot) throws IOException {
         Path srcShare = appRoot.resolve("usr/share");
         if (Files.isDirectory(srcShare, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {

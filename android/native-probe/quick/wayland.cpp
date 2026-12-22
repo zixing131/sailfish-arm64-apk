@@ -547,6 +547,32 @@ int runQmlApp(QGuiApplication &app, const QString &name, const QString &qmlRelPa
     return app.exec();
 }
 
+std::function<void(const QStringList &, std::function<void()>)> &repairHandler() {
+    static std::function<void(const QStringList &, std::function<void()>)> h;
+    return h;
+}
+
+QStringList findMissingLibs(const QString &binary, const QProcessEnvironment &env) {
+    const auto dir = QDir::current();
+    QProcess probe;
+    probe.setProcessEnvironment(env);
+    probe.setProcessChannelMode(QProcess::MergedChannels);
+    probe.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
+                {"--inhibit-cache", "--list", dir.absoluteFilePath(binary)});
+    if (!probe.waitForFinished(3000)) return {};
+    const QString out = QString::fromUtf8(probe.readAllStandardOutput());
+    QStringList missing;
+    static const QRegularExpression re("(?m)^\\s*([A-Za-z0-9_+.-]+\\.so[0-9.]*)\\s+=>\\s+not found");
+    auto it = re.globalMatch(out);
+    while (it.hasNext()) missing.append(it.next().captured(1));
+    missing.removeDuplicates();
+    return missing;
+}
+
+void setMissingLibRepairHandler(std::function<void(const QStringList &, std::function<void()>)> handler) {
+    repairHandler() = std::move(handler);
+}
+
 bool registerHotLocalApp(const QString &app, const QString &mode, const QString &target) {
     const QRegularExpression idRe("\\A[A-Za-z0-9_+.-]+\\z");
     if (app.startsWith('.') || !idRe.match(app).hasMatch()) return false;
@@ -701,10 +727,28 @@ void Session::launch(QProcess &process, const QString &binary) {
     env.insert("MALIIT_SERVER_ADDRESS", address);
     process.setProcessEnvironment(env);
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    auto command = commandFor(binary);
-    const auto executable = command.takeFirst();
-    process.start(executable, command);
-    fprintf(stderr, "SFOS_APP_START=%s\n", qPrintable(binary));
+    auto startNow = [&process, binary]() {
+        auto command = commandFor(binary);
+        const auto executable = command.takeFirst();
+        process.start(executable, command);
+        fprintf(stderr, "SFOS_APP_START=%s\n", qPrintable(binary));
+    };
+    if (localApps().contains(binary) && localApps().value(binary).mode == "elf" && repairHandler()) {
+        const QStringList missing = findMissingLibs(binary, env);
+        if (!missing.isEmpty()) {
+            fprintf(stderr, "SFOS_AUTO_LIBS=%s missing=%s\n", qPrintable(binary), qPrintable(missing.join(",")));
+            repairHandler()(missing, [this, &process, binary]() {
+                if (process.state() == QProcess::NotRunning) {
+                    auto command = commandFor(binary);
+                    const auto executable = command.takeFirst();
+                    process.start(executable, command);
+                    fprintf(stderr, "SFOS_APP_START=%s\n", qPrintable(binary));
+                }
+            });
+            return;
+        }
+    }
+    startNow();
 }
 
 bool Session::openApplication(const QString &entry) {
