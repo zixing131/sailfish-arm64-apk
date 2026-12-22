@@ -26,6 +26,132 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+// Minimal org.nemo.ssu D-Bus service for community stores (Sailfish Club, Chum, Storeman).
+class SsuRepoManager final : public QDBusVirtualObject {
+    const QString service = "org.nemo.ssu", path = "/org/nemo/ssu";
+
+    static bool validRepo(const QString &s) {
+        static const QRegularExpression re("\\A[A-Za-z0-9_+.-]{1,128}\\z");
+        return !s.isEmpty() && !s.startsWith('.') && re.match(s).hasMatch();
+    }
+
+    QString persistFile() const {
+        const QString dir = QDir::homePath() + "/.local/share/sailfish-native";
+        QDir().mkpath(dir);
+        return dir + "/custom-repos.tsv";
+    }
+
+    void writeRepoFile(const QString &name, const QString &url, bool enabled = true) {
+        QDir().mkpath("etc/zypp/repos.d");
+        QFile f("etc/zypp/repos.d/" + name + ".repo");
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            const QByteArray body = "[" + name.toUtf8() + "]\nname=" + name.toUtf8()
+                + "\nenabled=" + (enabled ? "1" : "0") + "\nautorefresh=0\nbaseurl="
+                + url.toUtf8() + "\ntype=rpm-md\n";
+            f.write(body);
+        }
+        // Also mirror into etc/ssu/ssu.ini [repository-urls] so apps inspecting ssu.ini see it.
+        QFile ini("etc/ssu/ssu.ini");
+        QString content;
+        if (ini.open(QIODevice::ReadOnly)) {
+            content = QString::fromUtf8(ini.readAll());
+            ini.close();
+        }
+        const QString entry = name + "=" + url;
+        if (!content.contains(name + "=")) {
+            if (!content.contains("[repository-urls]")) {
+                if (!content.isEmpty() && !content.endsWith('\n')) content += '\n';
+                content += "[repository-urls]\n";
+            }
+            const int idx = content.indexOf("[repository-urls]");
+            const int nl = content.indexOf('\n', idx);
+            if (nl >= 0) content.insert(nl + 1, entry + "\n");
+            else content += "\n" + entry + "\n";
+            if (ini.open(QIODevice::WriteOnly | QIODevice::Truncate)) ini.write(content.toUtf8());
+        }
+    }
+
+    void saveRepos(const QMap<QString, QString> &repos) {
+        QFile f(persistFile());
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+        for (auto it = repos.cbegin(); it != repos.cend(); ++it)
+            f.write((it.key() + "\t" + it.value() + "\n").toUtf8());
+    }
+
+    QMap<QString, QString> loadRepos() {
+        QMap<QString, QString> repos;
+        QFile f(persistFile());
+        if (!f.open(QIODevice::ReadOnly)) return repos;
+        while (!f.atEnd()) {
+            const auto cols = QString::fromUtf8(f.readLine()).trimmed().split('\t');
+            if (cols.size() >= 2 && validRepo(cols[0])) repos[cols[0]] = cols[1];
+        }
+        return repos;
+    }
+
+public:
+    explicit SsuRepoManager(QObject *parent) : QDBusVirtualObject(parent) {}
+
+    bool start(QDBusConnection bus) {
+        QDir().mkpath("etc/zypp/repos.d");
+        const auto saved = loadRepos();
+        for (auto it = saved.cbegin(); it != saved.cend(); ++it)
+            writeRepoFile(it.key(), it.value(), true);
+        return bus.registerVirtualObject(path, this, QDBusConnection::SubPath) && bus.registerService(service);
+    }
+
+    QString introspect(const QString &) const override { return {}; }
+
+    bool handleMessage(const QDBusMessage &msg, const QDBusConnection &bus) override {
+        const auto member = msg.member();
+        if (member == "addRepo" && msg.signature() == "ss") {
+            const QString repo = msg.arguments().at(0).toString().trimmed();
+            const QString url = msg.arguments().at(1).toString().trimmed();
+            if (!validRepo(repo) || (!url.startsWith("https://") && !url.startsWith("http://")))
+                return bus.send(msg.createErrorReply(QDBusError::InvalidArgs, "Invalid repo name or URL"));
+            auto repos = loadRepos();
+            repos[repo] = url;
+            saveRepos(repos);
+            writeRepoFile(repo, url, true);
+            fprintf(stderr, "SFOS_SSU_ADD_REPO=%s url=%s\n", qPrintable(repo), qPrintable(url));
+            return bus.send(msg.createReply());
+        }
+        if (member == "modifyRepo" && msg.signature() == "is") {
+            const int action = msg.arguments().at(0).toInt();
+            const QString repo = msg.arguments().at(1).toString().trimmed();
+            if (validRepo(repo)) {
+                auto repos = loadRepos();
+                if (action == 2) {
+                    repos.remove(repo);
+                    saveRepos(repos);
+                    QFile::remove("etc/zypp/repos.d/" + repo + ".repo");
+                } else if (repos.contains(repo)) {
+                    writeRepoFile(repo, repos[repo], action != 1);
+                }
+            }
+            return bus.send(msg.createReply());
+        }
+        if (member == "removeRepo" && msg.signature() == "s") {
+            const QString repo = msg.arguments().at(0).toString().trimmed();
+            if (validRepo(repo)) {
+                auto repos = loadRepos();
+                repos.remove(repo);
+                saveRepos(repos);
+                QFile::remove("etc/zypp/repos.d/" + repo + ".repo");
+            }
+            return bus.send(msg.createReply());
+        }
+        if (member == "updateRepos") return bus.send(msg.createReply());
+        if (member == "listRepos") {
+            const auto repos = loadRepos();
+            return bus.send(msg.createReply(QStringList(repos.keys())));
+        }
+        if (member == "release") return bus.send(msg.createReply(QStringLiteral("5.2.0.22")));
+        if (member == "deviceModel") return bus.send(msg.createReply(QStringLiteral("SailfishNative")));
+        return bus.send(msg.createReply());
+    }
+};
+
 // PackageKit D-Bus backend: serves installed apps and downloads/installs Sailfish 5.2.0.22 packages on demand.
 class InstalledApps final : public QDBusVirtualObject {
     const QString service = "org.freedesktop.PackageKit", transaction = service + ".Transaction";
@@ -492,6 +618,196 @@ class InstalledApps final : public QDBusVirtualObject {
         return props;
     }
 
+    static void updateApplicationsTsv(const QString &appId, const QString &pkgName,
+                                      const QString &ver, const QString &arch, bool removeOnly) {
+        const QString path = "usr/share/sailfish-native/applications.tsv";
+        QStringList lines;
+        QFile rf(path);
+        if (rf.open(QIODevice::ReadOnly)) {
+            while (!rf.atEnd()) {
+                const QString line = QString::fromLatin1(rf.readLine()).trimmed();
+                if (line.isEmpty() || line.startsWith(appId + "\t")) continue;
+                lines.append(line);
+            }
+            rf.close();
+        }
+        if (!removeOnly)
+            lines.append(appId + "\t" + pkgName + "\t" + ver + "\t" + arch);
+        QFile wf(path);
+        if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            wf.write((lines.join("\n") + "\n").toLatin1());
+    }
+
+    static bool readRpmHeaderTags(const QByteArray &rpm, QString &pkg, QString &ver, QString &arch) {
+        if (rpm.size() < 112 || readBe32(rpm, 0) != 0xedabeedb) return false;
+        auto hdrEnd = [&](int start, bool parse) -> int {
+            if (start < 0 || start + 16 > rpm.size() || readBe32(rpm, start) != 0x8eade801 || readBe32(rpm, start + 4) != 0)
+                return -1;
+            const quint32 count = readBe32(rpm, start + 8), size = readBe32(rpm, start + 12);
+            const qint64 store = qint64(start) + 16 + qint64(count) * 16;
+            const qint64 end = store + size;
+            if (end > rpm.size()) return -1;
+            if (parse) {
+                QString v, r;
+                for (quint32 i = 0; i < count; ++i) {
+                    const int e = start + 16 + int(i) * 16;
+                    const quint32 tag = readBe32(rpm, e), type = readBe32(rpm, e + 4);
+                    const int off = int(readBe32(rpm, e + 8));
+                    if ((type == 6 || type == 9) && off >= 0 && off < int(size)) {
+                        const int s = int(store) + off;
+                        const int z = rpm.indexOf('\0', s);
+                        if (z > s) {
+                            const QString val = QString::fromUtf8(rpm.mid(s, z - s));
+                            if (tag == 1000) pkg = val;
+                            else if (tag == 1001) v = val;
+                            else if (tag == 1002) r = val;
+                            else if (tag == 1022) arch = val;
+                        }
+                    }
+                }
+                if (!v.isEmpty()) ver = r.isEmpty() ? v : (v + "-" + r);
+            }
+            return int(end);
+        };
+        const int sigEnd = hdrEnd(96, false);
+        return sigEnd >= 0 && hdrEnd((sigEnd + 7) & ~7, true) >= 0 && validId(pkg) && !ver.isEmpty();
+    }
+
+    void emitPercentage(const QString &path, quint32 pct) {
+        QVariantMap changed;
+        changed.insert("Percentage", pct);
+        auto sig = QDBusMessage::createSignal(path, "org.freedesktop.DBus.Properties", "PropertiesChanged");
+        sig << transaction << changed << QStringList{};
+        busConn.send(sig);
+    }
+
+    bool installRpmBuffers(const QString &txPath, const QString &mainPkg, const QString &ver, const QString &arch,
+                           const QString &summary, const QString &mainId, const QList<QByteArray> &rpms) {
+        const QString storeDir = QDir::homePath() + "/local-apps";
+        const QString stage = storeDir + "/.stage-pk-" + QString::number(quint64(QDateTime::currentMSecsSinceEpoch()));
+        const QString stageRoot = stage + "/root";
+        QDir().mkpath(stageRoot);
+        QStringList bins, desktops;
+        QString err;
+        for (const auto &rpm : rpms) {
+            if (!unpackRpmInto(rpm, stageRoot, bins, desktops, err)) {
+                QDir(stage).removeRecursively();
+                failTx(txPath, PK_ERR_INTERNAL, err);
+                return false;
+            }
+        }
+        if (desktops.isEmpty()) {
+            // Library or resource-only RPM: install shared libs / QML modules / usr/share files directly.
+            const QString dest = storeDir + "/" + mainPkg;
+            QDir(dest).removeRecursively();
+            if (!QDir().rename(stage, dest)) {
+                QDir(stage).removeRecursively();
+                failTx(txPath, PK_ERR_INTERNAL, "Failed to commit library package");
+                return false;
+            }
+            const QString work = QDir::currentPath();
+            const QString appRoot = dest + "/root";
+            for (const QString &libName : {"usr/lib64", "usr/lib"}) {
+                const QString srcLib = appRoot + "/" + libName;
+                if (!QDir(srcLib).exists()) continue;
+                for (const auto &fi : QDir(srcLib).entryInfoList(QDir::Files | QDir::System | QDir::NoDotAndDotDot)) {
+                    const QString dst = work + "/" + fi.fileName();
+                    if (!QFileInfo::exists(dst)) {
+                        QFile::remove(dst);
+                        ::symlink(fi.absoluteFilePath().toUtf8().constData(), dst.toUtf8().constData());
+                    }
+                }
+                for (const QString &sub : {"qt5/qml", "qt5/plugins"}) {
+                    const QString srcQt = srcLib + "/" + sub;
+                    if (!QDir(srcQt).exists()) continue;
+                    QDirIterator it(srcQt, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+                    while (it.hasNext()) {
+                        const QString src = it.next();
+                        const QString rel = QDir(srcLib).relativeFilePath(src);
+                        const QString dst = work + "/usr/lib64/" + rel;
+                        if (QFileInfo::exists(dst)) continue;
+                        QDir().mkpath(QFileInfo(dst).absolutePath());
+                        QFile::remove(dst);
+                        ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                    }
+                }
+            }
+            const QString srcShare = appRoot + "/usr/share";
+            if (QDir(srcShare).exists()) {
+                QDirIterator it(srcShare, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+                while (it.hasNext()) {
+                    const QString src = it.next();
+                    const QString rel = QDir(appRoot).relativeFilePath(src);
+                    const QString dst = work + "/" + rel;
+                    if (QFileInfo::exists(dst)) continue;
+                    QDir().mkpath(QFileInfo(dst).absolutePath());
+                    QFile::remove(dst);
+                    ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                }
+            }
+            packages[mainPkg] = mainPkg + ";" + ver + ";" + arch + ";installed";
+            updateApplicationsTsv(mainPkg, mainPkg, ver, arch, false);
+            emitPercentage(txPath, 100);
+            emitSignal(txPath, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(100)});
+            emitSignal(txPath, "Package", {PK_INFO_INSTALLED, packages[mainPkg], summary});
+            finishTx(txPath, PK_EXIT_SUCCESS);
+            fprintf(stderr, "SFOS_PK_INSTALLED_LIB=%s\n", qPrintable(mainPkg));
+            return true;
+        }
+        QString appId = desktops.contains(mainPkg) ? mainPkg : desktops.first();
+        const auto props = parseDesktop(stageRoot + "/usr/share/applications/" + appId + ".desktop");
+        const QString execLine = props.value("Exec");
+        QString displayName = props.value("Name", appId);
+        displayName.replace('\t', ' ');
+        QString iconName = props.value("Icon", appId);
+        iconName.replace('\t', ' ');
+        QString mode, execTarget;
+        for (const QString &tok : execLine.split(QRegularExpression("\\s+"), QString::SkipEmptyParts)) {
+            if (tok.startsWith('-') || tok.startsWith('%')) continue;
+            const QString base = tok.contains('/') ? tok.mid(tok.lastIndexOf('/') + 1) : tok;
+            if (bins.contains(base)) { mode = "elf"; execTarget = "usr/bin/" + base; break; }
+        }
+        if (mode.isEmpty() && bins.contains(appId)) { mode = "elf"; execTarget = "usr/bin/" + appId; }
+        if (mode.isEmpty() && bins.contains(mainPkg)) { mode = "elf"; execTarget = "usr/bin/" + mainPkg; }
+        if (mode.isEmpty() && bins.size() == 1) { mode = "elf"; execTarget = "usr/bin/" + bins.first(); }
+        if (mode.isEmpty()) {
+            const QString qml1 = "usr/share/" + appId + "/qml/" + appId + ".qml";
+            const QString qml2 = "usr/share/" + appId + "/qml/main.qml";
+            if (QFileInfo(stageRoot + "/" + qml1).isFile()) { mode = "qml"; execTarget = qml1; }
+            else if (QFileInfo(stageRoot + "/" + qml2).isFile()) { mode = "qml"; execTarget = qml2; }
+        }
+        if (mode.isEmpty()) {
+            QDir(stage).removeRecursively();
+            failTx(txPath, PK_ERR_INTERNAL, "No runnable ARM64 ELF or QML entry in RPM");
+            return false;
+        }
+        QFile meta(stage + "/meta.tsv");
+        const QByteArray metaLine = (appId + "\t" + mainPkg + "\t" + ver + "\t" + arch + "\t"
+                                     + mode + "\t" + execTarget + "\t" + displayName + "\t" + iconName + "\n").toUtf8();
+        if (!meta.open(QIODevice::WriteOnly | QIODevice::Truncate) || meta.write(metaLine) != metaLine.size()) {
+            QDir(stage).removeRecursively();
+            failTx(txPath, PK_ERR_INTERNAL, "Failed to write metadata");
+            return false;
+        }
+        meta.close();
+        const QString dest = storeDir + "/" + appId;
+        QDir(dest).removeRecursively();
+        if (!QDir().rename(stage, dest)) {
+            QDir(stage).removeRecursively();
+            failTx(txPath, PK_ERR_INTERNAL, "Failed to commit app directory");
+            return false;
+        }
+        if (!hotBindInstalledApp(appId, mainPkg, ver, arch, mode, execTarget, iconName, dest + "/root", err)) {
+            failTx(txPath, PK_ERR_INTERNAL, err);
+            return false;
+        }
+        emitPercentage(txPath, 100);
+        emitSignal(txPath, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(100)});
+        emitSignal(txPath, "Package", {PK_INFO_INSTALLED, packages[mainPkg], summary});
+        finishTx(txPath, PK_EXIT_SUCCESS);
+        return true;
+    }
+
     bool hotBindInstalledApp(const QString &appId, const QString &pkgName, const QString &ver, const QString &arch,
                              const QString &mode, const QString &execTarget, const QString &iconName,
                              const QString &appRoot, QString &err) {
@@ -596,6 +912,7 @@ class InstalledApps final : public QDBusVirtualObject {
         packages[pkgName] = pkgName + ";" + ver + ";" + arch + ";installed";
         pkgToApp[pkgName] = appId;
         installedFiles[pkgName] = QStringList{"/usr/share/applications/" + appId + ".desktop"};
+        updateApplicationsTsv(appId, pkgName, ver, arch, false);
         fprintf(stderr, "SFOS_PK_INSTALLED=%s app=%s mode=%s\n", qPrintable(pkgName), qPrintable(appId), qPrintable(mode));
         return true;
     }
@@ -615,76 +932,10 @@ class InstalledApps final : public QDBusVirtualObject {
         auto nextDownload = std::make_shared<std::function<void()>>();
         *nextDownload = [this, txPath, mainPkg, mainId, state, nextDownload]() {
             if (state->idx >= state->plan.size()) {
+                emitPercentage(txPath, 85);
                 emitSignal(txPath, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(85)});
-                const QString storeDir = QDir::homePath() + "/local-apps";
-                const QString stage = storeDir + "/.stage-pk-" + QString::number(quint64(QDateTime::currentMSecsSinceEpoch()));
-                const QString stageRoot = stage + "/root";
-                QDir().mkpath(stageRoot);
-                QStringList bins, desktops;
-                QString err;
-                for (const auto &rpm : state->rpms) {
-                    if (!unpackRpmInto(rpm, stageRoot, bins, desktops, err)) {
-                        QDir(stage).removeRecursively();
-                        failTx(txPath, PK_ERR_INTERNAL, err);
-                        return;
-                    }
-                }
-                if (desktops.isEmpty()) {
-                    QDir(stage).removeRecursively();
-                    failTx(txPath, PK_ERR_INTERNAL, "RPM contains no .desktop entry");
-                    return;
-                }
-                QString appId = desktops.contains(mainPkg) ? mainPkg : desktops.first();
-                const auto props = parseDesktop(stageRoot + "/usr/share/applications/" + appId + ".desktop");
-                const QString execLine = props.value("Exec");
-                QString displayName = props.value("Name", appId);
-                displayName.replace('\t', ' ');
-                QString iconName = props.value("Icon", appId);
-                iconName.replace('\t', ' ');
-                QString mode, execTarget;
-                for (const QString &tok : execLine.split(QRegularExpression("\\s+"), QString::SkipEmptyParts)) {
-                    if (tok.startsWith('-') || tok.startsWith('%')) continue;
-                    const QString base = tok.contains('/') ? tok.mid(tok.lastIndexOf('/') + 1) : tok;
-                    if (bins.contains(base)) { mode = "elf"; execTarget = "usr/bin/" + base; break; }
-                }
-                if (mode.isEmpty() && bins.contains(appId)) { mode = "elf"; execTarget = "usr/bin/" + appId; }
-                if (mode.isEmpty() && bins.contains(mainPkg)) { mode = "elf"; execTarget = "usr/bin/" + mainPkg; }
-                if (mode.isEmpty() && bins.size() == 1) { mode = "elf"; execTarget = "usr/bin/" + bins.first(); }
-                if (mode.isEmpty()) {
-                    const QString qml1 = "usr/share/" + appId + "/qml/" + appId + ".qml";
-                    const QString qml2 = "usr/share/" + appId + "/qml/main.qml";
-                    if (QFileInfo(stageRoot + "/" + qml1).isFile()) { mode = "qml"; execTarget = qml1; }
-                    else if (QFileInfo(stageRoot + "/" + qml2).isFile()) { mode = "qml"; execTarget = qml2; }
-                }
-                if (mode.isEmpty()) {
-                    QDir(stage).removeRecursively();
-                    failTx(txPath, PK_ERR_INTERNAL, "No runnable ARM64 ELF or QML entry in RPM");
-                    return;
-                }
                 const auto &mp = repoByName[mainPkg];
-                QFile meta(stage + "/meta.tsv");
-                const QByteArray metaLine = (appId + "\t" + mainPkg + "\t" + mp.version + "\t" + mp.arch + "\t"
-                                             + mode + "\t" + execTarget + "\t" + displayName + "\t" + iconName + "\n").toUtf8();
-                if (!meta.open(QIODevice::WriteOnly | QIODevice::Truncate) || meta.write(metaLine) != metaLine.size()) {
-                    QDir(stage).removeRecursively();
-                    failTx(txPath, PK_ERR_INTERNAL, "Failed to write metadata");
-                    return;
-                }
-                meta.close();
-                const QString dest = storeDir + "/" + appId;
-                QDir(dest).removeRecursively();
-                if (!QDir().rename(stage, dest)) {
-                    QDir(stage).removeRecursively();
-                    failTx(txPath, PK_ERR_INTERNAL, "Failed to commit app directory");
-                    return;
-                }
-                if (!hotBindInstalledApp(appId, mainPkg, mp.version, mp.arch, mode, execTarget, iconName, dest + "/root", err)) {
-                    failTx(txPath, PK_ERR_INTERNAL, err);
-                    return;
-                }
-                emitSignal(txPath, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(100)});
-                emitSignal(txPath, "Package", {PK_INFO_INSTALLED, packages[mainPkg], mp.summary});
-                finishTx(txPath, PK_EXIT_SUCCESS);
+                installRpmBuffers(txPath, mainPkg, mp.version, mp.arch, mp.summary, mainId, state->rpms);
                 return;
             }
             const QString pkgName = state->plan[state->idx];
@@ -755,6 +1006,8 @@ public:
         }
         const auto entries = QDir("usr/share/applications").entryList({"*.desktop"}, QDir::Files);
         fprintf(stderr, "SFOS_REGISTRY_LOAD=pkgs:%d desktops:%d\n", packages.size(), entries.size());
+        auto *ssu = new SsuRepoManager(this);
+        if (!ssu->start(bus)) fprintf(stderr, "SFOS_SSU_DBUS=unavailable\n");
         return !packages.isEmpty() && entries.size() >= packages.size()
             && bus.registerVirtualObject(root, this, QDBusConnection::SubPath) && bus.registerService(service);
     }
@@ -814,6 +1067,55 @@ public:
             if (member == "RepoEnable" && msg.signature() == "sb") {
                 if (!bus.send(msg.createReply())) return false;
                 finishTx(path, PK_EXIT_SUCCESS);
+                return true;
+            }
+            if (member == "RepoSetData" && msg.signature() == "sss") {
+                const QString repoId = msg.arguments().at(0).toString().trimmed();
+                const QString param = msg.arguments().at(1).toString().trimmed();
+                if (!bus.send(msg.createReply())) return false;
+                if (param == "remove" && validId(repoId))
+                    QFile::remove("etc/zypp/repos.d/" + repoId + ".repo");
+                fprintf(stderr, "SFOS_PK_REPO_DATA=%s param=%s\n", qPrintable(repoId), qPrintable(param));
+                finishTx(path, PK_EXIT_SUCCESS);
+                return true;
+            }
+            if (member == "InstallFiles" && msg.signature() == "tas") {
+                const QStringList filePaths = msg.arguments().at(1).toStringList();
+                if (!bus.send(msg.createReply())) return false;
+                if (filePaths.isEmpty()) { failTx(path, PK_ERR_INTERNAL, "Empty RPM file list"); return true; }
+                QTimer::singleShot(0, this, [this, path, filePaths]() {
+                    QList<QByteArray> rpms;
+                    QString mainPkg, ver, arch;
+                    qint64 totalBytes = 0;
+                    for (const QString &fp : filePaths) {
+                        QFile f(fp);
+                        if (!f.open(QIODevice::ReadOnly)) {
+                            failTx(path, PK_ERR_INTERNAL, "Cannot open RPM file: " + fp);
+                            return;
+                        }
+                        const QByteArray data = f.readAll();
+                        totalBytes += data.size();
+                        if (data.size() < 112 || totalBytes > 64 * 1024 * 1024) {
+                            failTx(path, PK_ERR_INTERNAL, "RPM file invalid or too large: " + fp);
+                            return;
+                        }
+                        if (mainPkg.isEmpty() && !readRpmHeaderTags(data, mainPkg, ver, arch)) {
+                            failTx(path, PK_ERR_INTERNAL, "Invalid RPM header: " + fp);
+                            return;
+                        }
+                        rpms.append(data);
+                    }
+                    if (arch != "aarch64" && arch != "noarch") {
+                        failTx(path, PK_ERR_INTERNAL, "Unsupported RPM architecture: " + arch);
+                        return;
+                    }
+                    fprintf(stderr, "SFOS_PK_INSTALL_FILES=%s ver=%s arch=%s count=%d\n",
+                            qPrintable(mainPkg), qPrintable(ver), qPrintable(arch), rpms.size());
+                    emitPercentage(path, 50);
+                    const QString mainId = mainPkg + ";" + ver + ";" + arch + ";local";
+                    emitSignal(path, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(50)});
+                    installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, rpms);
+                });
                 return true;
             }
             if (member == "RefreshCache" && msg.signature() == "b") {
@@ -911,6 +1213,7 @@ public:
                     packages.remove(pkg);
                     installedFiles.remove(pkg);
                     unregisterHotLocalApp(appId);
+                    updateApplicationsTsv(appId, pkg, {}, {}, true);
                     QFile::remove("usr/share/applications/" + appId + ".desktop");
                     QFile::remove(appId);
                     QDir(QDir::homePath() + "/local-apps/" + appId).removeRecursively();

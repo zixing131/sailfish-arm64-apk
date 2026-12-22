@@ -50,7 +50,7 @@ struct PathMap {
         if (path == "/etc/os-release" || path == "/etc/hw-release" || path == "/etc/machine-id"
                 || path == "/etc/unique-id" || path == "/etc/signond.conf" || path == "/etc/locale.conf"
                 || path == "/var/lib/dbus/machine-id" || path.startsWith("/etc/ssu/")
-                || path.startsWith("/var/cache/ssu/"))
+                || path.startsWith("/etc/zypp/") || path.startsWith("/var/cache/ssu/"))
             return root + path;
         if (!argShare.isEmpty() && path.startsWith(argShare))
             return root + "/usr/share/" + path.mid(argShare.size());

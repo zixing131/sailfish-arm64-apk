@@ -23,6 +23,8 @@ if [[ -f $kit/desktop.zip ]]; then
     "${cxx[@]}" -shared -Wl,-z,defs,-soname,libnss_sfos.so.2 "$source_dir/resolver.cpp" -o "$kit/lib/libnss_sfos.so.2"
     "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -static -Wl,-z,max-page-size=16384 \
         "$source_dir/signonpluginwrap.c" -o "$kit/lib/signonpluginwrap"
+    "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -static -Wl,-z,max-page-size=16384 \
+        "$source_dir/rpmshim.c" -o "$kit/lib/rpm"
     "${cxx[@]}" -shared -Wl,-z,defs -pthread "$source_dir/contacts-ipc.cpp" -o "$kit/lib/libsfoscontacts.so"
     "${cxx[@]}" -pie -I"$qt/QtNetwork" -I"$qt/QtDBus" "$source_dir/bluez-test.cpp" \
         -l:libQt5Qml.so.5 -l:libQt5Network.so.5 -l:libQt5DBus.so.5 -l:libQt5Core.so.5 -o "$kit/tools/bluez-test"
