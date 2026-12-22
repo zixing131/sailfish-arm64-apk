@@ -1,6 +1,9 @@
 package org.sailfishos.nativequick;
 
 import android.bluetooth.BluetoothProfile;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -11,12 +14,32 @@ import java.util.function.BiConsumer;
 
 /** One foreground subscription. Android can deliver a proxy after the user has left the app. */
 final class BluetoothProfiles implements BluetoothProfile.ServiceListener, AutoCloseable {
+    static final class Snapshot {
+        final HashSet<String> connected = new HashSet<>();
+        private final ByteArrayOutputStream data = new ByteArrayOutputStream();
+        private final DataOutputStream out = new DataOutputStream(data);
+        private boolean hasConnectedBond;
+        private Object sentSession;
+
+        void addBonded(String address, byte[] label, int type) throws IOException {
+            if (label.length > 1024 || data.size() + label.length + 26 > 65536) throw new IOException("Bluetooth list size");
+            boolean linked = connected.contains(address);
+            out.writeBytes(address);
+            out.writeInt(label.length);
+            out.write(label);
+            out.writeInt(type);
+            out.writeBoolean(linked);
+            hasConnectedBond |= linked;
+        }
+    }
+
     // Focus changes invalidate snapshots immediately; the serial worker must still process every hide.
     static final class Foreground {
         private final Executor worker;
         private final Runnable refresh, clear;
         private volatile Object requested;
         private Object active;
+        private boolean reported;
 
         Foreground(Executor worker, Runnable refresh, Runnable clear) {
             this.worker = worker;
@@ -30,6 +53,7 @@ final class BluetoothProfiles implements BluetoothProfile.ServiceListener, AutoC
                 requested = null;
                 worker.execute(() -> {
                     active = null;
+                    reported = false;
                     clear.run();
                 });
                 return;
@@ -45,10 +69,19 @@ final class BluetoothProfiles implements BluetoothProfile.ServiceListener, AutoC
 
         boolean visible() { return active != null && active == requested; }
 
+        boolean confirm(Snapshot snapshot, int ack) {
+            if (ack != 1 || !snapshot.hasConnectedBond || reported || !visible() || snapshot.sentSession != active) return false;
+            reported = true;
+            return true;
+        }
+
         // Commit the length and body together, checking focus after assembling the frame.
-        byte[] frame(byte[] payload) {
+        byte[] frame(Snapshot snapshot) {
+            byte[] payload = snapshot.data.toByteArray();
             byte[] frame = ByteBuffer.allocate(4 + payload.length).putInt(payload.length).put(payload).array();
-            return visible() ? frame : new byte[4];
+            if (!visible()) return new byte[4];
+            snapshot.sentSession = active;
+            return frame;
         }
     }
 

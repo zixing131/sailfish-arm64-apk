@@ -22,14 +22,17 @@ QByteArray record(const QByteArray &name, bool connected) {
     return payload;
 }
 
-bool publish(const QByteArray &payload) {
+bool publish(const QByteArray &payload, bool accepted = true) {
     QLocalSocket socket;
     socket.connectToServer(QDir::current().absoluteFilePath("paired"));
     if (!socket.waitForConnected(1000)) return false;
     QDataStream data(&socket);
     data << quint32(payload.size());
     data.writeRawData(payload.constData(), payload.size());
-    return data.status() == QDataStream::Ok && (socket.bytesToWrite() == 0 || socket.waitForBytesWritten(1000));
+    if (data.status() != QDataStream::Ok || (socket.bytesToWrite() && !socket.waitForBytesWritten(1000))) return false;
+    if (!socket.bytesAvailable()) socket.waitForReadyRead(1000);
+    if (!accepted) return !socket.bytesAvailable() && socket.state() == QLocalSocket::UnconnectedState;
+    return socket.readAll() == QByteArray(1, '\x01');
 }
 
 bool snapshot(char route, char flags) {
@@ -87,7 +90,7 @@ int verify() {
     const auto second = record("Speaker", true);
     auto invalid = second;
     invalid[0] = '/';
-    if (!publish(second + second) || !publish(second.left(second.size() - 1)) || !publish(invalid)) return 5;
+    if (!publish(second + second, false) || !publish(second.left(second.size() - 1), false) || !publish(invalid, false)) return 5;
     for (int i = 0; i < 25; ++i) { QThread::msleep(10); QCoreApplication::processEvents(); }
     if (!wait("Headphones", false)) return 6;
     if (!publish(second) || !wait("Speaker", true)) return 7;

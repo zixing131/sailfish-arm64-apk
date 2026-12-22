@@ -54,24 +54,26 @@ class Bluez final : public QDBusVirtualObject {
         return true;
     }
 
-    void setDevices(const Devices &next) {
+    bool setDevices(const Devices &next) {
+        bool sent = bus.isConnected();
         for (const auto &key : devices.keys()) if (!next.contains(key)) {
             auto removed = QDBusMessage::createSignal("/", manager, "InterfacesRemoved");
             removed << QVariant::fromValue(QDBusObjectPath(key)) << QStringList{device};
-            bus.send(removed);
+            sent &= bus.send(removed);
         }
         for (auto it = next.cbegin(); it != next.cend(); ++it) {
             if (!devices.contains(it.key())) {
                 auto added = QDBusMessage::createSignal("/", manager, "InterfacesAdded");
                 added << QVariant::fromValue(QDBusObjectPath(it.key())) << QVariant::fromValue(Interfaces{{device, it.value()}});
-                bus.send(added);
+                sent &= bus.send(added);
             } else if (devices.value(it.key()) != it.value()) {
                 auto change = QDBusMessage::createSignal(it.key(), props, "PropertiesChanged");
                 change << device << it.value() << QStringList{};
-                bus.send(change);
+                sent &= bus.send(change);
             }
         }
         devices = next;
+        return sent;
     }
 
     void receive(QLocalSocket *socket) {
@@ -92,9 +94,14 @@ class Bluez final : public QDBusVirtualObject {
             if (len > 65536) { socket->abort(); return; }
             if (socket->bytesAvailable() < 4 + len) return;
             Devices next;
-            if (fields.value("Powered").toBool() && socket->bytesAvailable() == 4 + len
-                    && decode(socket->read(4 + len).mid(4), next)) setDevices(next);
-            socket->abort();
+            if (socket->bytesAvailable() != 4 + len || (len && !fields.value("Powered").toBool())
+                    || !decode(socket->read(4 + len).mid(4), next) || !setDevices(next)) {
+                socket->abort();
+                return;
+            }
+            // Acknowledge the accepted snapshot, not a pairing or a physical connection attempt.
+            socket->write("\x01", 1);
+            socket->disconnectFromServer();
         };
         connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
         connect(socket, &QLocalSocket::readyRead, this, read);
