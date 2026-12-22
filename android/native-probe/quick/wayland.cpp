@@ -506,8 +506,17 @@ void Session::launch(QProcess &process, const QString &binary) {
     env.remove("QT_WAYLAND_HARDWARE_INTEGRATION");
     const auto dir = QDir::current();
     const auto address = "unix:path=" + dir.absoluteFilePath("text-input");
+    auto useMesa = [&dir](QProcessEnvironment &target) {
+        if (!target.contains("SFOS_GPU")) return;
+        target.remove("SFOS_GPU");
+        target.insert("LD_LIBRARY_PATH", dir.absolutePath());
+        target.insert("LIBGL_ALWAYS_SOFTWARE", "1");
+        target.insert("mesa_glthread", "true");
+    };
     if (keyboard.state() == QProcess::NotRunning) {
         auto input = env;
+        // The full-height input overlay needs transparent pixels above the keyboard.
+        useMesa(input);
         input.insert("QML2_IMPORT_PATH", dir.absoluteFilePath("usr/share/maliit/plugins") + ":" + env.value("QML2_IMPORT_PATH"));
         keyboard.setProcessEnvironment(input);
         keyboard.setProcessChannelMode(QProcess::ForwardedErrorChannel);
@@ -526,12 +535,7 @@ void Session::launch(QProcess &process, const QString &binary) {
     }
     if (binary == "sailfish-browser") {
         // Gecko 115 crashes while opening its separate web surface with the ANGLE Wayland backend.
-        if (env.contains("SFOS_GPU")) {
-            env.remove("SFOS_GPU");
-            env.insert("LD_LIBRARY_PATH", dir.absolutePath());
-            env.insert("LIBGL_ALWAYS_SOFTWARE", "1");
-            env.insert("mesa_glthread", "true");
-        }
+        useMesa(env);
         env.insert("GRE_HOME", dir.absolutePath());
         env.insert("MOZILLA_FIVE_HOME", dir.absolutePath());
         env.insert("XRE_LIBXPCOM_PATH", dir.absoluteFilePath("libxul.so"));

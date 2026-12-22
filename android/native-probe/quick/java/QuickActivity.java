@@ -45,6 +45,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private volatile HostVideos videos;
     private volatile HostNetwork network;
     private volatile long lastRelease;
+    private long nextMove;
     private volatile boolean resumed;
     private boolean askedCamera, pairedRequested;
     private volatile boolean focused;
@@ -297,7 +298,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         }
         if (action == MotionEvent.ACTION_DOWN) {
             if (!rect.contains(e.getX(), e.getY())) return false;
-            // Keep Android's vsync batching for moves: each input packet also advances Wayland callbacks.
+            if (desktop) screen.requestUnbufferedDispatch(e);
+            nextMove = 0;
             if (testPackage && !deviceChecks) Log.i(TAG, "SFOS_DOWN=" + e.getEventTime() * 1000000L);
         }
         int id = e.getPointerId(e.getActionIndex());
@@ -313,8 +315,11 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             lastRelease = e.getEventTime();
             if (testPackage && !deviceChecks) Log.i(TAG, "SFOS_UP=" + e.getEventTime() * 1000000L);
         }
-        // Send new touches immediately instead of waiting an extra display period.
-        touch.signal(false);
+        // Wake immediately for edges and the first motion. Coalesce faster moves until the next tick.
+        if (down || up || e.getEventTime() >= nextMove) {
+            if (!down && !up) nextMove = e.getEventTime() + 8;
+            touch.signal(false);
+        }
         return true;
     }
 

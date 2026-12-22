@@ -48,7 +48,7 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
 3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。每次会话需要解包约 124 MiB 数据。内层 `desktop.zip` 对已压缩的 JPEG 和 PNG 直接存储，减少启动时的解压开销；更新制备脚本后需重新生成资源包才会生效。
 4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera`、`jolla-contacts`、`sailfish-tutorial`、`silicacomponentgallery-qt5`、`store-client`、`voicecall-ui`、`jolla-messages` 和 `sailfish-browser`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，图标使用 `z2.0`，控件尺寸按可用宽高调整。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
-5. 可选 GPU 套件在 Android 12 以上、`Build.SOC_MODEL` 为 `SM8750` 的手机上给原版 Lipstick 和应用使用 ANGLE 的 Wayland EGL 后端，经 Vulkan 和 Turnip 绘制。只在一加 13 上验过。`MESA_VK_WSI_DEBUG=sw` 选择共享内存呈现，匹配两个合成器的 `wl_shm`，不代表 Vulkan 在 CPU 上执行，也不是零拷贝。Gecko 115 在创建独立网页表面时出现过进程崩溃，因此浏览器单独保留 Mesa llvmpipe；未带套件和其他芯片也用 llvmpipe。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。两端都完成映射后立即删除帧文件的目录项。新画面第一次进入待发布状态就唤醒 Android。共享槽始终包含完整紧凑图像，用第 3–15 位和第 16–28 位分别传递未变化的顶部和底部行数。换槽时重新复制上次及本次变化范围的并集；Android 合并未绘制请求，在纹理重建时强制整帧上传。`frame-rows-test.cpp` 可在宿主用 C++14 编译运行，验证补齐、奇数宽 RGB565、格式切换及连续提交。设备支持当前分辨率下的 90 Hz 时，桌面窗口请求该刷新率，实际调度仍由 Android 决定。仅取帧的请求使用操作码 5，不重复触发动画回调；遇到输入或正常刷新时优先处理原请求。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
+5. 可选 GPU 套件在 Android 12 以上、`Build.SOC_MODEL` 为 `SM8750` 的手机上给原版 Lipstick 和应用使用 ANGLE 的 Wayland EGL 后端，经 Vulkan 和 Turnip 绘制。只在一加 13 上验过。`MESA_VK_WSI_DEBUG=sw` 选择共享内存呈现，匹配两个合成器的 `wl_shm`，不代表 Vulkan 在 CPU 上执行，也不是零拷贝。Gecko 115 在创建独立网页表面时出现过进程崩溃，Maliit 全屏输入窗口则会遮住键盘上方的内容。浏览器和键盘进程保留 Mesa llvmpipe；未带套件和其他芯片也用 llvmpipe。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。两端都完成映射后立即删除帧文件的目录项。新画面第一次进入待发布状态就唤醒 Android。共享槽始终包含完整紧凑图像，用第 3–15 位和第 16–28 位分别传递未变化的顶部和底部行数。换槽时重新复制上次及本次变化范围的并集；Android 合并未绘制请求，在纹理重建时强制整帧上传。`frame-rows-test.cpp` 可在宿主用 C++14 编译运行，验证补齐、奇数宽 RGB565、格式切换及连续提交。设备支持当前分辨率下的 90 Hz 时，桌面窗口请求该刷新率，实际调度仍由 Android 决定。仅取帧的请求使用操作码 5，不重复触发动画回调；遇到输入或正常刷新时优先处理原请求。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
 
 ### 原版浏览器
 
@@ -183,7 +183,7 @@ GPU 套件按 SHA-256 固定 Electron 41.0.0 的 ARM64 ANGLE、Mesa for Android 
 
 长按 Android 桌面的 **Sailfish Native → 设置**。默认使用整个竖屏窗口，可单独避开顶部状态栏和挖孔、底部导航及强制手势区。关闭全屏会同时避开两端，保留原来的单项选择。先保存旗鱼中的工作，再确认保存设置；改变有效布局后下次进入会重建会话。检查包与日常包分别保存配置。
 
-Qt、Wayland、共享帧和触摸都按预览的实际像素尺寸工作。全屏时居中的摄像头挖孔会让主屏时钟移向左侧；其他应用的顶栏仍可能被遮挡。Android 保留强制手势，从底部手势区上方起滑展开应用列表。`test-device.py` 按默认全屏校准；旧的 360×720 计时不代表高清性能。
+Qt、Wayland、共享帧和触摸都按预览的实际像素尺寸工作。全屏时居中的摄像头挖孔会让主屏时钟移向左侧；其他应用的顶栏仍可能被遮挡。Android 保留强制手势，从底部手势区上方起滑展开应用列表。`test-device.py` 读取该机 `SFOS_BOUNDS` 区分六行与七行布局，屏蔽截图中的宿主栏位。混合应用测试使用上下避让、55 ms 原地按压，前台或活动时间意外改变时停止；旧的 360×720 计时不代表高清性能。
 
 ### 启动至可交互的计时
 
@@ -198,7 +198,7 @@ adb shell am instrument -w org.sailfishos.nativechecks/org.sailfishos.nativequic
 
 在 `-w` 后加 `-e display full -e scroll true` 可在设置页执行 8 次交替滚动，每次 800 ms，核实页面往返后再进入 WLAN。该手势直接放开，惯性会使列表落点变化；`-e scroll drag` 单独测拖动，移动 800 ms 后静止 180 ms 再放开，不改变位置断言。两种模式分别统计。报告中 `drag0` 至 `drag7` 为 `System.nanoTime()` 记录的移动起止，运行时需同步轮询对应 `SurfaceView` 的 `dumpsys SurfaceFlinger --latency`，防止历史记录被覆盖。`SFOS_UPLOAD_NS` 只量度 `glTexSubImage2D` 调用，不代表 GPU 执行完成。该模式不做每帧校验，不能替代按内容去重的长测。
 
-Android 的最终二维合成不再要求深度缓冲，并请求短暂切到后台时保留 EGL 上下文。系统回收后仍从共享帧重建纹理。软件路径上的 Mesa 使用独立 GL 命令线程。移动事件使用 Android 默认批处理，按下、抬起和取消仍立即唤醒会话。计时包复制一份完整纹理快照，把校验和计算移出 GL 提交，复用快照前等上一次校验结束，保留原始提交时间和每一帧。
+Android 的最终二维合成不再要求深度缓冲，并请求短暂切到后台时保留 EGL 上下文。系统回收后仍从共享帧重建纹理。软件路径上的 Mesa 使用独立 GL 命令线程。桌面请求直接接收触摸。按下、首次移动、抬起和取消立即唤醒，连续移动每 8 ms 最多额外唤醒一次，正常显示节拍仍可取走最新位置。计时包复制一份完整纹理快照，把校验和计算移出 GL 提交，复用快照前等上一次校验结束，保留原始提交时间和每一帧。
 
 ### 连续交互与资源采样
 

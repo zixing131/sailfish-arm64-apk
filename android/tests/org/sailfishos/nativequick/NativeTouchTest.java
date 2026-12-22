@@ -71,5 +71,27 @@ public final class NativeTouchTest {
         t.finish(-1, 9);
         assert t.write(b, 1) && b.getInt(0) == 257;
         assert !t.write(b, 1) && b.getInt(0) == 259;
+
+        t.set(1, .1f, .1f, true);
+        t.finish(1, -1);
+        t.signal(false);
+        t.awaitTick();
+        assert !t.write(b, 1) && b.getInt(0) == 257;
+        t.set(1, .2f, .1f, false);
+        t.finish(-1, -1);
+        var waiter = new Thread(() -> {
+            try { t.awaitTick(); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+        });
+        waiter.setDaemon(true);
+        waiter.start();
+        for (int i = 0; i < 100 && waiter.getState() != Thread.State.WAITING; i++) Thread.sleep(2);
+        assert waiter.getState() == Thread.State.WAITING : "queued motion bypassed pacing";
+        t.set(1, .75f, .1f, false);
+        t.finish(-1, -1);
+        t.signal(false);
+        waiter.join(1000);
+        assert !waiter.isAlive() && !t.write(b, 1);
+        assert b.getInt(0) == 258 && (b.getInt(4) >>> 16 & 0x3fff) == 270;
     }
 }

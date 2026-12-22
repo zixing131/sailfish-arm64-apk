@@ -22,7 +22,7 @@ def count(image, box, condition):
     return sum(n for n, color in colors if condition(*color))
 
 
-def launcher_icons(drawer):
+def launcher_icons(drawer, top=0, bottom=2640):
     def blue(r, g, b):
         return r < 60 and g > 130 and b > 200
 
@@ -41,8 +41,10 @@ def launcher_icons(drawer):
         'components': (lambda r, g, b: 80 < r < 165 and r - 25 < g < r - 4 and b > g and abs(b - r) < 13, 1200),
     }
     icons = {}
-    # The edge-to-edge layout uses seven rows and 60-pixel icons in the 430px sample (previously 65).
-    for y in (61, 192, 323):
+    # Lipstick fits six rows with both insets, seven with either one or neither.
+    centers = (54, 172, 290) if bottom - top == 2393 else (47, 148, 249)
+    for center in centers:
+        y = round((top + center * (bottom - top) / 720) * drawer.height / 2640)
         for x in (59, 163, 267, 371):
             box = (x - 35, y - 35, x + 35, y + 35)
             for name, (color, minimum) in colors.items():
@@ -81,13 +83,29 @@ def main():
     def shell(*command):
         return adb('shell', *command).decode(errors='replace')
 
+    def activity(expected):
+        state = shell('dumpsys window | grep mCurrentFocus; dumpsys power | grep -E "mWakefulness=|lastUserActivityTime="')
+        stamp = re.search(r'lastUserActivityTime=(\d+) \((\d+) ms ago\)', state)
+        if 'mWakefulness=Awake' not in state or not stamp or not re.search(r'mCurrentFocus=.*' + re.escape(expected), state):
+            raise RuntimeError('unexpected foreground or locked display')
+        return tuple(map(int, stamp.groups()))
+
     def check_focus():
-        if not re.search(r'mCurrentFocus=.*' + re.escape(COMPONENT), shell('dumpsys', 'window')):
-            raise RuntimeError('native activity lost focus, stopping before next input')
+        if activity(COMPONENT)[0] != anchor:
+            raise RuntimeError('unexpected user activity, stopping before next input')
 
     def gesture(*command):
+        nonlocal anchor
         check_focus()
+        if command[0] == 'tap':
+            # Match the 55 ms instrumented press; zero-length adb taps sometimes never reach the View.
+            _, x, y = command
+            command = ('swipe', x, y, x, y, 55)
         shell('input', *map(str, command))
+        if command[0] != 'keyevent':
+            anchor, age = activity(COMPONENT)
+            if age > 1400:
+                raise RuntimeError('Android did not confirm the test input')
 
     measured = {key: [] for key in ('home', 'drawer', 'settings', 'cover', 'scroll-up', 'scroll-down')}
     if args.timings:
@@ -106,6 +124,9 @@ def main():
         check_focus()
         if image.size != (1216, 2640):
             raise ValueError('unrecognized display geometry')
+        if top or bottom != image.height:
+            image.paste('black', (0, 0, image.width, top))
+            image.paste('black', (0, bottom, image.width, image.height))
         image.thumbnail((430, 940))
         if stage is not None:
             image.save(args.output / f'{iteration}-{stage}.png')
@@ -143,7 +164,7 @@ def main():
             return capture(save, 0)
 
     def open_app(drawer, app, stage=None):
-        x, y = launcher_icons(drawer)[app]
+        x, y = launcher_icons(drawer, top, bottom)[app]
         image = action('open-' + app, 2.5, 'tap', round(x * 1216 / drawer.width), round(y * 2640 / drawer.height),
                        save=None if app == 'contacts' or tracing else stage or app)
         assert sum(row.endswith('/' + BINARIES.get(app, 'jolla-' + app)) for row in processes()) == 1, f'{app} did not start exactly once'
@@ -201,7 +222,8 @@ def main():
                     alarms = action('alarms', 1.25, 'tap', 555, 280)
                     assert count(alarms, (20, 155, 402, 312), cyan) > 3500, 'alarm view missing'
             elif app == 'gallery':
-                assert count(image, (120, 295, 245, 415), white) > 1000, 'gallery categories missing'
+                assert (count(image, (105, 295, 210, 415), white) > 850
+                        and count(image, (210, 295, 420, 415), white) > 620), 'gallery categories missing'
             elif app == 'contacts':
                 check_keyboard(image)
             elif app == 'components':
@@ -225,14 +247,15 @@ def main():
                 assert count(image, (160, 839, 272, 892), white) > 180, 'store retry missing'
             elif app == 'camera':
                 # Only switch modes on the permission-blocked instrumentation build. Never press the shutter.
-                box = (176, 777, 253, 856)
+                assert 'SFOS_CAMERA_TEST_BLOCKED' in shell('logcat', '-d', '--pid=' + str(pid), '-s', 'SailfishQuick')
+                center = round((bottom - 385) * image.height / 2640)
+                box = (176, center - 39, 253, center + 39)
                 red = lambda r, g, b: r > 180 and g < 65 and b < 65
                 assert count(image, box, white) > 1000 and count(image, box, red) < 100, 'photo controls missing'
-                movie = action('video-mode', 1.25, 'tap', 210, 2398)
-                assert count(movie, box, red) > 2000, 'video switch failed'
-                still = action('photo-mode', 1.25, 'tap', 210, 2205)
+                movie = action('video-mode', 1.25, 'tap', 219, bottom - 295)
+                assert count(movie, box, red) > 1650 and count(movie, box, white) > 1100, 'video switch failed'
+                still = action('photo-mode', 1.25, 'tap', 219, bottom - 488)
                 assert count(still, box, white) > 1000 and count(still, box, red) < 100, 'photo switch failed'
-                assert 'SFOS_CAMERA_TEST_BLOCKED' in shell('logcat', '-d', '--pid=' + str(pid), '-s', 'SailfishQuick')
             else:
                 assert count(image, display, blue) > 190000 and count(image, display, white) > 1200, 'wrong app reactivated'
             home = action('cover-' + app, 1.5, 'swipe', 1203, 1372, 188, 1372, 395, image=tracing)
@@ -252,17 +275,29 @@ def main():
     for iteration in range(1, 6):
         if processes():
             raise RuntimeError('close the current session before running this test')
-        if not re.search(r'mCurrentFocus=.*com\.android\.launcher/', shell('dumpsys', 'window')):
-            raise RuntimeError('the calibrated phone launcher is not in the foreground')
+        anchor, age = activity('com.android.launcher/')
+        if age < 10000:
+            time.sleep((10500 - age) / 1000)
+            if activity('com.android.launcher/')[0] != anchor:
+                raise RuntimeError('launcher is in use')
         start = time.monotonic()
         launch = shell('am', 'start', '-W', '-n', COMPONENT)
         if 'Status: ok' not in launch or COMPONENT not in launch:
             raise RuntimeError('Android did not confirm starting the isolated desktop')
-        lock = capture('lock', 4)
+        time.sleep(4)
+        check_focus()
+        pid = int(shell('pidof', APP))
+        geometry = re.findall(r'SFOS_BOUNDS=\[0,(\d+)\]\[1216,(\d+)\]',
+                              shell('logcat', '-d', '--pid=' + str(pid), '-s', 'SailfishQuick'))
+        if not geometry:
+            raise RuntimeError('no native desktop bounds')
+        top, bottom = map(int, geometry[-1])
+        if top not in (0, 135) or bottom not in (2528, 2640):
+            raise RuntimeError('unrecognized display insets')
+        lock = capture('lock', 0)
         assert count(lock, (30, 150, 398, 325), white) > 3600, 'lock screen clock missing'
         assert any('/lipstick --wayland-socket-name sfos-desktop' in row for row in processes())
         if args.timings:
-            pid = int(shell('pidof', APP))
             layer = timings.surface(shell, COMPONENT)
         home = action('home', 1.5, 'swipe', 1050, 1250, 97, 1250, 360, save='home')
         assert count(home, display, pink) > 30000, 'unlock did not expose home'
@@ -305,7 +340,7 @@ def main():
                 drawer = action('lesson-drawer', 1.5, 'swipe', 605, 2510, 600, 440, 350)
                 welcome = open_app(drawer, 'tutorial')
                 assert count(welcome, (30, 277, 394, 438), white) > 2900 and count(welcome, (135, 681, 296, 745), white) > 170
-                lesson = action('lesson-start', 1.32, 'tap', 606, 2030)
+                lesson = action('lesson-start', 1.32, 'tap', 606, top + 3 * (bottom - top) // 4)
                 assert count(lesson, (135, 681, 296, 745), white) < 80
                 assert count(lesson, (0, 655, 430, 904), lambda r, g, b: r < 150 and g > 135 and b > 100) > 6000
                 print('Components slider, tutorial, signed-out Store, Phone, Messages, Browser and eleven retained apps: OK', flush=True)

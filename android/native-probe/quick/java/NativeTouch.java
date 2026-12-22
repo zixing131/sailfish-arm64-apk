@@ -57,7 +57,7 @@ public final class NativeTouch {
     }
 
     public synchronized void awaitTick() throws InterruptedException {
-        while (!tick && !ready && queue.isEmpty()) wait();
+        while (!tick && !ready) wait();
     }
 
     public synchronized boolean write(ByteBuffer buffer, int keyguard) {
