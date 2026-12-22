@@ -107,7 +107,7 @@ final class DesktopFiles {
         if (Files.isDirectory(srcShare, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             Path qmlAppRoot = root.resolve("usr/share").resolve(info.app);
             try (var walk = Files.walk(srcShare)) {
-                for (Path src : walk.toList()) {
+                for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
                     if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                     Path rel = appRoot.relativize(src);
                     Path dst = root.resolve(rel);
@@ -117,7 +117,7 @@ final class DesktopFiles {
                         Files.deleteIfExists(dst);
                         Files.createSymbolicLink(dst, Files.readSymbolicLink(src));
                     } else if (relUnix.endsWith(".qml") && relUnix.startsWith("usr/share/" + info.app + "/")) {
-                        String qml = Files.readString(src, StandardCharsets.UTF_8);
+                        String qml = new String(Files.readAllBytes(src), StandardCharsets.UTF_8);
                         String dir = dst.getParent().toUri().toASCIIString();
                         var imports = LOCAL_IMPORT.matcher(qml);
                         var relocated = new StringBuffer();
@@ -145,7 +145,7 @@ final class DesktopFiles {
             if (!Files.isDirectory(srcLib, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
             Path dstLib = Files.createDirectories(root.resolve("local-libs").resolve(info.app));
             try (var files = Files.list(srcLib)) {
-                for (Path src : files.toList()) {
+                for (Path src : files.collect(java.util.stream.Collectors.toList())) {
                     if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                     Path dst = dstLib.resolve(src.getFileName());
                     Files.deleteIfExists(dst);
@@ -157,7 +157,7 @@ final class DesktopFiles {
                 Path srcQt = srcLib.resolve(sub);
                 if (!Files.isDirectory(srcQt, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                 try (var walk = Files.walk(srcQt)) {
-                    for (Path src : walk.toList()) {
+                    for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
                         if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                         Path rel = srcLib.relativize(src);
                         Path dst = root.resolve("usr/lib64").resolve(rel);

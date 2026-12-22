@@ -204,12 +204,12 @@ final class LocalRpm {
         Path base = storeDir(home);
         if (Files.isDirectory(base, NOFOLLOW_LINKS)) {
             try (var dirs = Files.list(base)) {
-                for (Path dir : dirs.sorted().toList()) {
+                for (Path dir : dirs.sorted().collect(java.util.stream.Collectors.toList())) {
                     String name = dir.getFileName().toString();
                     if (name.startsWith(".") || !Files.isDirectory(dir, NOFOLLOW_LINKS)) continue;
                     Path meta = dir.resolve("meta.tsv");
                     if (!Files.isRegularFile(meta, NOFOLLOW_LINKS)) continue;
-                    String line = Files.readString(meta, StandardCharsets.UTF_8).trim();
+                    String line = new String(Files.readAllBytes(meta), StandardCharsets.UTF_8).trim();
                     String[] p = line.split("\t", -1);
                     if (p.length != 8 || !p[0].equals(name) || !validId(p[0])) continue;
                     if (!Files.isRegularFile(dir.resolve("root").resolve(p[5]), NOFOLLOW_LINKS)) continue;
@@ -544,7 +544,7 @@ final class LocalRpm {
     private static void deleteTree(Path dir) throws IOException {
         if (!Files.exists(dir, NOFOLLOW_LINKS)) return;
         try (var walk = Files.walk(dir)) {
-            for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+            for (Path p : walk.sorted(Comparator.reverseOrder()).collect(java.util.stream.Collectors.toList())) Files.deleteIfExists(p);
         }
     }
 
