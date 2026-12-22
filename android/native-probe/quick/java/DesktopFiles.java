@@ -131,6 +131,8 @@ final class DesktopFiles {
                                 java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
                     } else if (relUnix.equals("usr/share/applications/" + info.app + ".desktop")) {
                         Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    } else if (relUnix.startsWith("usr/share/applications/") && relUnix.endsWith(".desktop")) {
+                        continue;
                     } else {
                         Files.deleteIfExists(dst);
                         if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);

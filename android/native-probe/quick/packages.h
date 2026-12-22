@@ -531,6 +531,8 @@ class InstalledApps final : public QDBusVirtualObject {
                 } else if (rel == "usr/share/applications/" + appId + ".desktop") {
                     QFile::remove(dst);
                     QFile::copy(src, dst);
+                } else if (rel.startsWith("usr/share/applications/") && rel.endsWith(".desktop")) {
+                    continue;
                 } else {
                     if (QFileInfo::exists(dst)) continue;
                     QFile::remove(dst);
@@ -726,14 +728,25 @@ public:
     bool start(QDBusConnection bus) {
         busConn = bus;
         QFile file("usr/share/sailfish-native/applications.tsv");
-        if (!file.open(QIODevice::ReadOnly) || file.size() > 32768) return false;
-        const QRegularExpression row("\\A([A-Za-z0-9_+.-]+)\\t([A-Za-z0-9_+.-]+)\\t([A-Za-z0-9_+.:~^-]+)\\t(aarch64|noarch)\\n\\z");
+        if (!file.open(QIODevice::ReadOnly) || file.size() > 65536) {
+            fprintf(stderr, "SFOS_REGISTRY_ERR=open applications.tsv failed\n");
+            return false;
+        }
+        const QRegularExpression row("\\A([A-Za-z0-9_+.-]+)\\t([A-Za-z0-9_+.-]+)\\t([A-Za-z0-9_+.:~^-]+)\\t(aarch64|noarch)\\r?\\n?\\z");
         while (!file.atEnd()) {
-            const auto match = row.match(QString::fromLatin1(file.readLine()));
+            const QString line = QString::fromLatin1(file.readLine());
+            if (line.trimmed().isEmpty()) continue;
+            const auto match = row.match(line);
             const auto app = match.captured(1);
             const auto pkg = match.captured(2);
-            if (!match.hasMatch() || packages.contains(pkg) || app.startsWith('.') || !QFileInfo(app).isFile()
-                    || !QFileInfo("usr/share/applications/" + app + ".desktop").isFile()) return false;
+            if (!match.hasMatch() || app.startsWith('.') || !QFileInfo(app).isFile()
+                    || !QFileInfo("usr/share/applications/" + app + ".desktop").isFile()) {
+                fprintf(stderr, "SFOS_REGISTRY_SKIP=line:%s bin:%d desktop:%d\n",
+                        qPrintable(line.trimmed()), int(QFileInfo(app).isFile()),
+                        int(QFileInfo("usr/share/applications/" + app + ".desktop").isFile()));
+                continue;
+            }
+            if (packages.contains(pkg)) continue;
             packages[pkg] = pkg + ";" + match.captured(3) + ";" + match.captured(4) + ";installed";
             pkgToApp[pkg] = app;
             installedFiles[pkg] = QStringList{"/usr/share/applications/" + app + ".desktop"};
@@ -741,7 +754,8 @@ public:
                 bundledPkgs.insert(pkg);
         }
         const auto entries = QDir("usr/share/applications").entryList({"*.desktop"}, QDir::Files);
-        return !packages.isEmpty() && packages.size() == entries.size()
+        fprintf(stderr, "SFOS_REGISTRY_LOAD=pkgs:%d desktops:%d\n", packages.size(), entries.size());
+        return !packages.isEmpty() && entries.size() >= packages.size()
             && bus.registerVirtualObject(root, this, QDBusConnection::SubPath) && bus.registerService(service);
     }
 
