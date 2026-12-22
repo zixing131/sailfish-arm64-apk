@@ -244,14 +244,19 @@ final class LocalRpm {
             File work = new File(context.getCacheDir(), "rpmdec-env");
             if (!work.isDirectory() && !work.mkdirs()) throw new IOException("无法创建解压工作目录");
             for (String name : new String[]{"ld-linux-aarch64.so.1", "rpmdec", "libc.so.6",
-                    "libzstd.so.1", "liblzma.so.5", "libpthread.so.0"}) {
+                    "libz.so.1", "libzstd.so.1", "liblzma.so.5", "libpthread.so.0"}) {
                 File src = new File(libDir, "libsf_" + name + ".so");
                 File dst = new File(work, name);
-                if (!src.isFile()) continue;
+                if (!src.isFile()) {
+                    if (name.equals("libpthread.so.0")) continue;
+                    throw new IOException("缺少内置解压组件: " + name);
+                }
                 try {
-                    if (!Files.exists(dst.toPath(), NOFOLLOW_LINKS)) Os.symlink(src.getPath(), dst.getPath());
+                    // Always refresh symlinks so APK upgrades (which rotate nativeLibraryDir) never leave stale links.
+                    Files.deleteIfExists(dst.toPath());
+                    Os.symlink(src.getPath(), dst.getPath());
                 } catch (ErrnoException e) {
-                    if (!Files.exists(dst.toPath(), NOFOLLOW_LINKS)) throw new IOException("无法链接解压器: " + name, e);
+                    throw new IOException("无法链接解压器: " + name, e);
                 }
             }
             var pb = new ProcessBuilder(new File(work, "ld-linux-aarch64.so.1").getPath(),
@@ -281,7 +286,14 @@ final class LocalRpm {
                 Thread.currentThread().interrupt();
                 throw new IOException("RPM 解压被中断", e);
             }
-            if (code != 0) throw new IOException("RPM " + compressor + " 解压失败 (code=" + code + ")");
+            if (code != 0) {
+                String errText = "";
+                try (var es = p.getErrorStream()) {
+                    errText = new String(readBounded(es, 4096, ""), StandardCharsets.UTF_8).trim();
+                } catch (IOException ignored) {}
+                throw new IOException("RPM " + compressor + " 解压失败 (code=" + code
+                        + (errText.isEmpty() ? "" : ": " + errText) + ")");
+            }
             if (writeErr[0] != null) throw writeErr[0];
             return out;
         };
