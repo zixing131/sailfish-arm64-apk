@@ -23,9 +23,12 @@
 #include <QtQuick/qquickview.h>
 #include <GLES2/gl2.h>
 #endif
+#include <QtCore/qpointer.h>
 #include <QtCore/qregularexpression.h>
 #include <QtCore/qdiriterator.h>
+#include <QtCore/qdatetime.h>
 #include <cstdio>
+#include <thread>
 #include <sys/statvfs.h>
 #include <unistd.h>
 
@@ -99,6 +102,21 @@ const struct { const char *binary; const char *original; } optionalApps[] = {
 class Launcher final : public QDBusVirtualObject {
 public:
     explicit Launcher(QObject *parent) : QDBusVirtualObject(parent) {}
+    struct StorageReplyEvent : QEvent {
+        static constexpr Type EventType = static_cast<Type>(QEvent::User + 17);
+        QDBusMessage reply;
+        QDBusConnection bus;
+        StorageReplyEvent(QDBusMessage r, QDBusConnection b)
+            : QEvent(EventType), reply(std::move(r)), bus(std::move(b)) {}
+    };
+    bool event(QEvent *e) override {
+        if (e->type() == StorageReplyEvent::EventType) {
+            auto *ev = static_cast<StorageReplyEvent *>(e);
+            ev->bus.send(ev->reply);
+            return true;
+        }
+        return QDBusVirtualObject::event(e);
+    }
     std::function<bool(const QString &)> open;
     std::function<bool(uint, int)> radio;
     QString introspect(const QString &) const override {
@@ -125,22 +143,34 @@ public:
         if (method == "Open" && message.signature() == "s") {
             if (!open(message.arguments().first().toString())) return false;
         } else if (method == "GetStorage" && message.arguments().isEmpty()) {
-            QVariantMap info;
             const QString home = QDir::homePath();
-            struct statvfs fs;
-            double total = 0, avail = 0;
-            if (statvfs(QFile::encodeName(home).constData(), &fs) == 0) {
-                total = double(fs.f_blocks) * double(fs.f_frsize);
-                avail = double(fs.f_bavail) * double(fs.f_frsize);
-            }
             const QString cachePath = QString::fromUtf8(qgetenv("XDG_CACHE_HOME"));
-            info.insert("totalBytes", total);
-            info.insert("freeBytes", avail);
-            info.insert("usedBytes", qMax(0.0, total - avail));
-            info.insert("appsBytes", dirSizeBytes(home + "/local-apps"));
-            info.insert("cacheBytes", cachePath.isEmpty() ? 0.0 : dirSizeBytes(cachePath));
-            info.insert("homePath", home);
-            return bus.send(message.createReply(QVariant::fromValue(info)));
+            message.setDelayedReply(true);
+            QDBusMessage pendingMsg = message;
+            QDBusConnection conn = bus;
+            QPointer<Launcher> self(this);
+            std::thread([self, home, cachePath, pendingMsg, conn]() mutable {
+                struct statvfs fs;
+                double total = 0, avail = 0;
+                if (statvfs(QFile::encodeName(home).constData(), &fs) == 0) {
+                    total = double(fs.f_blocks) * double(fs.f_frsize);
+                    avail = double(fs.f_bavail) * double(fs.f_frsize);
+                }
+                const double appsBytes = dirSizeBytes(home + "/local-apps");
+                const double cacheBytes = cachePath.isEmpty() ? 0.0 : dirSizeBytes(cachePath);
+                QVariantMap info;
+                info.insert("totalBytes", total);
+                info.insert("freeBytes", avail);
+                info.insert("usedBytes", qMax(0.0, total - avail));
+                info.insert("appsBytes", appsBytes);
+                info.insert("cacheBytes", cacheBytes);
+                info.insert("homePath", home);
+                if (self) {
+                    QCoreApplication::postEvent(self.data(),
+                        new StorageReplyEvent(pendingMsg.createReply(QVariant::fromValue(info)), conn));
+                }
+            }).detach();
+            return true;
         } else if (method == "SetLocale" && message.signature() == "s") {
             const QString loc = message.arguments().first().toString().trimmed();
             static const QRegularExpression locRe("\\A[A-Za-z0-9_@.-]{2,32}\\z");
@@ -785,12 +815,16 @@ std::function<void(const QStringList &, std::function<void()>)> &repairHandler()
 }
 
 QStringList findMissingLibs(const QString &binary, const QProcessEnvironment &env) {
+    static QHash<QString, qint64> verifiedMtime;
     const auto dir = QDir::current();
+    const QString absBin = dir.absoluteFilePath(binary);
+    const qint64 mtime = QFileInfo(absBin).lastModified().toMSecsSinceEpoch();
+    if (mtime > 0 && verifiedMtime.value(binary, -1) == mtime) return {};
     QProcess probe;
     probe.setProcessEnvironment(env);
     probe.setProcessChannelMode(QProcess::MergedChannels);
     probe.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
-                {"--inhibit-cache", "--list", dir.absoluteFilePath(binary)});
+                {"--inhibit-cache", "--list", absBin});
     if (!probe.waitForFinished(3000)) return {};
     const QString out = QString::fromUtf8(probe.readAllStandardOutput());
     QStringList missing;
@@ -799,6 +833,7 @@ QStringList findMissingLibs(const QString &binary, const QProcessEnvironment &en
     while (it.hasNext()) missing.append(it.next().captured(1));
     missing.removeDuplicates();
     fprintf(stderr, "SFOS_LDD_CHECK=%s exit=%d missing=%d\n", qPrintable(binary), probe.exitCode(), missing.size());
+    if (probe.exitCode() == 0 && missing.isEmpty() && mtime > 0) verifiedMtime.insert(binary, mtime);
     return missing;
 }
 

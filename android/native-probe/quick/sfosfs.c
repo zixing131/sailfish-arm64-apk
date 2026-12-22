@@ -11,6 +11,28 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static char g_root[PATH_MAX];
+static size_t g_root_len = 0;
+static int g_root_inited = 0;
+
+static void init_root(void) {
+    if (g_root_inited) return;
+    const char *env = getenv("XDG_RUNTIME_DIR");
+    if (env && env[0]) {
+        size_t len = strlen(env);
+        if (len < sizeof(g_root)) {
+            memcpy(g_root, env, len + 1);
+            g_root_len = len;
+            g_root_inited = 1;
+        }
+    }
+}
+
+__attribute__((constructor))
+static void sfosfs_ctor(void) {
+    init_root();
+}
+
 static int raw_access(const char *path, int mode) {
     static int (*real_fn)(const char *, int) = NULL;
     if (!real_fn) real_fn = dlsym(RTLD_NEXT, "access");
@@ -18,33 +40,45 @@ static int raw_access(const char *path, int mode) {
 }
 
 static const char *map_path(const char *path, char *buf, size_t sz) {
-    if (!path || path[0] != '/') return path;
-    const char *root = getenv("XDG_RUNTIME_DIR");
-    if (!root || !root[0]) return path;
-    if (strcmp(path, "/usr/libexec/ambience-wallpaper-tool") == 0) {
-        int n = snprintf(buf, sz, "%s/ambience-wallpaper-tool", root);
-        return (n > 0 && (size_t)n < sz) ? buf : path;
-    }
-    if (strncmp(path, "/usr/local/bin/", 15) == 0) {
-        const char *name = path + 15;
-        if (name[0] && !strchr(name, '/')) {
-            int n = snprintf(buf, sz, "%s/usr/libexec/%s", root, name);
-            if (n > 0 && (size_t)n < sz && raw_access(buf, F_OK) == 0) return buf;
+    if (!path || path[0] != '/' || (path[1] != 'u' && path[1] != 'e')) return path;
+    if (!g_root_inited) init_root();
+    if (!g_root_len) return path;
+    if (path[1] == 'u') {
+        if (strncmp(path, "/usr/libexec/", 13) == 0) {
+            if (strcmp(path + 13, "ambience-wallpaper-tool") == 0) {
+                static const char suffix[] = "/ambience-wallpaper-tool";
+                if (g_root_len + sizeof(suffix) <= sz) {
+                    memcpy(buf, g_root, g_root_len);
+                    memcpy(buf + g_root_len, suffix, sizeof(suffix));
+                    return buf;
+                }
+                return path;
+            }
+        } else if (strncmp(path, "/usr/local/bin/", 15) == 0) {
+            const char *name = path + 15;
+            if (name[0] && !strchr(name, '/')) {
+                int n = snprintf(buf, sz, "%s/usr/libexec/%s", g_root, name);
+                if (n > 0 && (size_t)n < sz && raw_access(buf, F_OK) == 0) return buf;
+            }
+            return path;
+        } else if (strncmp(path, "/usr/share/", 11) != 0
+                && strncmp(path, "/usr/lib64/", 11) != 0
+                && strncmp(path, "/usr/lib/", 9) != 0) {
+            return path;
         }
-        return path;
+    } else {
+        if (strncmp(path, "/etc/ssu/", 9) != 0
+                && strncmp(path, "/etc/zypp/", 10) != 0
+                && strcmp(path, "/etc/locale.conf") != 0
+                && strcmp(path, "/etc/hw-release") != 0
+                && strcmp(path, "/etc/os-release") != 0) {
+            return path;
+        }
     }
-    if (strncmp(path, "/usr/share/", 11) != 0
-            && strncmp(path, "/usr/libexec/", 13) != 0
-            && strncmp(path, "/usr/lib64/", 11) != 0
-            && strncmp(path, "/usr/lib/", 9) != 0
-            && strncmp(path, "/etc/ssu/", 9) != 0
-            && strncmp(path, "/etc/zypp/", 10) != 0
-            && strcmp(path, "/etc/locale.conf") != 0
-            && strcmp(path, "/etc/hw-release") != 0
-            && strcmp(path, "/etc/os-release") != 0)
-        return path;
-    int n = snprintf(buf, sz, "%s%s", root, path);
-    if (n <= 0 || (size_t)n >= sz) return path;
+    size_t plen = strlen(path);
+    if (g_root_len + plen + 1 > sz) return path;
+    memcpy(buf, g_root, g_root_len);
+    memcpy(buf + g_root_len, path, plen + 1);
     return buf;
 }
 

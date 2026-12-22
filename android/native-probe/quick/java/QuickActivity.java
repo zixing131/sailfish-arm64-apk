@@ -51,6 +51,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private boolean askedCamera, pairedRequested, pendingSoftware;
     private volatile boolean focused;
     private volatile boolean closing;
+    private volatile boolean vsyncPosted;
+    private volatile int idleTicks;
     QuickSurface screen;
     private TextView status;
     Button retry;
@@ -175,7 +177,19 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (network != null) network.refreshRadios();
         if ((!desktop || keyguard == 1) && session.getState() == Thread.State.NEW) session.start();
         screen.onResume();
+        idleTicks = 0;
+        vsyncPosted = true;
         Choreographer.getInstance().postFrameCallback(this);
+    }
+
+    private void wakeVsync() {
+        idleTicks = 0;
+        if (!resumed || closing || vsyncPosted) return;
+        vsyncPosted = true;
+        runOnUiThread(() -> {
+            if (!resumed || closing) { vsyncPosted = false; return; }
+            Choreographer.getInstance().postFrameCallback(this);
+        });
     }
 
     boolean videoForeground() {
@@ -275,12 +289,20 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     }
 
     @Override public void doFrame(long time) {
-        if (closing || !session.isAlive()) return;
+        if (closing || !session.isAlive()) {
+            vsyncPosted = false;
+            return;
+        }
         touch.signal(false);
+        if (desktop && !deviceChecks && !testPackage && idleTicks >= 30 && !touch.isActive()) {
+            vsyncPosted = false;
+            return;
+        }
         Choreographer.getInstance().postFrameCallback(this);
     }
 
     @Override public void onPause() {
+        vsyncPosted = false;
         Choreographer.getInstance().removeFrameCallback(this);
         resumed = false;
         lastRelease = 0;
@@ -342,6 +364,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             if (!down && !up) nextMove = e.getEventTime() + 8;
             touch.signal(false);
         }
+        wakeVsync();
         return true;
     }
 
@@ -418,7 +441,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 try (var reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
                     for (String line; (line = reader.readLine()) != null;) {
                         if (line.equals("SFOS_FRAME_READY")) {
-                            if (videoForeground()) touch.signal(true);
+                            if (videoForeground()) {
+                                touch.signal(true);
+                                wakeVsync();
+                            }
                             continue;
                         }
                         if (deviceChecks && line.startsWith("SFOS_TOUCH_MASK="))
@@ -462,7 +488,11 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     out.flush();
                     if (desktop) {
                         int message = in.readInt();
-                        if (message == -1) continue;
+                        if (message == -1) {
+                            if (idleTicks < 100) idleTicks++;
+                            continue;
+                        }
+                        idleTicks = 0;
                         if (message >= -6 && message <= -2) {
                             runOnUiThread(() -> openRadio(message));
                             continue;

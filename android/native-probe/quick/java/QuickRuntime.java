@@ -23,10 +23,47 @@ final class QuickRuntime {
         return (secure ? 1 : 0) | (locked ? 2 : 0);
     }
 
+    static java.nio.file.Path assetCacheDir(Context context) {
+        long updated = 0;
+        try {
+            updated = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+        } catch (Throwable ignored) {}
+        String libDir = new File(context.getApplicationInfo().nativeLibraryDir).getParentFile().getName();
+        String stamp = updated + "-" + Integer.toHexString(libDir.hashCode());
+        return context.getCacheDir().toPath().resolve("desktop-assets-" + stamp);
+    }
+
+    static void cleanStaleCachesAsync(File cacheDir, File keepWork, java.nio.file.Path keepAssets) {
+        Thread t = new Thread(() -> {
+            File[] children = cacheDir.listFiles();
+            if (children == null) return;
+            int pruned = 0;
+            String keepWorkName = keepWork == null ? "" : keepWork.getName();
+            String keepAssetsName = keepAssets == null ? "" : keepAssets.getFileName().toString();
+            for (File f : children) {
+                String name = f.getName();
+                if (!f.isDirectory()) continue;
+                if ((name.startsWith("quick-") && !name.equals(keepWorkName))
+                        || (name.startsWith("desktop-assets-") && !name.equals(keepAssetsName))) {
+                    clean(f);
+                    pruned++;
+                }
+            }
+            if (pruned > 0) Log.i(QuickActivity.TAG, "SFOS_CACHE_PRUNED=" + pruned);
+        }, "CachePrune");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.setDaemon(true);
+        t.start();
+    }
+
     static ProcessBuilder prepare(Context context, File work, boolean desktop) throws IOException, ErrnoException {
         File libraryDirectory = new File(context.getApplicationInfo().nativeLibraryDir);
         if (desktop) {
-            DesktopFiles.unpack(context.getAssets().open("desktop.zip"), work.toPath(), libraryDirectory.toPath());
+            var assetCache = assetCacheDir(context);
+            cleanStaleCachesAsync(context.getCacheDir(), work, assetCache);
+            try (var desktopStream = context.getAssets().open("desktop.zip")) {
+                DesktopFiles.unpackCached(desktopStream, work.toPath(), libraryDirectory.toPath(), assetCache);
+            }
             try (var accounts = context.getAssets().open("accounts.zip")) {
                 DesktopFiles.unpackAccounts(accounts, work.toPath());
             } catch (java.io.FileNotFoundException ignored) { }

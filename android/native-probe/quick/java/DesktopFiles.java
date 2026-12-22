@@ -8,7 +8,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 final class DesktopFiles {
     private static final String KEYBOARD = "usr/share/maliit/plugins/com/";
@@ -417,8 +419,73 @@ final class DesktopFiles {
         }
     }
 
-    static void unpack(InputStream stream, Path root, Path libraries) throws IOException {
-        extract(stream, root, libraries, null);
+    static boolean isStaticDesktopAsset(String name) {
+        if (name.endsWith(".so")) return false;
+        return name.startsWith("usr/share/ambience/")
+                || name.startsWith("usr/share/sailfish-tutorial/")
+                || name.startsWith("usr/share/zoneinfo/")
+                || name.startsWith("usr/share/sounds/")
+                || name.startsWith("usr/share/themes/")
+                || name.startsWith("usr/lib64/mozembedlite/")
+                || name.startsWith("usr/lib64/xulrunner-qt5-115.40.0/")
+                || name.startsWith("etc/dconf/db/");
+    }
+
+    private static void linkDirChildren(Path srcDir, Path dstDir) throws IOException {
+        if (!Files.isDirectory(srcDir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        Files.createDirectories(dstDir);
+        try (var list = Files.list(srcDir)) {
+            for (Path child : list.collect(java.util.stream.Collectors.toList())) {
+                Path target = dstDir.resolve(child.getFileName());
+                if (Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                Files.createSymbolicLink(target, child);
+            }
+        }
+    }
+
+    private static void linkStaticAssets(Path staticRoot, Path work) throws IOException {
+        // Direct directory symlinks for completely immutable asset subtrees.
+        for (String rel : new String[]{
+                "usr/share/ambience", "usr/share/sailfish-tutorial", "usr/share/sounds",
+                "usr/lib64/mozembedlite", "etc/dconf/db",
+                "usr/share/themes/sailfish-default/meegotouch"}) {
+            Path src = staticRoot.resolve(rel);
+            if (!Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+            Path dst = work.resolve(rel);
+            Files.createDirectories(dst.getParent());
+            if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                Files.createSymbolicLink(dst, src);
+        }
+        // Directories where session setup adds companion symlinks/files: create real dir, symlink static children.
+        linkDirChildren(staticRoot.resolve("usr/share/zoneinfo"), work.resolve("usr/share/zoneinfo"));
+        linkDirChildren(staticRoot.resolve("usr/lib64/xulrunner-qt5-115.40.0"), work.resolve("usr/lib64/xulrunner-qt5-115.40.0"));
+        Path silicaSrc = staticRoot.resolve("usr/share/themes/sailfish-default/silica");
+        Path silicaDst = work.resolve("usr/share/themes/sailfish-default/silica");
+        if (Files.isDirectory(silicaSrc, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            Files.createDirectories(silicaDst);
+            try (var list = Files.list(silicaSrc)) {
+                for (Path child : list.collect(java.util.stream.Collectors.toList())) {
+                    String name = child.getFileName().toString();
+                    if (name.equals("z2.0")) {
+                        // bind() / bindLocalApp() add app icons under z2.0/icons; symlink static files individually.
+                        linkDirChildren(child, silicaDst.resolve("z2.0"));
+                        Path z2IconsSrc = child.resolve("icons");
+                        if (Files.isDirectory(z2IconsSrc, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                            Path z2IconsDst = silicaDst.resolve("z2.0/icons");
+                            Files.deleteIfExists(z2IconsDst);
+                            linkDirChildren(z2IconsSrc, z2IconsDst);
+                        }
+                    } else {
+                        Path dst = silicaDst.resolve(name);
+                        if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                            Files.createSymbolicLink(dst, child);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void finishDesktopUnpack(Path root) throws IOException {
         for (String path : new String[]{"lipstick-jolla-home-qt5/compositor.qml", "lipstick-jolla-home-qt5/main.qml",
                                          "jolla-settings/settings.qml"}) {
             if (!Files.isRegularFile(root.resolve("usr/share").resolve(path))) throw new IOException("缺少资源: " + path);
@@ -429,5 +496,74 @@ final class DesktopFiles {
         String marker = "/run/systemd/boot-status/init-done";
         if (!source.contains(marker)) throw new IOException("未知的桌面启动通知路径");
         Files.write(compositor, source.replace(marker, root.resolve("init-done").toString()).getBytes(StandardCharsets.UTF_8));
+    }
+
+    static void unpack(InputStream stream, Path root, Path libraries) throws IOException {
+        extract(stream, root, libraries, null);
+        finishDesktopUnpack(root);
+    }
+
+    static void unpackCached(InputStream stream, Path root, Path libraries, Path assetCache) throws IOException {
+        long t0 = System.nanoTime();
+        Path ready = assetCache.resolve(".ready");
+        Path staticRoot = assetCache.resolve("static");
+        Path dynamicZip = assetCache.resolve("dynamic.zip");
+        if (java.io.File.separatorChar == '/' && Files.isRegularFile(ready) && Files.isRegularFile(dynamicZip)
+                && Files.isDirectory(staticRoot)) {
+            linkStaticAssets(staticRoot, root);
+            try (var in = Files.newInputStream(dynamicZip)) {
+                extract(in, root, libraries, null);
+            }
+            finishDesktopUnpack(root);
+            android.util.Log.i(QuickActivity.TAG, "SFOS_DESKTOP_CACHE=hit ms=" + ((System.nanoTime() - t0) / 1000000L));
+            return;
+        }
+        // Cold cache build: split desktop.zip once into static files (~122 MB) + dynamic.zip (~1.5 MB).
+        if (Files.exists(assetCache)) QuickRuntime.clean(assetCache.toFile());
+        Files.createDirectories(staticRoot);
+        Path tmpDyn = assetCache.resolve("dynamic.zip.tmp");
+        long budget = 160L << 20;
+        byte[] chunk = new byte[65536];
+        try (var zin = new ZipInputStream(new BufferedInputStream(stream));
+             var zout = new ZipOutputStream(new java.io.BufferedOutputStream(Files.newOutputStream(tmpDyn)))) {
+            zout.setLevel(1);
+            for (var entry = zin.getNextEntry(); entry != null; entry = zin.getNextEntry()) {
+                String name = entry.getName();
+                if (!(name.startsWith("usr/share/") || name.startsWith("usr/lib64/qt5/") || name.startsWith("etc/dconf/db/")
+                        || name.startsWith("usr/lib64/mozembedlite/") || NSS_CHECK.matcher(name).matches()
+                        || name.equals(XUL + "omni.ja") || name.equals(XUL + "dependentlibs.list") || name.equals(XUL + "platform.ini")
+                        || name.equals("usr/lib64/maliit/plugins/jolla-keyboard.qml"))
+                        || name.contains("..") || name.contains("\\") || entry.isDirectory())
+                    throw new IOException("非法资源路径: " + name);
+                if (java.io.File.separatorChar == '/' && isStaticDesktopAsset(name)) {
+                    Path outFile = staticRoot.resolve(name);
+                    Files.createDirectories(outFile.getParent());
+                    try (var out = Files.newOutputStream(outFile, java.nio.file.StandardOpenOption.CREATE,
+                            java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+                        for (int n; (n = zin.read(chunk)) != -1;) {
+                            budget -= n;
+                            if (budget < 0) throw new IOException("桌面资源过大");
+                            out.write(chunk, 0, n);
+                        }
+                    }
+                } else {
+                    zout.putNextEntry(new ZipEntry(name));
+                    for (int n; (n = zin.read(chunk)) != -1;) {
+                        budget -= n;
+                        if (budget < 0) throw new IOException("桌面资源过大");
+                        zout.write(chunk, 0, n);
+                    }
+                    zout.closeEntry();
+                }
+            }
+        }
+        Files.move(tmpDyn, dynamicZip, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Files.write(ready, new byte[]{'1'});
+        linkStaticAssets(staticRoot, root);
+        try (var in = Files.newInputStream(dynamicZip)) {
+            extract(in, root, libraries, null);
+        }
+        finishDesktopUnpack(root);
+        android.util.Log.i(QuickActivity.TAG, "SFOS_DESKTOP_CACHE=populated ms=" + ((System.nanoTime() - t0) / 1000000L));
     }
 }

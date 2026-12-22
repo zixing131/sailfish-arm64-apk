@@ -50,6 +50,14 @@ public final class NativeTouch {
         queue.add(words);
     }
 
+    public synchronized boolean isActive() {
+        if (!queue.isEmpty()) return true;
+        for (int i = 0; i < TouchSlots.MAX; ++i) {
+            if (slots.ids[i] >= 0) return true;
+        }
+        return false;
+    }
+
     public synchronized void signal(boolean frameOnly) {
         if (frameOnly) ready = true;
         else tick = true;

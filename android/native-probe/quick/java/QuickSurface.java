@@ -19,6 +19,8 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     private final ByteBuffer layer = ByteBuffer.allocateDirect(QuickFrame.LAYER_WIDTH * QuickFrame.LAYER_HEIGHT * 4);
     private boolean visible, upload;
     private ByteBuffer desktop;
+    private final int[] pbos = new int[2];
+    private int pboIndex, pboCapacity;
     private int textureHeight, packing, uploadType, skipTop, skipBottom;
     private final long[] intervals = new long[600];
     private long last, draws, queued;
@@ -139,6 +141,8 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenBuffers(2, pbos, 0);
+        pboIndex = pboCapacity = 0;
         textureHeight = 0;
         synchronized (current) { upload = visible; }
         glClearColor(0.024f, 0.11f, 0.17f, 1);
@@ -211,8 +215,41 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                     }
                     long begin = measureUploads ? System.nanoTime() : 0;
                     int rows = h - skipTop - skipBottom;
-                    glPixelStorei(GL_UNPACK_SKIP_ROWS, skipTop);
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, skipTop, canvasWidth, rows, format, type, desktop == null ? layer : desktop);
+                    if (desktop != null && rows > 0 && pbos[0] != 0) {
+                        int stride = canvasWidth * (rgb565 ? 2 : 4);
+                        int fullBytes = canvasWidth * h * (rgb565 ? 2 : 4);
+                        int uploadBytes = rows * stride;
+                        int byteOffset = skipTop * stride;
+                        if (pboCapacity < fullBytes) {
+                            for (int b = 0; b < 2; ++b) {
+                                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbos[b]);
+                                glBufferData(GL_PIXEL_UNPACK_BUFFER, fullBytes, null, GL_STREAM_DRAW);
+                            }
+                            pboCapacity = fullBytes;
+                        }
+                        int pbo = pbos[pboIndex];
+                        pboIndex ^= 1;
+                        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+                        var mapped = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, uploadBytes,
+                                GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+                        if (mapped instanceof ByteBuffer) {
+                            var src = desktop.duplicate();
+                            src.position(byteOffset).limit(byteOffset + uploadBytes);
+                            ((ByteBuffer) mapped).put(src);
+                            glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+                            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+                            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, skipTop, canvasWidth, rows, format, type, null);
+                            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                        } else {
+                            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                            glPixelStorei(GL_UNPACK_SKIP_ROWS, skipTop);
+                            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, skipTop, canvasWidth, rows, format, type, desktop);
+                        }
+                    } else {
+                        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                        glPixelStorei(GL_UNPACK_SKIP_ROWS, skipTop);
+                        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, skipTop, canvasWidth, rows, format, type, desktop == null ? layer : desktop);
+                    }
                     if (begin != 0) Log.i(QuickActivity.TAG, "SFOS_UPLOAD_NS=" + (System.nanoTime() - begin) + " rows=" + rows);
                     upload = false;
                 }

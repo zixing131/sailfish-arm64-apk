@@ -370,17 +370,33 @@ bool SessionBus::start() {
         for (int i = 0; i < 60; ++i) {
             const auto reply = bus.call(request, QDBus::Block, 500);
             if (reply.type() == QDBusMessage::ReplyMessage && reply.arguments().value(0).toBool()) {
-                for (const auto *key : {"/desktop/sailfish/silica/theme_pixel_ratio", "/desktop/sailfish/silica/theme_icon_subdir", "/meegotouch/theme/name", "/desktop/sailfish/silica/hints_enabled"}) {
-                    setup.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"), {"--inhibit-cache", dir.absoluteFilePath("dconf-cli"), "read", key});
-                    if (!setup.waitForFinished(1500) || setup.exitCode()) return false;
-                    fprintf(stderr, "SFOS_THEME %s=%s\n", key, setup.readAllStandardOutput().trimmed().constData());
+                if (qEnvironmentVariableIsSet("SFOS_DEVICE_TESTS") || qEnvironmentVariableIsSet("SFOS_TRACE_TIMERS")) {
+                    for (const auto *key : {"/desktop/sailfish/silica/theme_pixel_ratio", "/desktop/sailfish/silica/theme_icon_subdir", "/meegotouch/theme/name", "/desktop/sailfish/silica/hints_enabled"}) {
+                        setup.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"), {"--inhibit-cache", dir.absoluteFilePath("dconf-cli"), "read", key});
+                        if (!setup.waitForFinished(1500) || setup.exitCode()) return false;
+                        fprintf(stderr, "SFOS_THEME %s=%s\n", key, setup.readAllStandardOutput().trimmed().constData());
+                    }
                 }
                 fprintf(stderr, "SFOS_DCONF=ready\n");
+                // Launch ambienced in parallel with timed/profiled/ofono readiness checks.
+                bool ambStarted = false;
+                if (dir.exists("ambienced")) {
+                    auto ambEnv = QProcessEnvironment::systemEnvironment();
+                    ambEnv.insert("QT_QPA_PLATFORM", "offscreen");
+                    ambEnv.insert("QT_QPA_GENERIC_PLUGINS", "sfosdata");
+                    if (dir.exists("libsfosfs.so")) ambEnv.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
+                    ambience.setProcessEnvironment(ambEnv);
+                    ambience.setStandardOutputFile(QProcess::nullDevice());
+                    ambience.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+                    ambience.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
+                                   {"--inhibit-cache", dir.absoluteFilePath("ambienced")});
+                    ambStarted = ambience.waitForStarted(3000);
+                }
                 auto mode = QDBusMessage::createMethodCall("com.nokia.time", "/com/nokia/time", "com.nokia.time", "mode");
                 mode << QStringLiteral("USER");
                 auto volume = QDBusMessage::createMethodCall("com.nokia.profiled", "/com/nokia/profiled", "com.nokia.profiled", "get_value");
                 volume << QString() << QStringLiteral("ringing.alert.volume");
-                bool timeReady = false, profileReady = false, modemReady = false;
+                bool timeReady = false, profileReady = false, modemReady = false, ambReady = !ambStarted;
                 for (int attempt = 0; attempt < 60; ++attempt) {
                     if (!timeReady) {
                         const auto result = device.call(mode, QDBus::Block, 500);
@@ -393,37 +409,24 @@ bool SessionBus::start() {
                         profileReady = result.type() == QDBusMessage::ReplyMessage && valid && level >= 0 && level <= 100;
                     }
                     if (!modemReady) modemReady = modemManagerReady(device, ofono.processId());
-                    if (timeReady && profileReady && modemReady) break;
+                    if (!ambReady) {
+                        const auto pid = bus.interface()->servicePid("com.jolla.ambienced");
+                        ambReady = pid.isValid() && pid.value() == ambience.processId();
+                    }
+                    if (timeReady && profileReady && modemReady && ambReady) break;
                     if ((!timeReady && timed.waitForFinished(15)) || (!profileReady && profiled.waitForFinished(15))
                             || (!modemReady && ofono.waitForFinished(15))) break;
+                    if (!ambReady && ambience.waitForFinished(5)) break;
                 }
                 fprintf(stderr, "SFOS_SERVICES=timed:%d profiled:%d\n", int(timeReady), int(profileReady));
-                if (dir.exists("ambienced")) {
-                    auto ambEnv = QProcessEnvironment::systemEnvironment();
-                    ambEnv.insert("QT_QPA_PLATFORM", "offscreen");
-                    ambEnv.insert("QT_QPA_GENERIC_PLUGINS", "sfosdata");
-                    if (dir.exists("libsfosfs.so")) ambEnv.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
-                    ambience.setProcessEnvironment(ambEnv);
-                    ambience.setStandardOutputFile(QProcess::nullDevice());
-                    ambience.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-                    ambience.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
-                                   {"--inhibit-cache", dir.absoluteFilePath("ambienced")});
-                    if (ambience.waitForStarted(3000)) {
-                        bool ambReady = false;
-                        for (int i = 0; i < 40; ++i) {
-                            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 10);
-                            const auto pid = bus.interface()->servicePid("com.jolla.ambienced");
-                            if (pid.isValid() && pid.value() == ambience.processId()) { ambReady = true; break; }
-                            if (ambience.waitForFinished(25)) break;
-                        }
-                        if (ambReady) {
-                            auto refresh = QDBusMessage::createMethodCall("com.jolla.ambienced", "/com/jolla/ambienced",
-                                                                          "com.jolla.ambienced", "refreshAmbiences");
-                            bus.asyncCall(refresh, 5000);
-                            fprintf(stderr, "SFOS_AMBIENCED=ready\n");
-                        } else {
-                            fprintf(stderr, "SFOS_AMBIENCED=unavailable\n");
-                        }
+                if (ambStarted) {
+                    if (ambReady) {
+                        auto refresh = QDBusMessage::createMethodCall("com.jolla.ambienced", "/com/jolla/ambienced",
+                                                                      "com.jolla.ambienced", "refreshAmbiences");
+                        bus.asyncCall(refresh, 5000);
+                        fprintf(stderr, "SFOS_AMBIENCED=ready\n");
+                    } else {
+                        fprintf(stderr, "SFOS_AMBIENCED=unavailable\n");
                     }
                 }
                 return timeReady && profileReady && modemReady && startCommunications();
