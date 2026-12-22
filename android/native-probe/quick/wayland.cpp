@@ -24,7 +24,9 @@
 #include <GLES2/gl2.h>
 #endif
 #include <QtCore/qregularexpression.h>
+#include <QtCore/qdiriterator.h>
 #include <cstdio>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 namespace {
@@ -102,15 +104,43 @@ public:
     QString introspect(const QString &) const override {
         return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"Open\">"
                               "<arg type=\"s\" direction=\"in\"/></method><method name=\"SetLocale\">"
-                              "<arg type=\"s\" direction=\"in\"/></method><method name=\"Wifi\"/>"
+                              "<arg type=\"s\" direction=\"in\"/></method><method name=\"GetStorage\">"
+                              "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"Wifi\"/>"
                               "<method name=\"Bluetooth\"/><method name=\"ManageBluetooth\"/><method name=\"PairedDevices\"/>"
                               "<method name=\"Internet\"/></interface>");
+    }
+    static double dirSizeBytes(const QString &rootPath) {
+        double total = 0;
+        QDirIterator it(rootPath, QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            it.next();
+            const auto fi = it.fileInfo();
+            if (!fi.isSymLink()) total += double(fi.size());
+        }
+        return total;
     }
     bool handleMessage(const QDBusMessage &message, const QDBusConnection &bus) override {
         if (message.interface() != "org.sailfishos.NativeQuick") return false;
         const auto method = message.member();
         if (method == "Open" && message.signature() == "s") {
             if (!open(message.arguments().first().toString())) return false;
+        } else if (method == "GetStorage" && message.arguments().isEmpty()) {
+            QVariantMap info;
+            const QString home = QDir::homePath();
+            struct statvfs fs;
+            double total = 0, avail = 0;
+            if (statvfs(QFile::encodeName(home).constData(), &fs) == 0) {
+                total = double(fs.f_blocks) * double(fs.f_frsize);
+                avail = double(fs.f_bavail) * double(fs.f_frsize);
+            }
+            const QString cachePath = QString::fromUtf8(qgetenv("XDG_CACHE_HOME"));
+            info.insert("totalBytes", total);
+            info.insert("freeBytes", avail);
+            info.insert("usedBytes", qMax(0.0, total - avail));
+            info.insert("appsBytes", dirSizeBytes(home + "/local-apps"));
+            info.insert("cacheBytes", cachePath.isEmpty() ? 0.0 : dirSizeBytes(cachePath));
+            info.insert("homePath", home);
+            return bus.send(message.createReply(QVariant::fromValue(info)));
         } else if (method == "SetLocale" && message.signature() == "s") {
             const QString loc = message.arguments().first().toString().trimmed();
             static const QRegularExpression locRe("\\A[A-Za-z0-9_@.-]{2,32}\\z");
@@ -430,6 +460,150 @@ void configureCommands() {
     const auto wallpaper = QUrl::fromLocalFile(dir.absoluteFilePath("usr/share/ambience/sailfish5-2/images/ambience_sailfish5-2.jpg")).toEncoded();
     replace(home + "backgrounds/HomeWallpaperLoader.qml", "return Lipstick.compositor.wallpaper.ambience.wallpaperUrl",
             "return String(Lipstick.compositor.wallpaper.ambience.wallpaperUrl) || '" + wallpaper + "'");
+    // Show real Android host internal storage (via statvfs(HOME)) in Settings -> Storage and About.
+    {
+        QFile sf("usr/share/jolla-settings/pages/storage/storage.qml");
+        const QString storageDir = QUrl::fromLocalFile(dir.absoluteFilePath("usr/share/jolla-settings/pages/storage")).toEncoded();
+        const QByteArray hostStorageQml =
+            "import \"" + storageDir.toUtf8() + "\"\n"
+            "import QtQuick 2.0\n"
+            "import Sailfish.Silica 1.0\n"
+            "import Sailfish.FileManager 1.0 as FileManager\n"
+            "import Nemo.DBus 2.0\n"
+            "Page {\n"
+            "    id: storagePage\n"
+            "    property double totalBytes: 0\n"
+            "    property double freeBytes: 0\n"
+            "    property double usedBytes: 0\n"
+            "    property double appsBytes: 0\n"
+            "    property double cacheBytes: 0\n"
+            "    property string homePath: ''\n"
+            "    DBusInterface {\n"
+            "        id: hostStorage\n"
+            "        service: 'org.sailfishos.NativeQuick'\n"
+            "        path: '/apps'\n"
+            "        iface: 'org.sailfishos.NativeQuick'\n"
+            "    }\n"
+            "    function refresh() {\n"
+            "        hostStorage.typedCall('GetStorage', [], function(res) {\n"
+            "            if (!res) return\n"
+            "            totalBytes = Number(res.totalBytes || 0)\n"
+            "            freeBytes = Number(res.freeBytes || 0)\n"
+            "            usedBytes = Number(res.usedBytes || 0)\n"
+            "            appsBytes = Number(res.appsBytes || 0)\n"
+            "            cacheBytes = Number(res.cacheBytes || 0)\n"
+            "            homePath = String(res.homePath || '')\n"
+            "        })\n"
+            "    }\n"
+            "    function fmt(bytes) {\n"
+            "        if (bytes >= 1000000000) return (bytes / 1000000000).toFixed(1) + ' GB'\n"
+            "        if (bytes >= 1000000) return (bytes / 1000000).toFixed(1) + ' MB'\n"
+            "        if (bytes >= 1000) return (bytes / 1000).toFixed(0) + ' KB'\n"
+            "        return Math.round(bytes) + ' B'\n"
+            "    }\n"
+            "    Component.onCompleted: refresh()\n"
+            "    onStatusChanged: if (status === PageStatus.Activating) refresh()\n"
+            "    SilicaFlickable {\n"
+            "        anchors.fill: parent\n"
+            "        contentHeight: col.height + Theme.paddingLarge\n"
+            "        PullDownMenu {\n"
+            "            MenuItem {\n"
+            "                text: qsTrId('settings_storage-me-update')\n"
+            "                onClicked: storagePage.refresh()\n"
+            "            }\n"
+            "        }\n"
+            "        Column {\n"
+            "            id: col\n"
+            "            width: parent.width\n"
+            "            spacing: Theme.paddingMedium\n"
+            "            PageHeader { title: qsTrId('settings_storage-he-storage') }\n"
+            "            Item {\n"
+            "                width: parent.width\n"
+            "                height: Math.max(circle.height, summaryCol.height) + Theme.paddingLarge\n"
+            "                DiskUsageCircle {\n"
+            "                    id: circle\n"
+            "                    x: Theme.horizontalPageMargin\n"
+            "                    anchors.verticalCenter: parent.verticalCenter\n"
+            "                    value: storagePage.totalBytes > 0 ? storagePage.usedBytes / storagePage.totalBytes : 0\n"
+            "                }\n"
+            "                Column {\n"
+            "                    id: summaryCol\n"
+            "                    anchors { left: circle.right; leftMargin: Theme.paddingLarge; right: parent.right; rightMargin: Theme.horizontalPageMargin; verticalCenter: parent.verticalCenter }\n"
+            "                    spacing: Theme.paddingSmall / 2\n"
+            "                    Label {\n"
+            "                        width: parent.width\n"
+            "                        text: qsTrId('settings_about-la-user_data')\n"
+            "                        color: Theme.highlightColor\n"
+            "                        font.pixelSize: Theme.fontSizeLarge\n"
+            "                    }\n"
+            "                    Label {\n"
+            "                        width: parent.width\n"
+            "                        text: storagePage.totalBytes > 0 ? (fmt(storagePage.usedBytes) + ' / ' + fmt(storagePage.totalBytes)) : '—'\n"
+            "                        color: Theme.primaryColor\n"
+            "                        font.pixelSize: Theme.fontSizeMedium\n"
+            "                    }\n"
+            "                    Label {\n"
+            "                        width: parent.width\n"
+            "                        text: storagePage.totalBytes > 0 ? ('可用 ' + fmt(storagePage.freeBytes)) : ''\n"
+            "                        color: Theme.secondaryColor\n"
+            "                        font.pixelSize: Theme.fontSizeSmall\n"
+            "                    }\n"
+            "                }\n"
+            "            }\n"
+            "            SectionHeader { text: '旗鱼沙箱占用' }\n"
+            "            DetailItem { label: '已安装应用'; value: fmt(storagePage.appsBytes) }\n"
+            "            DetailItem { label: '运行与下载缓存'; value: fmt(storagePage.cacheBytes) }\n"
+            "            DetailItem { label: '宿主总容量'; value: fmt(storagePage.totalBytes) }\n"
+            "            DetailItem { label: '宿主可用空间'; value: fmt(storagePage.freeBytes) }\n"
+            "            BackgroundItem {\n"
+            "                width: parent.width\n"
+            "                enabled: storagePage.homePath.length > 0\n"
+            "                onClicked: pageStack.animatorPush(homeDirPage)\n"
+            "                Label {\n"
+            "                    x: Theme.horizontalPageMargin\n"
+            "                    anchors.verticalCenter: parent.verticalCenter\n"
+            "                    text: '浏览旗鱼用户目录'\n"
+            "                    color: parent.highlighted ? Theme.highlightColor : Theme.primaryColor\n"
+            "                }\n"
+            "            }\n"
+            "        }\n"
+            "        VerticalScrollDecorator {}\n"
+            "    }\n"
+            "    Component {\n"
+            "        id: homeDirPage\n"
+            "        FileManager.DirectoryPage {\n"
+            "            path: storagePage.homePath\n"
+            "            title: qsTrId('settings_about-la-user_data')\n"
+            "        }\n"
+            "    }\n"
+            "}\n";
+        if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) sf.write(hostStorageQml);
+    }
+    const QString memInfo = "usr/share/jolla-settings/pages/about/components/MemInfoItem.qml";
+    replace(memInfo, "import QtQuick 2.6", "import QtQuick 2.6\nimport Nemo.DBus 2.0");
+    replace(memInfo, "property real systemFree",
+            "property real systemFree\n"
+            "    property real hostTotalGB: 0\n"
+            "    property real hostFreeGB: 0\n"
+            "    DBusInterface {\n"
+            "        id: hostMemStorage\n"
+            "        service: 'org.sailfishos.NativeQuick'\n"
+            "        path: '/apps'\n"
+            "        iface: 'org.sailfishos.NativeQuick'\n"
+            "    }\n"
+            "    function refreshHostStorage() {\n"
+            "        hostMemStorage.typedCall('GetStorage', [], function(res) {\n"
+            "            if (!res) return\n"
+            "            hostTotalGB = Number(res.totalBytes || 0) / 1000000000\n"
+            "            hostFreeGB = Number(res.freeBytes || 0) / 1000000000\n"
+            "        })\n"
+            "    }\n"
+            "    Component.onCompleted: refreshHostStorage()");
+    replace(memInfo,
+            "                    .arg(kiBToGB(memSizeInfo.flashSize).toFixed(0))\n"
+            "                    .arg(kiBToGB(userFree + systemFree).toFixed(1))",
+            "                    .arg((hostTotalGB > 0 ? hostTotalGB : kiBToGB(memSizeInfo.flashSize)).toFixed(0))\n"
+            "                    .arg((hostTotalGB > 0 ? hostFreeGB : kiBToGB(userFree + systemFree)).toFixed(1))");
     // Persist system language inside the Android sandbox instead of blocking on a dsme device reboot.
     const QString langPage = "usr/share/jolla-settings/pages/language/language.qml";
     replace(langPage, "import QtQuick 2.0", "import QtQuick 2.0\nimport Nemo.DBus 2.0");

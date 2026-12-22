@@ -42,15 +42,17 @@ final class QuickRuntime {
             Os.chmod(Files.createDirectory(work.toPath().resolve("ipc")).toString(), 0700);
             Files.createDirectories(work.toPath().resolve("usr/lib64/mission-control-plugins.0"));
             var mounts = work.toPath().resolve("my-mtab");
-            var table = new File("/proc/self/mounts").toPath();
-            if (Files.isReadable(table)) Files.createSymbolicLink(mounts, table);
-            else Files.createFile(mounts); // No guest partitions to enumerate if Android hides the mount list.
+            // Android's /proc/self/mounts exposes erofs/f2fs partitions that Sailfish misclassifies as unformatted/unreadable.
+            Files.createFile(mounts);
             var symbols = Files.createDirectories(work.toPath().resolve("xkb/symbols/jolla_vndr"));
             try (var input = context.getAssets().open("sbj")) { Files.copy(input, symbols.resolve("sbj")); }
         }
         File module = new File(work, "QtQuick.2");
         Files.createDirectory(module.toPath());
-        for (String asset : new String[]{"Main.qml", "Panel.qml", "qmldir", "LiberationSans-Regular.ttf"}) {
+        String[] baseAssets = desktop
+                ? new String[]{"qmldir", "LiberationSans-Regular.ttf"}
+                : new String[]{"Main.qml", "Panel.qml", "qmldir", "LiberationSans-Regular.ttf"};
+        for (String asset : baseAssets) {
             try (var input = context.getAssets().open(asset)) {
                 Files.copy(input, new File(asset.equals("qmldir") ? module : work, asset).toPath());
             }
@@ -293,7 +295,7 @@ final class QuickRuntime {
             env.put("DCONF_PROFILE", profile.getPath());
             env.put("XDG_DATA_DIRS", work + "/usr/share");
             env.put("GSETTINGS_SCHEMA_DIR", work + "/usr/share/glib-2.0/schemas");
-            env.put("QML2_IMPORT_PATH", work + "/usr/lib64/qt5/qml:" + work);
+            env.put("QML2_IMPORT_PATH", work + "/usr/lib64/qt5/qml");
             env.put("QT_PLUGIN_PATH", work + ":" + work + "/usr/lib64/qt5/plugins");
             String locale = "zh_CN.UTF-8";
             if (daily) {
