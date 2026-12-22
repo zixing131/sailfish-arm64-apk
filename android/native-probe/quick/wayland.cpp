@@ -89,6 +89,7 @@ const struct { const char *binary; const char *original; } bundled[] = {
 
 const struct { const char *binary; const char *original; } optionalApps[] = {
     {"harbour-meecalc", "harbour-meecalc"},
+    {"harbour-sailfishclub-repo", "harbour-sailfishclub-repo"},
     {"harbour-geosphere-wetter", "sailfish-qml /usr/share/harbour-geosphere-wetter/qml/harbour-geosphere-wetter.qml"},
 };
 
@@ -737,7 +738,7 @@ void Session::launch(QProcess &process, const QString &binary) {
         const QStringList missing = findMissingLibs(binary, env);
         if (!missing.isEmpty()) {
             fprintf(stderr, "SFOS_AUTO_LIBS=%s missing=%s\n", qPrintable(binary), qPrintable(missing.join(",")));
-            repairHandler()(missing, [this, &process, binary]() {
+            repairHandler()(missing, [&process, binary]() {
                 if (process.state() == QProcess::NotRunning) {
                     auto command = commandFor(binary);
                     const auto executable = command.takeFirst();

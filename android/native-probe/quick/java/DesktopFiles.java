@@ -85,8 +85,9 @@ final class DesktopFiles {
     }
 
     static final String MEECALC = "harbour-meecalc";
+    static final String SAILFISHCLUB = "harbour-sailfishclub-repo";
     static void bind(Path root, String app, String version, Path executable, byte[] assets) throws IOException {
-        if (!app.equals(MEECALC) && !app.equals(LocalRpm.APP)) throw new IOException("不支持的软件包");
+        if (!app.equals(MEECALC) && !app.equals(SAILFISHCLUB) && !app.equals(LocalRpm.APP)) throw new IOException("不支持的软件包");
         extract(new java.io.ByteArrayInputStream(assets), root, null, app);
         Path high = root.resolve("usr/share/icons/hicolor/172x172/apps/" + app + ".png");
         Path icon = Files.isRegularFile(high) ? high : root.resolve("usr/share/icons/hicolor/86x86/apps/" + app + ".png");

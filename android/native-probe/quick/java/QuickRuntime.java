@@ -106,6 +106,12 @@ final class QuickRuntime {
                             root.resolve(DesktopFiles.MEECALC), input.readAllBytes());
                 }
             }
+            if (Files.exists(root.resolve(DesktopFiles.SAILFISHCLUB), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                try (var input = context.getAssets().open("sailfishclub.zip")) {
+                    DesktopFiles.bind(root, DesktopFiles.SAILFISHCLUB, "0.2.23-1\taarch64",
+                            root.resolve(DesktopFiles.SAILFISHCLUB), input.readAllBytes());
+                }
+            }
             byte[] weather = null;
             try { weather = LocalRpm.assets(context.getFilesDir().toPath()); }
             catch (IOException e) { Log.w(QuickActivity.TAG, "本地 RPM 校验失败，未加载"); }

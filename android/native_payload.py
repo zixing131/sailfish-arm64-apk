@@ -109,6 +109,9 @@ SAILFISHAPP_SHA256 = '42648e7d23d86829d58a25233eac6ca7a1e744ca71c273d25b7782a456
 MEECALC = 'harbour-meecalc'
 MEECALC_ELF_SHA256 = '7f18911d67a5d23a077df17312e9e460302ee5821514d66e538c133eef0d2d4d'
 MEECALC_ASSETS_SHA256 = '4ebc8ffd1c377874047d2af5ead31c79ddffe66af2a40e5f166a95b28296b01f'
+SAILFISHCLUB = 'harbour-sailfishclub-repo'
+SAILFISHCLUB_ELF_SHA256 = 'b7522ac7596b5c7a7c213ea19992f36e6e8ce762d3255cb5f0f052ff5e691664'
+SAILFISHCLUB_ASSETS_SHA256 = 'c1f1efc49b37f8e9cbe6c6b5066f438e7ce803e7e6256c32a1c62e756e3e9b6b'
 FILEOPERATIONS = 'fileoperationsd'
 FILEOPERATIONS_SHA256 = '8f7e78623ea962b68353ce5dc9fdf57154a5c93692b3d44f0522b10880be2054'
 SIGNON_BINS = ('signond', 'jolla-signon-ui', 'signonpluginprocess', 'signonpluginwrap', 'libsfosnet.so',
@@ -250,7 +253,7 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.write(src / 'Main.qml', 'assets/Main.qml')
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
         if (quick / 'desktop.zip').is_file():
-            for name in (*APPS, MEECALC, FILEOPERATIONS, 'rpmdec', *SIGNON_BINS, 'lipstick', 'maliit-server', 'ofonod', 'mission-control-5', 'commhistoryd', 'voicecall-manager', 'contacts-init',
+            for name in (*APPS, MEECALC, SAILFISHCLUB, FILEOPERATIONS, 'rpmdec', 'rpm', 'xdg-open', 'invoker', *SIGNON_BINS, 'lipstick', 'maliit-server', 'ofonod', 'mission-control-5', 'commhistoryd', 'voicecall-manager', 'contacts-init',
                          SAILFISHAPP, 'libvoicecall.so.1', 'libmission-control-plugins.so.0', 'libtelepathy-glib.so.0', 'libdbus-glib-1.so.2',
                          'libmaliit-plugins.so.2', 'libsfoscontacts.so', 'timed', 'libiodata-qt5.so.0', 'profiled',
                          'dbus-daemon', 'pictures', 'libtracker-parser-libicu.so', 'libsfosdata.so', 'libsfoscamera.so', 'libqconnmanbearer.so', 'libnss_sfos.so.2',
@@ -273,6 +276,13 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
             if not meecalc_zip.is_file() or hashlib.sha256(meecalc_zip.read_bytes()).hexdigest() != MEECALC_ASSETS_SHA256:
                 raise ValueError('missing or unexpected meecalc.zip')
             apk.write(meecalc_zip, 'assets/meecalc.zip', zipfile.ZIP_STORED)
+            club_bin = quick / 'lib' / SAILFISHCLUB
+            if club_bin.is_symlink() or hashlib.sha256(club_bin.read_bytes()).hexdigest() != SAILFISHCLUB_ELF_SHA256:
+                raise ValueError(f'unexpected bundled app binary: {SAILFISHCLUB}')
+            club_zip = quick / 'sailfishclub.zip'
+            if not club_zip.is_file() or hashlib.sha256(club_zip.read_bytes()).hexdigest() != SAILFISHCLUB_ASSETS_SHA256:
+                raise ValueError('missing or unexpected sailfishclub.zip')
+            apk.write(club_zip, 'assets/sailfishclub.zip', zipfile.ZIP_STORED)
             with zipfile.ZipFile(quick / 'desktop.zip') as archive:
                 check_store(archive)
                 check_communications(archive, quick / 'lib')
