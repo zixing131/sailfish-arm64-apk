@@ -65,5 +65,5 @@ fi
 "${cxx[@]}" -shared -Wl,-z,defs -I"$qt/QtNetwork" "$source_dir/signonnet.cpp" \
     -l:libQt5Network.so.5 -l:libQt5Core.so.5 -o "$kit/lib/libsfosnet.so"
 aarch64-linux-gnu-gcc -O2 -Wall -Wextra -fPIC -pie -Wl,-z,max-page-size=16384 \
-    "$source_dir/rpmdec.c" -L"$kit/lib" -l:libzstd.so.1 -l:liblzma.so.5 -o "$kit/lib/rpmdec"
+    "$source_dir/rpmdec.c" -L"$kit/lib" -l:libz.so.1 -l:libzstd.so.1 -l:liblzma.so.5 -o "$kit/lib/rpmdec"
 readelf -h "$kit/lib/quick" | grep AArch64

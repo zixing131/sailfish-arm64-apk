@@ -44,4 +44,6 @@ int runClient();
 #ifdef SFOS_SESSION
 class QGuiApplication;
 int runQmlApp(QGuiApplication &app, const QString &name, const QString &qmlRelPath = QString());
+bool registerHotLocalApp(const QString &app, const QString &mode, const QString &target);
+void unregisterHotLocalApp(const QString &app);
 #endif

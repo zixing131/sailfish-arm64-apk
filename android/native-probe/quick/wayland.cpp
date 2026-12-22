@@ -34,7 +34,7 @@ struct LocalAppEntry {
     QString target;
 };
 
-const QMap<QString, LocalAppEntry> &localApps() {
+QMap<QString, LocalAppEntry> &localApps() {
     static QMap<QString, LocalAppEntry> cache;
     static bool loaded = false;
     if (!loaded) {
@@ -509,6 +509,32 @@ int runQmlApp(QGuiApplication &app, const QString &name, const QString &qmlRelPa
     view.showFullScreen();
     fprintf(stderr, "SFOS_QML_APP=%s pid=%lld\n", qPrintable(name), (long long)QCoreApplication::applicationPid());
     return app.exec();
+}
+
+bool registerHotLocalApp(const QString &app, const QString &mode, const QString &target) {
+    const QRegularExpression idRe("\\A[A-Za-z0-9_+.-]+\\z");
+    if (app.startsWith('.') || !idRe.match(app).hasMatch()) return false;
+    if (mode != "elf" && mode != "qml") return false;
+    if (target.contains("..") || target.contains('\\')) return false;
+    localApps()[app] = {mode, target};
+    const auto dir = QDir::current();
+    const auto command = commandFor(app);
+    if (!QFileInfo::exists(command.first()))
+        QFile::link(dir.absoluteFilePath("ld-linux-aarch64.so.1"), command.first());
+    const QString desktop = QString("usr/share/applications/%1.desktop").arg(app);
+    QFile file(desktop);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    QString text = QString::fromUtf8(file.readAll());
+    file.close();
+    const QRegularExpression execRe("(?m)^Exec=[^\\r\\n]*");
+    if (!execRe.match(text).hasMatch()) return false;
+    text.replace(execRe, "Exec=" + command.join(' '));
+    const QByteArray out = text.toUtf8();
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(out) == out.size() && file.flush();
+}
+
+void unregisterHotLocalApp(const QString &app) {
+    localApps().remove(app);
 }
 #endif
 

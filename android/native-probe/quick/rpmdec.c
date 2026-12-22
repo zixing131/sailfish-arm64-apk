@@ -1,8 +1,9 @@
-/* Streaming zstd/xz decompressor for Sailfish local RPM payloads, bounded to 96 MiB output. */
+/* Streaming gzip/zstd/xz decompressor for Sailfish RPM and repodata payloads, bounded to 96 MiB output. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef struct {
     const void *src;
@@ -31,21 +32,20 @@ typedef struct {
     uint64_t total_out;
     const void *allocator;
     void *internal;
-    void *reserved_ptr1;
-    void *reserved_ptr2;
-    void *reserved_ptr3;
-    void *reserved_ptr4;
+    void *reserved_ptr1, *reserved_ptr2, *reserved_ptr3, *reserved_ptr4;
     uint64_t seek_pos;
     uint64_t reserved_int2;
-    size_t reserved_int3;
-    size_t reserved_int4;
-    int reserved_enum1;
-    int reserved_enum2;
+    size_t reserved_int3, reserved_int4;
+    int reserved_enum1, reserved_enum2;
 } lzma_stream;
 
 extern int lzma_auto_decoder(lzma_stream *strm, uint64_t memlimit, uint32_t flags);
 extern int lzma_code(lzma_stream *strm, int action);
 extern void lzma_end(lzma_stream *strm);
+
+extern void *gzdopen(int fd, const char *mode);
+extern int gzread(void *file, void *buf, unsigned len);
+extern int gzclose(void *file);
 
 enum { MAX_OUTPUT = 96 * 1024 * 1024, BUF_SIZE = 65536 };
 
@@ -53,6 +53,20 @@ static int write_all(const uint8_t *buf, size_t n, uint64_t *written) {
     if (*written + n > MAX_OUTPUT) return 0;
     *written += n;
     return n == 0 || fwrite(buf, 1, n, stdout) == n;
+}
+
+static int run_gzip(void) {
+    void *gz = gzdopen(STDIN_FILENO, "rb");
+    if (!gz) return 11;
+    uint8_t outbuf[BUF_SIZE];
+    uint64_t written = 0;
+    for (;;) {
+        int n = gzread(gz, outbuf, sizeof(outbuf));
+        if (n < 0) { gzclose(gz); return 12; }
+        if (n == 0) break;
+        if (!write_all(outbuf, (size_t)n, &written)) { gzclose(gz); return 13; }
+    }
+    return (gzclose(gz) == 0 && fflush(stdout) == 0) ? 0 : 14;
 }
 
 static int run_zstd(void) {
@@ -114,6 +128,7 @@ static int run_xz(void) {
 
 int main(int argc, char **argv) {
     if (argc != 2) return 1;
+    if (strcmp(argv[1], "gzip") == 0) return run_gzip();
     if (strcmp(argv[1], "zstd") == 0) return run_zstd();
     if (strcmp(argv[1], "xz") == 0 || strcmp(argv[1], "lzma") == 0) return run_xz();
     return 1;

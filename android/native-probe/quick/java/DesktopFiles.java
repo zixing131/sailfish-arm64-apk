@@ -139,7 +139,7 @@ final class DesktopFiles {
                 }
             }
         }
-        // Link bundled shared libraries into per-app lib dir so LD_LIBRARY_PATH can load them without clobbering system libs.
+        // Link bundled shared libraries into per-app lib dir and Qt5 QML/plugin trees into work/usr/lib64/qt5/.
         for (String libDirName : new String[]{"usr/lib64", "usr/lib"}) {
             Path srcLib = appRoot.resolve(libDirName);
             if (!Files.isDirectory(srcLib, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
@@ -151,6 +151,21 @@ final class DesktopFiles {
                     Files.deleteIfExists(dst);
                     if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
                     else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            for (String sub : new String[]{"qt5/qml", "qt5/plugins"}) {
+                Path srcQt = srcLib.resolve(sub);
+                if (!Files.isDirectory(srcQt, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                try (var walk = Files.walk(srcQt)) {
+                    for (Path src : walk.toList()) {
+                        if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                        Path rel = srcLib.relativize(src);
+                        Path dst = root.resolve("usr/lib64").resolve(rel);
+                        if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                        Files.createDirectories(dst.getParent());
+                        if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                        else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
                 }
             }
         }
