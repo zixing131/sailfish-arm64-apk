@@ -23,7 +23,8 @@ class ShmPlugin final : public QtWayland::ClientBufferIntegrationPlugin {
     Q_PLUGIN_METADATA(IID QtWaylandClientBufferIntegrationFactoryInterface_iid FILE "shm.json")
 public:
     QtWayland::ClientBufferIntegration *create(const QString &key, const QStringList &) override {
-        return key == QStringLiteral("sfos-shm") ? new ShmIntegration : nullptr;
+        return (key == QStringLiteral("sfos-shm") || key == QStringLiteral("wayland-egl"))
+            ? new ShmIntegration : nullptr;
     }
 };
 

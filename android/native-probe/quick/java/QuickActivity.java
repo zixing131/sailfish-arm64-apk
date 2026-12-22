@@ -464,6 +464,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                                         || line.contains("FileManager") || line.contains("InstallManager")
                                         || line.contains("DbManager") || line.contains("QSql")
                                         || line.contains("Daemon") || line.contains("daemon")
+                                        || line.contains("Failed to load") || line.contains("Failed to create")
+                                        || line.contains("ASSERT") || line.contains("Fatal")
                                         || line.contains("Cannot load") || line.contains("Pragma") || line.contains("file:///"))
                                     && !line.toLowerCase(java.util.Locale.ROOT).contains("token")
                                     && !line.toLowerCase(java.util.Locale.ROOT).contains("password")

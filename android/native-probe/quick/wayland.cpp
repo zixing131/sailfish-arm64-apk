@@ -490,6 +490,14 @@ void configureCommands() {
     const auto wallpaper = QUrl::fromLocalFile(dir.absoluteFilePath("usr/share/ambience/sailfish5-2/images/ambience_sailfish5-2.jpg")).toEncoded();
     replace(home + "backgrounds/HomeWallpaperLoader.qml", "return Lipstick.compositor.wallpaper.ambience.wallpaperUrl",
             "return String(Lipstick.compositor.wallpaper.ambience.wallpaperUrl) || '" + wallpaper + "'");
+    // Enable alpha blending on Wayland client surfaces that request Lipstick's Ambience underlay.
+    replace(home + "windowwrappers/WindowWrapper.qml", "        property: \"visibility\"",
+            "        property: \"useTextureAlpha\"\n"
+            "        value: wrapper.renderBackground || wrapper.renderDialogBackground\n"
+            "    }\n\n"
+            "    Binding {\n"
+            "        target: wrapper.window && wrapper.window.surface\n"
+            "        property: \"visibility\"");
     // Show real Android host internal storage (via statvfs(HOME)) in Settings -> Storage and About.
     {
         QFile sf("usr/share/jolla-settings/pages/storage/storage.qml");
@@ -879,7 +887,7 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("WAYLAND_DISPLAY", "sfos-0");
 #ifdef SFOS_SESSION
-    env.insert("QT_QPA_PLATFORM", "wayland-egl");
+    env.insert("QT_QPA_PLATFORM", "wayland");
     env.insert("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "wayland-egl");
     env.insert("EGL_PLATFORM", "wayland");
     if (desktop && env.value("SFOS_GPU") == "1")
@@ -913,7 +921,12 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
         // Android already paces the outer compositor and dispatches Wayland callbacks on each display tick.
         env.insert("vblank_mode", "0");
         env.insert("QT_QPA_GENERIC_PLUGINS", "sfosdata");
-        env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "sfos-shm");
+        env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
+        if (QDir::current().exists("libsfosfs.so")) {
+            env.insert("LD_PRELOAD", QDir::current().absoluteFilePath("libsfosfs.so"));
+            env.insert("SFOS_FS_NO_MAP", "1");
+            env.insert("SFOS_SHM_ALPHA", "1");
+        }
     }
     env.insert("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1");
     client.setProcessEnvironment(env);
@@ -938,8 +951,11 @@ void Session::startWizard() {
 
 void Session::launch(QProcess &process, const QString &binary) {
     auto env = client.processEnvironment();
+    env.remove("LD_PRELOAD");
+    env.remove("SFOS_FS_NO_MAP");
+    env.remove("SFOS_SHM_ALPHA");
     env.insert("WAYLAND_DISPLAY", "sfos-desktop");
-    env.remove("QT_WAYLAND_HARDWARE_INTEGRATION");
+    env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
     const auto dir = QDir::current();
     const auto address = "unix:path=" + dir.absoluteFilePath("text-input");
     auto useMesa = [&dir](QProcessEnvironment &target) {

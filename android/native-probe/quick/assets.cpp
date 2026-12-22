@@ -201,9 +201,8 @@ public:
         auto *display = static_cast<wl_display *>(iface->nativeResourceForIntegration("wl_display"));
         if (!display) return false;
         window->setProperty("sfosFlushing", true);
-        // Browser chrome overlays a separate Gecko surface; the normal opaque fallback hides that surface.
-        if (browser) window->setColor(Qt::transparent);
-        else if (window->color() == QColor(Qt::white)) window->setColor(QColor("#10283b"));
+        // Sailfish Silica apps render transparent over Lipstick's Ambience ApplicationBackground/CoverBackground.
+        if (browser || window->color() == QColor(Qt::white)) window->setColor(Qt::transparent);
         connect(window, &QQuickWindow::frameSwapped, window, [display] {
             int n = wl_display_flush(display);
             static int reports = 0;
