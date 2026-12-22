@@ -16,6 +16,7 @@
 #include <QtCore/qtranslator.h>
 #include <wayland-client.h>
 #include <sys/statvfs.h>
+#include <unistd.h>
 #include "network.h"
 #include "pictures.h"
 #include <cstdio>
@@ -40,7 +41,7 @@ static void reportBusy(QQuickItem *item) {
 }
 
 struct PathMap {
-    QString root, argShare;
+    QString root, argShare, parentProc;
     QString map(const QString &file) const {
         const auto path = QDir::cleanPath(file);
         if (path.startsWith("/usr/share/") || path.startsWith("/usr/lib64/qt5/")
@@ -60,6 +61,7 @@ struct PathMap {
 // QDirIterator calls setFileName with the original path again, including on recursive descent.
 class ResourceDirectory : public QFSFileEngine {
     PathMap paths;
+    bool supervisorProc = false;
     class Entries : public QAbstractFileEngineIterator {
         QDirIterator files;
     public:
@@ -71,10 +73,18 @@ class ResourceDirectory : public QFSFileEngine {
         QFileInfo currentFileInfo() const override { return files.fileInfo(); }
     };
 public:
-    ResourceDirectory(const QString &path, const PathMap &map) : QFSFileEngine(path), paths(map) {}
+    ResourceDirectory(const QString &path, const PathMap &map, bool supervisor = false)
+        : QFSFileEngine(path), paths(map), supervisorProc(supervisor) {}
     void setFileName(const QString &file) override {
-        const auto mapped = paths.map(file);
-        QFSFileEngine::setFileName(mapped.isEmpty() ? QDir::cleanPath(file) : mapped);
+        const auto clean = QDir::cleanPath(file);
+        supervisorProc = !paths.parentProc.isEmpty() && clean == paths.parentProc;
+        const auto mapped = supervisorProc ? clean : paths.map(clean);
+        QFSFileEngine::setFileName(mapped.isEmpty() ? clean : mapped);
+    }
+    QString owner(FileOwner own) const override {
+        if (supervisorProc)
+            return own == OwnerUser ? QStringLiteral("root") : QStringLiteral("privileged");
+        return QFSFileEngine::owner(own);
     }
     Iterator *beginEntryList(QDir::Filters filters, const QStringList &names) override {
         return new Entries(fileName(AbsoluteName), filters, names);
@@ -128,16 +138,35 @@ public:
         browser = app == "sailfish-browser";
         if (app == "jolla-gallery" && !index.start()) fprintf(stderr, "SFOS_PICTURES=unavailable\n");
         if (app == "jolla-camera") qmlRegisterType<CameraStorage>("Sailfish.Native", 1, 0, "CameraStorage");
-        auto translate = [this](const QString &catalog) {
+        auto installQm = [this](const QString &path) {
+            if (!QFileInfo(path).isFile()) return;
             auto *translator = new QTranslator(this);
-            if (translator->load(root + "/usr/share/translations/" + catalog + "_eng_en.qm"))
-                QCoreApplication::installTranslator(translator);
+            if (translator->load(path)) QCoreApplication::installTranslator(translator);
+            else delete translator;
         };
-        if (app == "voicecall-ui") translate("voicecall");
-        if (app == "jolla-messages") translate("sailfish_messages");
-        if (app == "jolla-clock" || app == "jolla-gallery" || app == "jolla-camera" || app == "jolla-contacts"
-                || app == "sailfish-tutorial" || app == "jolla-messages")
-            translate(app == "jolla-camera" ? app : app.section('-', -1));
+        auto translate = [&](const QString &dirPath, const QString &catalog) {
+            const QString base = dirPath + "/" + catalog;
+            // Qt checks translators in reverse install order: English fallback first, zh_CN on top.
+            installQm(base + "_eng_en.qm");
+            installQm(base + "-eng_en.qm");
+            installQm(base + "-en_US.qm");
+            installQm(base + "-en_GB.qm");
+            installQm(base + "-zh_CN.qm");
+            installQm(base + "_zh_CN.qm");
+        };
+        const QString shortName = app.section('-', -1);
+        QStringList catalogs;
+        if (app == "voicecall-ui") catalogs << "voicecall";
+        if (app == "jolla-messages") catalogs << "sailfish_messages";
+        catalogs << app << shortName << ("sailfish_" + shortName) << ("sailfish-" + shortName)
+                 << ("jolla-" + shortName) << ("sailfish_components_" + shortName + "_qt5");
+        catalogs.removeDuplicates();
+        for (const auto &cat : catalogs) translate(root + "/usr/share/translations", cat);
+        const QString appTrDir = root + "/usr/share/" + app + "/translations";
+        if (QDir(appTrDir).exists()) {
+            installQm(appTrDir + "/" + app + ".qm");
+            translate(appTrDir, app);
+        }
         QQuickWindow::setDefaultAlphaBuffer(true);
         qApp->installEventFilter(this);
         fprintf(stderr, "SFOS_RESOURCES entries=%d themeDirs=%d\n",
@@ -168,8 +197,11 @@ public:
     }
     QAbstractFileEngine *create(const QString &file) const override {
         if (!file.startsWith('/')) return nullptr;
-        const auto mapped = paths.map(file);
-        return mapped.isEmpty() ? nullptr : new ResourceDirectory(mapped, paths);
+        const auto clean = QDir::cleanPath(file);
+        if (!paths.parentProc.isEmpty() && clean == paths.parentProc)
+            return new ResourceDirectory(clean, paths, true);
+        const auto mapped = paths.map(clean);
+        return mapped.isEmpty() ? nullptr : new ResourceDirectory(mapped, paths, false);
     }
 };
 
@@ -185,8 +217,13 @@ public:
         map.root = QDir::currentPath();
         // libsailfishapp resolves ../share/<app> relative to argv[0] (<work>/<app>).
         if (!QCoreApplication::arguments().isEmpty()) {
-            const auto argDir = QFileInfo(QCoreApplication::arguments().first()).absolutePath();
-            map.argShare = QDir::cleanPath(argDir + "/../share") + '/';
+            const QFileInfo argFi(QCoreApplication::arguments().first());
+            map.argShare = QDir::cleanPath(argFi.absolutePath() + "/../share") + '/';
+            // Allow store-client to authorize our supervisor's storeCredentials() D-Bus call.
+            if (argFi.fileName() == "store-client") {
+                const qint64 sup = qgetenv("SFOS_SUPERVISOR_PID").toLongLong();
+                map.parentProc = QStringLiteral("/proc/%1").arg(sup > 0 ? sup : qint64(getppid()));
+            }
         }
         QmlPath::prepend(QDir::current().absoluteFilePath("usr/share/lipstick-jolla-home-qt5"));
         fprintf(stderr, "SFOS_DESKTOP_RESOURCES=private\n");

@@ -19,6 +19,7 @@
 #include <QtGui/qopenglcontext.h>
 #include <QtGui/qoffscreensurface.h>
 #include <cstdio>
+#include <unistd.h>
 
 namespace {
 const char name[] = "org.sailfishos.NativeQuick";
@@ -220,6 +221,7 @@ bool SessionBus::startCommunications() {
 }
 
 bool SessionBus::start() {
+    qputenv("SFOS_SUPERVISOR_PID", QByteArray::number(qint64(getpid())));
     const auto dir = QDir::current();
     for (const auto &binary : {"lipstick", "jolla-settings", "mce", "dbus-daemon"})
         if (!dependencies(binary)) return false;

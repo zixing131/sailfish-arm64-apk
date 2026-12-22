@@ -15,6 +15,7 @@
 #include <QtCore/qxmlstream.h>
 #include <QtDBus/qdbusconnection.h>
 #include <QtDBus/qdbusmessage.h>
+#include <QtDBus/qdbuspendingcall.h>
 #include <QtDBus/qdbusvirtualobject.h>
 #include <QtNetwork/qnetworkaccessmanager.h>
 #include <QtNetwork/qnetworkreply.h>
@@ -31,10 +32,13 @@ class InstalledApps final : public QDBusVirtualObject {
     const QString root = "/org/freedesktop/PackageKit";
     const QString appsBase = "https://releases.jolla.com/jolla-apps/5.2.0.22/aarch64/";
     const QString jollaBase = "https://releases.jolla.com/releases/5.2.0.22/jolla/aarch64/";
+    const QString storeBase = "https://store-repository.jolla.com/vince/aarch64/";
+    const QString storeQuery = "?version=5.2.0.22";
 
     struct RepoPkg {
-        QString name, version, arch, repo, baseUrl, href, summary;
+        QString name, version, arch, repo, baseUrl, query, href, summary;
         QStringList requiresList, providesList;
+        bool useStoreAuth = false;
     };
 
     QMap<QString, QString> packages, pkgToApp, owners;
@@ -45,7 +49,8 @@ class InstalledApps final : public QDBusVirtualObject {
     QNetworkAccessManager net{this};
     QDBusConnection busConn{QDBusConnection::sessionBus()};
     quint64 next = 0;
-    bool netReady = false, appsLoaded = false, jollaLoaded = false;
+    bool netReady = false, appsLoaded = false, jollaLoaded = false, storeLoaded = false;
+    QByteArray storeAuthHeader; // Kept in memory only; never written to disk or logs.
 
     static constexpr quint32 PK_INFO_INSTALLED = 1;
     static constexpr quint32 PK_INFO_AVAILABLE = 2;
@@ -131,24 +136,25 @@ class InstalledApps final : public QDBusVirtualObject {
     }
 
     void indexPkg(const RepoPkg &pkg) {
-        // Prefer apps repo over jolla repo when names collide, and aarch64 over noarch.
+        // Prefer apps/store repos over jolla base repo, and aarch64 over noarch.
         if (repoByName.contains(pkg.name)) {
             const auto &cur = repoByName[pkg.name];
-            if (cur.repo == "apps" && pkg.repo != "apps") return;
+            if ((cur.repo == "apps" || cur.repo == "store") && pkg.repo == "jolla") return;
             if (cur.arch == "aarch64" && pkg.arch != "aarch64" && cur.repo == pkg.repo) return;
         }
         repoByName[pkg.name] = pkg;
         for (const auto &prov : pkg.providesList) {
-            if (!provideToPkg.contains(prov) || pkg.repo == "apps")
+            if (!provideToPkg.contains(prov) || pkg.repo == "apps" || pkg.repo == "store")
                 provideToPkg[prov] = pkg.name;
         }
     }
 
-    bool loadIndexCache(const QString &repoId, const QString &baseUrl, bool force) {
+    bool loadIndexCache(const QString &repoId, const QString &baseUrl, const QString &query, bool useAuth, bool force) {
         if (force) return false;
         const QString path = cacheDir() + "/" + repoId + "-index.tsv";
         QFileInfo fi(path);
-        if (!fi.isFile() || fi.size() == 0 || fi.lastModified().secsTo(QDateTime::currentDateTime()) > 86400)
+        const qint64 maxAge = (repoId == "store") ? 3600 : 86400;
+        if (!fi.isFile() || fi.size() == 0 || fi.lastModified().secsTo(QDateTime::currentDateTime()) > maxAge)
             return false;
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) return false;
@@ -158,21 +164,24 @@ class InstalledApps final : public QDBusVirtualObject {
             if (cols.size() < 7) continue;
             RepoPkg p;
             p.name = cols[0]; p.version = cols[1]; p.arch = cols[2]; p.repo = repoId;
-            p.baseUrl = baseUrl; p.href = cols[3]; p.summary = cols[4];
+            p.baseUrl = baseUrl; p.query = query; p.href = cols[3]; p.summary = cols[4];
+            p.useStoreAuth = useAuth;
             if (!cols[5].isEmpty()) p.requiresList = cols[5].split(',');
             if (!cols[6].isEmpty()) p.providesList = cols[6].split(',');
             indexPkg(p);
             ++count;
         }
         if (count > 0) {
-            if (repoId == "apps") appsLoaded = true; else jollaLoaded = true;
+            if (repoId == "apps") appsLoaded = true;
+            else if (repoId == "store") storeLoaded = true;
+            else jollaLoaded = true;
             fprintf(stderr, "SFOS_PK_CACHE=%s pkgs=%d\n", qPrintable(repoId), count);
             return true;
         }
         return false;
     }
 
-    void parsePrimaryXml(const QString &repoId, const QString &baseUrl, const QByteArray &xml) {
+    void parsePrimaryXml(const QString &repoId, const QString &baseUrl, const QString &query, bool useAuth, const QByteArray &xml) {
         QXmlStreamReader xr(xml);
         QByteArray cacheOut;
         int count = 0;
@@ -181,6 +190,8 @@ class InstalledApps final : public QDBusVirtualObject {
             RepoPkg p;
             p.repo = repoId;
             p.baseUrl = baseUrl;
+            p.query = query;
+            p.useStoreAuth = useAuth;
             bool inReq = false, inProv = false;
             while (!xr.atEnd()) {
                 const auto tok = xr.readNext();
@@ -221,47 +232,96 @@ class InstalledApps final : public QDBusVirtualObject {
         }
         QFile out(cacheDir() + "/" + repoId + "-index.tsv");
         if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) out.write(cacheOut);
-        if (repoId == "apps") appsLoaded = true; else jollaLoaded = true;
+        if (repoId == "apps") appsLoaded = true;
+        else if (repoId == "store") storeLoaded = true;
+        else jollaLoaded = true;
         fprintf(stderr, "SFOS_PK_INDEX=%s pkgs=%d\n", qPrintable(repoId), count);
     }
 
-    void fetchRepo(const QString &repoId, const QString &baseUrl, bool force, std::function<void(bool, QString)> done) {
-        if (loadIndexCache(repoId, baseUrl, force)) { done(true, {}); return; }
-        if (!ensureNet()) { done(false, "Network TLS not initialized"); return; }
-        QNetworkRequest req(QUrl(baseUrl + "repodata/repomd.xml"));
+    void acquireStoreAuth(bool forceRefresh, std::function<void(bool)> done) {
+        if (!forceRefresh && !storeAuthHeader.isEmpty()) { done(true); return; }
+        auto call = QDBusMessage::createMethodCall("com.jolla.jollastore", "/StoreClient",
+                                                   "com.jolla.jollastore", "storeCredentials");
+        auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call, 6000), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, done](QDBusPendingCallWatcher *) {
+            watcher->deleteLater();
+            const QDBusMessage reply = watcher->reply();
+            if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().size() < 2) {
+                fprintf(stderr, "SFOS_PK_AUTH_ERR=%s\n", qPrintable(reply.errorMessage()));
+                done(false);
+                return;
+            }
+            const QString user = reply.arguments().at(0).toString();
+            const QString pass = reply.arguments().at(1).toString();
+            if (user.isEmpty() || pass.isEmpty()) {
+                fprintf(stderr, "SFOS_PK_AUTH_ERR=empty credentials\n");
+                done(false);
+                return;
+            }
+            storeAuthHeader = "Basic " + (user + ":" + pass).toUtf8().toBase64();
+            fprintf(stderr, "SFOS_PK_AUTH=ready\n");
+            done(true);
+        });
+    }
+
+    QNetworkRequest makeRequest(const QString &url, bool useAuth) {
+        QNetworkRequest req((QUrl(url)));
         req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
         req.setRawHeader("User-Agent", "SailfishNative/5.2.0.22");
-        auto *reply = net.get(req);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, repoId, baseUrl, done] {
-            reply->deleteLater();
-            if (reply->error() != QNetworkReply::NoError) { done(false, reply->errorString()); return; }
-            QXmlStreamReader xr(reply->readAll());
-            QString primaryHref;
-            bool inPrimary = false;
-            while (!xr.atEnd()) {
-                const auto tok = xr.readNext();
-                if (tok == QXmlStreamReader::StartElement && xr.name() == "data")
-                    inPrimary = xr.attributes().value("type") == "primary";
-                else if (tok == QXmlStreamReader::EndElement && xr.name() == "data")
-                    inPrimary = false;
-                else if (inPrimary && tok == QXmlStreamReader::StartElement && xr.name() == "location")
-                    primaryHref = xr.attributes().value("href").toString();
-            }
-            if (primaryHref.isEmpty() || primaryHref.contains("..")) { done(false, "Invalid repomd.xml"); return; }
-            QNetworkRequest pReq(QUrl(baseUrl + primaryHref));
-            pReq.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
-            pReq.setRawHeader("User-Agent", "SailfishNative/5.2.0.22");
-            auto *pReply = net.get(pReq);
-            connect(pReply, &QNetworkReply::finished, this, [this, pReply, repoId, baseUrl, done] {
-                pReply->deleteLater();
-                if (pReply->error() != QNetworkReply::NoError) { done(false, pReply->errorString()); return; }
-                const QByteArray raw = pReply->readAll();
-                const QByteArray xml = decompress("gzip", raw);
-                if (xml.isEmpty()) { done(false, "Failed to decompress primary.xml.gz"); return; }
-                parsePrimaryXml(repoId, baseUrl, xml);
-                done(true, {});
+        if (useAuth && !storeAuthHeader.isEmpty()) req.setRawHeader("Authorization", storeAuthHeader);
+        return req;
+    }
+
+    void fetchRepo(const QString &repoId, const QString &baseUrl, const QString &query, bool useAuth, bool force,
+                   std::function<void(bool, QString)> done) {
+        if (loadIndexCache(repoId, baseUrl, query, useAuth, force)) { done(true, {}); return; }
+        if (!ensureNet()) { done(false, "Network TLS not initialized"); return; }
+        auto startHttp = [this, repoId, baseUrl, query, useAuth, done]() {
+            auto *reply = net.get(makeRequest(baseUrl + "repodata/repomd.xml" + query, useAuth));
+            connect(reply, &QNetworkReply::finished, this, [this, reply, repoId, baseUrl, query, useAuth, done] {
+                reply->deleteLater();
+                if (reply->error() != QNetworkReply::NoError) {
+                    if (useAuth && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 401)
+                        storeAuthHeader.clear();
+                    fprintf(stderr, "SFOS_PK_REPO_ERR=%s http=%d %s\n", qPrintable(repoId),
+                            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),
+                            qPrintable(reply->errorString()));
+                    done(false, reply->errorString());
+                    return;
+                }
+                QXmlStreamReader xr(reply->readAll());
+                QString primaryHref;
+                bool inPrimary = false;
+                while (!xr.atEnd()) {
+                    const auto tok = xr.readNext();
+                    if (tok == QXmlStreamReader::StartElement && xr.name() == "data")
+                        inPrimary = xr.attributes().value("type") == "primary";
+                    else if (tok == QXmlStreamReader::EndElement && xr.name() == "data")
+                        inPrimary = false;
+                    else if (inPrimary && tok == QXmlStreamReader::StartElement && xr.name() == "location")
+                        primaryHref = xr.attributes().value("href").toString();
+                }
+                if (primaryHref.isEmpty() || primaryHref.contains("..")) { done(false, "Invalid repomd.xml"); return; }
+                auto *pReply = net.get(makeRequest(baseUrl + primaryHref + query, useAuth));
+                connect(pReply, &QNetworkReply::finished, this, [this, pReply, repoId, baseUrl, query, useAuth, done] {
+                    pReply->deleteLater();
+                    if (pReply->error() != QNetworkReply::NoError) { done(false, pReply->errorString()); return; }
+                    const QByteArray raw = pReply->readAll();
+                    const QByteArray xml = decompress("gzip", raw);
+                    if (xml.isEmpty()) { done(false, "Failed to decompress primary.xml.gz"); return; }
+                    parsePrimaryXml(repoId, baseUrl, query, useAuth, xml);
+                    done(true, {});
+                });
             });
-        });
+        };
+        if (useAuth) {
+            acquireStoreAuth(force, [startHttp, done](bool ok) {
+                if (!ok) { done(false, "Store credentials unavailable"); return; }
+                startHttp();
+            });
+        } else {
+            startHttp();
+        }
     }
 
     bool shouldSkipReq(const QString &req) const {
@@ -299,6 +359,12 @@ class InstalledApps final : public QDBusVirtualObject {
             seen.insert(name);
             plan.append(name);
             const auto &pkg = repoByName[name];
+            // Pull official companion translation packs (which Sailfish normally selects via RPM Supplements).
+            for (const QString &suffix : {"-all-translations-pack", "-l10n-all-translations"}) {
+                const QString trPkg = name + suffix;
+                if (repoByName.contains(trPkg) && !seen.contains(trPkg) && !bundledPkgs.contains(trPkg))
+                    queue.append(trPkg);
+            }
             for (const auto &req : pkg.requiresList) {
                 if (shouldSkipReq(req)) continue;
                 QString target;
@@ -467,6 +533,7 @@ class InstalledApps final : public QDBusVirtualObject {
                     QFile::copy(src, dst);
                 } else {
                     if (QFileInfo::exists(dst)) continue;
+                    QFile::remove(dst);
                     ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
                 }
             }
@@ -492,6 +559,7 @@ class InstalledApps final : public QDBusVirtualObject {
                     const QString dst = work + "/usr/lib64/" + rel;
                     if (QFileInfo::exists(dst)) continue;
                     QDir().mkpath(QFileInfo(dst).absolutePath());
+                    QFile::remove(dst);
                     ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
                 }
             }
@@ -621,26 +689,33 @@ class InstalledApps final : public QDBusVirtualObject {
             const auto &p = repoByName[pkgName];
             const quint32 pct = quint32(10 + (70 * state->idx) / qMax(1, state->plan.size()));
             emitSignal(txPath, "ItemProgress", {mainId, PK_STATUS_DOWNLOAD, pct});
-            QNetworkRequest req(QUrl(p.baseUrl + p.href));
-            req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
-            req.setRawHeader("User-Agent", "SailfishNative/5.2.0.22");
-            auto *reply = net.get(req);
-            connect(reply, &QNetworkReply::finished, this, [this, reply, txPath, state, nextDownload]() {
-                reply->deleteLater();
-                if (reply->error() != QNetworkReply::NoError) {
-                    failTx(txPath, PK_ERR_NO_NETWORK, reply->errorString());
-                    return;
-                }
-                const QByteArray body = reply->readAll();
-                state->totalBytes += body.size();
-                if (body.size() < 112 || state->totalBytes > 64 * 1024 * 1024) {
-                    failTx(txPath, PK_ERR_INTERNAL, "RPM download invalid or too large");
-                    return;
-                }
-                state->rpms.append(body);
-                state->idx++;
-                (*nextDownload)();
-            });
+            auto fetchRpm = [this, txPath, p, state, nextDownload]() {
+                auto *reply = net.get(makeRequest(p.baseUrl + p.href + p.query, p.useStoreAuth));
+                connect(reply, &QNetworkReply::finished, this, [this, reply, txPath, state, nextDownload]() {
+                    reply->deleteLater();
+                    if (reply->error() != QNetworkReply::NoError) {
+                        failTx(txPath, PK_ERR_NO_NETWORK, reply->errorString());
+                        return;
+                    }
+                    const QByteArray body = reply->readAll();
+                    state->totalBytes += body.size();
+                    if (body.size() < 112 || state->totalBytes > 64 * 1024 * 1024) {
+                        failTx(txPath, PK_ERR_INTERNAL, "RPM download invalid or too large");
+                        return;
+                    }
+                    state->rpms.append(body);
+                    state->idx++;
+                    (*nextDownload)();
+                });
+            };
+            if (p.useStoreAuth) {
+                acquireStoreAuth(false, [this, txPath, fetchRpm](bool ok) {
+                    if (!ok) { failTx(txPath, PK_ERR_NO_NETWORK, "Store credentials unavailable"); return; }
+                    fetchRpm();
+                });
+            } else {
+                fetchRpm();
+            }
         };
         (*nextDownload)();
     }
@@ -717,6 +792,7 @@ public:
             if (member == "GetRepoList" && msg.signature() == "t") {
                 if (!bus.send(msg.createReply())) return false;
                 emitSignal(path, "RepoDetail", {QStringLiteral("apps"), QStringLiteral("Jolla Apps 5.2.0.22"), true});
+                emitSignal(path, "RepoDetail", {QStringLiteral("store"), QStringLiteral("Jolla Store Harbour"), true});
                 emitSignal(path, "RepoDetail", {QStringLiteral("jolla"), QStringLiteral("Sailfish OS 5.2.0.22"), true});
                 finishTx(path, PK_EXIT_SUCCESS);
                 return true;
@@ -729,9 +805,12 @@ public:
             if (member == "RefreshCache" && msg.signature() == "b") {
                 const bool force = msg.arguments().first().toBool();
                 if (!bus.send(msg.createReply())) return false;
-                fetchRepo("apps", appsBase, force, [this, path](bool ok, const QString &err) {
+                fetchRepo("apps", appsBase, QString(), false, force, [this, path, force](bool ok, const QString &err) {
                     if (!ok) { failTx(path, PK_ERR_NO_NETWORK, err); return; }
-                    finishTx(path, PK_EXIT_SUCCESS);
+                    fetchRepo("store", storeBase, storeQuery, true, force, [this, path](bool, const QString &) {
+                        // Harbour repo is optional when not signed in; keep apps repo usable.
+                        finishTx(path, PK_EXIT_SUCCESS);
+                    });
                 });
                 return true;
             }
@@ -741,8 +820,7 @@ public:
                 if (!bus.send(msg.createReply())) return false;
                 const bool onlyInstalled = (filter & (1ULL << 2)) != 0;
                 const bool onlyNotInstalled = (filter & (1ULL << 3)) != 0;
-                auto runResolve = [this, path, names, onlyInstalled, onlyNotInstalled](bool ok, const QString &err) {
-                    if (!ok && !onlyInstalled) { failTx(path, PK_ERR_NO_NETWORK, err); return; }
+                auto emitResolved = [this, path, names, onlyInstalled, onlyNotInstalled]() {
                     for (const auto &n : names) {
                         if (packages.contains(n)) {
                             if (!onlyNotInstalled)
@@ -754,8 +832,21 @@ public:
                     }
                     finishTx(path, PK_EXIT_SUCCESS);
                 };
-                if (onlyInstalled || appsLoaded) runResolve(true, {});
-                else fetchRepo("apps", appsBase, false, runResolve);
+                auto afterApps = [this, path, names, onlyInstalled, emitResolved](bool ok, const QString &err) {
+                    if (!ok && !onlyInstalled) { failTx(path, PK_ERR_NO_NETWORK, err); return; }
+                    bool missing = false;
+                    if (!onlyInstalled) {
+                        for (const auto &n : names)
+                            if (!packages.contains(n) && !repoByName.contains(n)) { missing = true; break; }
+                    }
+                    if (missing && !storeLoaded) {
+                        fetchRepo("store", storeBase, storeQuery, true, false, [emitResolved](bool, const QString &) {
+                            emitResolved();
+                        });
+                    } else emitResolved();
+                };
+                if (onlyInstalled || appsLoaded) afterApps(true, {});
+                else fetchRepo("apps", appsBase, QString(), false, false, afterApps);
                 return true;
             }
             if ((member == "InstallPackages" || member == "UpdatePackages") && msg.signature() == "tas") {
@@ -765,28 +856,32 @@ public:
                 const QString mainPkg = pkgIds.first().section(';', 0, 0);
                 auto proceed = [this, path, mainPkg](bool ok, const QString &err) {
                     if (!ok) { failTx(path, PK_ERR_NO_NETWORK, err); return; }
-                    if (!repoByName.contains(mainPkg)) {
-                        failTx(path, PK_ERR_PKG_NOT_FOUND, "Package not in Sailfish 5.2.0.22 public repos: " + mainPkg);
-                        return;
-                    }
-                    // Check if any required dependency needs the jolla base repo index.
-                    bool needJolla = false;
-                    for (const auto &req : repoByName[mainPkg].requiresList) {
-                        if (!shouldSkipReq(req) && !repoByName.contains(req) && !provideToPkg.contains(req)) {
-                            needJolla = true;
-                            break;
+                    auto afterStore = [this, path, mainPkg](bool, const QString &) {
+                        if (!repoByName.contains(mainPkg)) {
+                            failTx(path, PK_ERR_PKG_NOT_FOUND, "Package not found in Sailfish 5.2.0.22 / Harbour repos: " + mainPkg);
+                            return;
                         }
-                    }
-                    auto startPlan = [this, path, mainPkg](bool, const QString &) {
-                        const QStringList plan = resolveDepPlan(mainPkg);
-                        fprintf(stderr, "SFOS_PK_PLAN=%s deps=%s\n", qPrintable(mainPkg), qPrintable(plan.join(",")));
-                        runInstallPlan(path, mainPkg, plan);
+                        bool needJolla = false;
+                        for (const auto &req : repoByName[mainPkg].requiresList) {
+                            if (!shouldSkipReq(req) && !repoByName.contains(req) && !provideToPkg.contains(req)) {
+                                needJolla = true;
+                                break;
+                            }
+                        }
+                        auto startPlan = [this, path, mainPkg](bool, const QString &) {
+                            const QStringList plan = resolveDepPlan(mainPkg);
+                            fprintf(stderr, "SFOS_PK_PLAN=%s deps=%s\n", qPrintable(mainPkg), qPrintable(plan.join(",")));
+                            runInstallPlan(path, mainPkg, plan);
+                        };
+                        if (needJolla && !jollaLoaded) fetchRepo("jolla", jollaBase, QString(), false, false, startPlan);
+                        else startPlan(true, {});
                     };
-                    if (needJolla && !jollaLoaded) fetchRepo("jolla", jollaBase, false, startPlan);
-                    else startPlan(true, {});
+                    if (!repoByName.contains(mainPkg) && !storeLoaded)
+                        fetchRepo("store", storeBase, storeQuery, true, false, afterStore);
+                    else afterStore(true, {});
                 };
                 if (appsLoaded) proceed(true, {});
-                else fetchRepo("apps", appsBase, false, proceed);
+                else fetchRepo("apps", appsBase, QString(), false, false, proceed);
                 return true;
             }
             if (member == "RemovePackages" && msg.signature() == "tasbb") {
