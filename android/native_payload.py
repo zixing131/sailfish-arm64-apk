@@ -339,6 +339,23 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
                 if binary.count(old) != 1:
                     raise ValueError(f'unexpected ssusysinfo path {path!r}')
                 binary = binary.replace(old, b'\0' + path[1:] + b'\0\0')
+        if name == 'libssu.so.1' and quick and (quick / 'desktop.zip').is_file():
+            # Keep SSU config, board mappings, machine-id and cache inside the private session root.
+            for path in (b'/etc/hw-release', b'/etc/machine-id', b'/etc/ssu/ssu.ini', b'/etc/unique-id',
+                         b'/usr/share/ssu/board-mappings.d', b'/usr/share/ssu/features.d', b'/usr/share/ssu/repos.d',
+                         b'/usr/share/ssu/ssu-defaults.ini', b'/var/cache/ssu/board-mappings.ini',
+                         b'/var/cache/ssu/features.ini', b'/var/cache/ssu/repos.ini', b'/var/lib/dbus/machine-id'):
+                old = b'\0' + path + b'\0'
+                if binary.count(old) != 1:
+                    raise ValueError(f'unexpected ssu path {path!r}')
+                binary = binary.replace(old, b'\0' + path[1:] + b'\0\0')
+        if name == 'libnssckbi.so' and quick and (quick / 'desktop.zip').is_file():
+            # Point p11-kit-trust at the session-local Android CA bundle so Gecko/Browser verifies HTTPS.
+            old = b'\0/etc/pki/ca-trust/source:/usr/share/pki/ca-trust-source\0'
+            if binary.count(old) != 1:
+                raise ValueError('unexpected p11-kit-trust path')
+            new = b'\0' + b'etc/pki/ca-trust/source'.ljust(len(old) - 2, b'\0') + b'\0'
+            binary = binary.replace(old, new)
         verify_elf(binary, name)
         apk.writestr('lib/arm64-v8a/libsf_' + name + '.so', binary, zipfile.ZIP_DEFLATED)
 

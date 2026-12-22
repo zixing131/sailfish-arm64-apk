@@ -614,6 +614,7 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("AG_PROVIDERS", dir.absoluteFilePath("usr/share/accounts/providers"));
         env.insert("AG_SERVICES", dir.absoluteFilePath("usr/share/accounts/services"));
         env.insert("AG_SERVICE_TYPES", dir.absoluteFilePath("usr/share/accounts/service_types"));
+        env.insert("QT_LOGGING_RULES", "org.sailfishos.store.*=true");
     }
     if (binary == "sailfish-browser") {
         // Gecko 115 crashes while opening its separate web surface with the ANGLE Wayland backend.

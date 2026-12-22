@@ -114,6 +114,10 @@ final class HostNetwork implements AutoCloseable {
             }
         }
         if (ca.length() == 0) throw new IOException("Android 没有可用的根证书");
+        var anchors = Files.createDirectories(work.toPath().resolve("etc/pki/ca-trust/source/anchors"));
+        var trustLink = anchors.resolve("android.pem");
+        if (!Files.exists(trustLink, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            Files.createSymbolicLink(trustLink, ca.toPath());
         env.put("SSL_CERT_FILE", ca.getPath());
         String path = new File(work, "resolver").getPath();
         try {

@@ -150,6 +150,7 @@ final class QuickRuntime {
             }
             Files.createDirectories(root.resolve("etc"));
             Files.createDirectories(root.resolve("var/lib/dbus"));
+            Files.createDirectories(root.resolve("var/cache/ssu"));
             for (String link : new String[]{"etc/machine-id", "etc/unique-id", "var/lib/dbus/machine-id"}) {
                 var dst = root.resolve(link);
                 if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.createSymbolicLink(dst, machineFile);
