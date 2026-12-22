@@ -253,7 +253,7 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
             for name in (*APPS, MEECALC, FILEOPERATIONS, 'rpmdec', *SIGNON_BINS, 'lipstick', 'maliit-server', 'ofonod', 'mission-control-5', 'commhistoryd', 'voicecall-manager', 'contacts-init',
                          SAILFISHAPP, 'libvoicecall.so.1', 'libmission-control-plugins.so.0', 'libtelepathy-glib.so.0', 'libdbus-glib-1.so.2',
                          'libmaliit-plugins.so.2', 'libsfoscontacts.so', 'timed', 'libiodata-qt5.so.0', 'profiled',
-                         'dbus-daemon', 'pictures', 'libtracker-parser-libicu.so', 'libsfosdata.so', 'libsfoscamera.so', 'libnss_sfos.so.2',
+                         'dbus-daemon', 'pictures', 'libtracker-parser-libicu.so', 'libsfosdata.so', 'libsfoscamera.so', 'libqconnmanbearer.so', 'libnss_sfos.so.2',
                          'pulseaudio', 'module-pipe-sink.so', 'module-native-protocol-unix.so', 'pacat'):
                 if not (quick / 'lib' / name).is_file():
                     raise ValueError(f'incomplete desktop kit: missing {name}')

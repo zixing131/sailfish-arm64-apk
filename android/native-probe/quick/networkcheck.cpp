@@ -17,6 +17,7 @@
 #include <QtCore/qtemporaryfile.h>
 #include <QtNetwork/qhostinfo.h>
 #include <QtNetwork/qnetworkaccessmanager.h>
+#include <QtNetwork/qnetworkconfigmanager.h>
 #include <QtNetwork/qnetworkreply.h>
 #include <cstdio>
 
@@ -131,6 +132,16 @@ int main(int argc, char **argv) {
         const QByteArray imei = uidFile.open(QIODevice::ReadOnly) ? uidFile.readAll().trimmed() : QByteArray();
         if (imei.size() != 15) return 47;
         for (char c : imei) if (c < '0' || c > '9') return 47;
+        // Confirm Qt bearer plugin (libqconnmanbearer.so) reports online via net.connman.
+        QNetworkConfigurationManager ncm;
+        if (!ncm.isOnline()) {
+            QEventLoop loop;
+            QObject::connect(&ncm, &QNetworkConfigurationManager::updateCompleted, &loop, &QEventLoop::quit);
+            QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+            ncm.updateConfigurations();
+            loop.exec();
+        }
+        if (!ncm.isOnline()) return 51;
         // Confirm Jolla provider + jolla-store service + SSU DeviceInfo + storedkeys load cleanly.
         const QString keysPath = QDir::homePath() + "/.local/share/system/privileged/Keys/storedkeys.ini";
         if (!QFile::exists(keysPath)) return 49;

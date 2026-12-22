@@ -425,7 +425,15 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                             checkTouches.append(line.substring("SFOS_TOUCH_MASK=".length())).append(',');
                         if (testPackage && (line.equals("SFOS_CURSOR_TICK") || line.equals("SFOS_CLOCK_TICK") || line.equals("SFOS_STATUS_TICK")))
                             Log.i(TAG, line + "=" + System.nanoTime());
-                        else if (line.startsWith("SFOS_") || deviceChecks || line.startsWith("Wayland client exited: ")) Log.i(TAG, line);
+                        else if (line.startsWith("SFOS_") || deviceChecks || line.startsWith("Wayland client exited: ")
+                                || ((line.contains("org.sailfishos.store.") || line.contains("Store::") || line.contains("qt.network.ssl")
+                                        || line.contains("SignOn") || line.contains("signon"))
+                                    && !line.toLowerCase(java.util.Locale.ROOT).contains("token")
+                                    && !line.toLowerCase(java.util.Locale.ROOT).contains("password")
+                                    && !line.toLowerCase(java.util.Locale.ROOT).contains("bearer")
+                                    && !line.toLowerCase(java.util.Locale.ROOT).contains("secret")
+                                    && !line.toLowerCase(java.util.Locale.ROOT).contains("authorization")))
+                            Log.i(TAG, line);
                     }
                 } catch (IOException e) { if (!closing) Log.w(TAG, "Qt 日志中断", e); }
             }, "QuickLog").start();

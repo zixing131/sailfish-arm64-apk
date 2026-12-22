@@ -76,6 +76,8 @@ final class QuickRuntime {
         Files.createDirectory(gio.toPath());
         File media = new File(work, "mediaservice");
         if (desktop) Files.createDirectory(media.toPath());
+        File bearer = new File(work, "bearer");
+        if (desktop) Files.createDirectory(bearer.toPath());
         File generic = new File(work, "generic");
         Files.createDirectory(generic.toPath());
         for (File file : libraryDirectory.listFiles()) {
@@ -90,6 +92,7 @@ final class QuickRuntime {
                 case "libwayland-egl.so" -> clientPlugin;
                 case "libsfosdata.so" -> generic;
                 case "libsfoscamera.so" -> media;
+                case "libqconnmanbearer.so" -> bearer;
                 case "libdconfsettings.so" -> gio;
                 default -> work;
             };
