@@ -72,28 +72,37 @@ class InstalledApps final : public QDBusVirtualObject {
              | (quint32(uchar(b[off + 2])) << 8) | quint32(uchar(b[off + 3]));
     }
 
-    static QByteArray decompress(const QString &compressor, const QByteArray &data) {
+    QByteArray decompress(const QString &compressor, const QByteArray &data) const {
+        if (compressor == "gzip" && (data.startsWith("<?xml") || data.startsWith("<metadata")))
+            return data;
         const auto dir = QDir::current();
+        const QString base = cacheDir() + "/dec-" + QString::number(quint64(QDateTime::currentMSecsSinceEpoch()));
+        const QString inPath = base + ".in", outPath = base + ".out";
+        QFile inFile(inPath);
+        if (!inFile.open(QIODevice::WriteOnly | QIODevice::Truncate) || inFile.write(data) != data.size()) {
+            QFile::remove(inPath);
+            return {};
+        }
+        inFile.close();
         QProcess p;
         p.setWorkingDirectory(dir.absolutePath());
+        p.setStandardInputFile(inPath);
+        p.setStandardOutputFile(outPath);
+        p.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         p.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
                 {"--inhibit-cache", dir.absoluteFilePath("rpmdec"), compressor});
-        if (!p.waitForStarted(5000)) return {};
-        qint64 off = 0;
-        while (off < data.size()) {
-            qint64 n = p.write(data.constData() + off, qMin<qint64>(65536, data.size() - off));
-            if (n <= 0) break;
-            off += n;
-            p.waitForBytesWritten(5000);
-        }
-        p.closeWriteChannel();
+        const bool ok = p.waitForStarted(5000)
+                     && (p.state() == QProcess::NotRunning || p.waitForFinished(60000))
+                     && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
         QByteArray out;
-        while (p.state() != QProcess::NotRunning || p.bytesAvailable() > 0) {
-            p.waitForReadyRead(10000);
-            out.append(p.readAllStandardOutput());
-            if (out.size() > 96 * 1024 * 1024) { p.kill(); return {}; }
+        if (ok) {
+            QFile outFile(outPath);
+            if (outFile.open(QIODevice::ReadOnly)) out = outFile.readAll();
+        } else {
+            fprintf(stderr, "SFOS_PK_DEC_ERR=comp=%s in=%d exit=%d\n", qPrintable(compressor), data.size(), p.exitCode());
         }
-        if (!p.waitForFinished(5000) || p.exitCode() != 0) return {};
+        QFile::remove(inPath);
+        QFile::remove(outPath);
         return out;
     }
 
@@ -220,6 +229,7 @@ class InstalledApps final : public QDBusVirtualObject {
         if (loadIndexCache(repoId, baseUrl, force)) { done(true, {}); return; }
         if (!ensureNet()) { done(false, "Network TLS not initialized"); return; }
         QNetworkRequest req(QUrl(baseUrl + "repodata/repomd.xml"));
+        req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
         req.setRawHeader("User-Agent", "SailfishNative/5.2.0.22");
         auto *reply = net.get(req);
         connect(reply, &QNetworkReply::finished, this, [this, reply, repoId, baseUrl, done] {
@@ -239,6 +249,7 @@ class InstalledApps final : public QDBusVirtualObject {
             }
             if (primaryHref.isEmpty() || primaryHref.contains("..")) { done(false, "Invalid repomd.xml"); return; }
             QNetworkRequest pReq(QUrl(baseUrl + primaryHref));
+            pReq.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
             pReq.setRawHeader("User-Agent", "SailfishNative/5.2.0.22");
             auto *pReply = net.get(pReq);
             connect(pReply, &QNetworkReply::finished, this, [this, pReply, repoId, baseUrl, done] {
@@ -611,6 +622,7 @@ class InstalledApps final : public QDBusVirtualObject {
             const quint32 pct = quint32(10 + (70 * state->idx) / qMax(1, state->plan.size()));
             emitSignal(txPath, "ItemProgress", {mainId, PK_STATUS_DOWNLOAD, pct});
             QNetworkRequest req(QUrl(p.baseUrl + p.href));
+            req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
             req.setRawHeader("User-Agent", "SailfishNative/5.2.0.22");
             auto *reply = net.get(req);
             connect(reply, &QNetworkReply::finished, this, [this, reply, txPath, state, nextDownload]() {
