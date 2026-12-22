@@ -319,15 +319,17 @@ bool SessionBus::start() {
                            {"--inhibit-cache", dir.absoluteFilePath(service == &timed ? "timed" : "profiled")});
             if (!service->waitForStarted(3000)) return false;
         }
-        // 360 logical pixels, versus the source phone's 1.5x theme on a much wider display.
+        // Scale controls in quarter steps independently of the physical Wayland framebuffer.
         if (!dir.mkpath("display.d/locks")) return false;
         QFile physical("display.d/locks/00-output");
         const QByteArray keys = "/desktop/sailfish/silica/theme_pixel_ratio\n/desktop/sailfish/silica/theme_icon_subdir\n";
         if (!physical.open(QIODevice::WriteOnly) || physical.write(keys) != keys.size() || !physical.flush()) return false;
         physical.close();
         QFile theme("display.d/00-native");
-        const QByteArray scale = "[desktop/sailfish/silica]\ntheme_pixel_ratio=0.75\ntheme_icon_subdir='z0.75'\n"
-                                 "[meegotouch/theme]\nname='sailfish-default'\n";
+        const double ratio = qMax(1, qRound(qMin(qgetenv("SFOS_WIDTH").toInt() / 480.0,
+                                                 qgetenv("SFOS_HEIGHT").toInt() / 960.0) * 4)) / 4.0;
+        const QByteArray scale = "[desktop/sailfish/silica]\ntheme_pixel_ratio=" + QByteArray::number(ratio, 'f', 2)
+                                 + "\ntheme_icon_subdir='z2.0'\n[meegotouch/theme]\nname='sailfish-default'\n";
         if (!theme.open(QIODevice::WriteOnly) || theme.write(scale) != scale.size() || !theme.flush()) return false;
         theme.close();
         QProcess setup;

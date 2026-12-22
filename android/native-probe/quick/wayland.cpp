@@ -28,7 +28,6 @@
 namespace {
 constexpr int width = 360, height = 56;
 
-constexpr int desktopHeight = 720, frameBytes = width * desktopHeight * 4;
 
 bool usesContacts(const QString &binary) {
     return binary == "jolla-contacts" || binary == "jolla-messages" || binary == "voicecall-ui";
@@ -100,6 +99,23 @@ void configureCommands() {
             qFatal("Could not configure %s", qPrintable(path));
     };
     const QString home = "usr/share/lipstick-jolla-home-qt5/";
+    const int gestureInset = qBound(0, qgetenv("SFOS_GESTURE_INSET").toInt(), qgetenv("SFOS_HEIGHT").toInt() / 8);
+    if (gestureInset) {
+        // Start a Sailfish swipe just inside Android's mandatory gesture region, without blocking system navigation.
+        replace(home + "compositor.qml", "PeekFilter.boundaryHeight: peekFilterConfigs.boundaryHeight",
+                "PeekFilter.boundaryHeight: peekFilterConfigs.boundaryHeight + " + QByteArray::number(gestureInset));
+        replace(home + "compositor.qml", "PeekFilter.keyboardBoundaryHeight: peekFilterConfigs.keyboardBoundaryHeight",
+                "PeekFilter.keyboardBoundaryHeight: peekFilterConfigs.keyboardBoundaryHeight + " + QByteArray::number(gestureInset));
+    }
+    const int left = qgetenv("SFOS_CUTOUT_LEFT").toInt(), right = qgetenv("SFOS_CUTOUT_RIGHT").toInt();
+    if (left > 0 && right > left && right < qgetenv("SFOS_WIDTH").toInt()) {
+        // Keep the background edge to edge, but move the clock and top handle clear of a centered camera.
+        replace(home + "statusarea/StatusArea.qml", "x: Math.max((iconBar.width - width)/2 - parent.x, 0)",
+                "x: Math.max(0, Math.min(parent.width - width, " + QByteArray::number(left) + " - parent.x - width - Theme.paddingMedium))");
+        replace(home + "compositor.qml", "property bool doubleHandles: Screen.topCutout.height > 0", "property bool doubleHandles: true");
+        replace(home + "compositor.qml", "Screen.topCutout.width / 2 + Theme.paddingLarge + width / 2",
+                QByteArray::number((right - left + 1) / 2) + " + Theme.paddingLarge + width / 2");
+    }
     // The original fade stops at the gesture threshold. Only the visual follows the rest of the drag.
     const QString lock = home + "lockscreen/LockItem.qml";
     replace(lock, "property real peekOffset: clock.followPeekPosition", R"qml(
@@ -414,10 +430,11 @@ int runClient() {
 }
 
 Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags()),
-    output(this, window, "Sailfish", "Native Quick") {
+    output(this, window, "Sailfish", "Native Quick"), desktopSize(window->size()),
+    frameBytes(desktopSize.width() * desktopSize.height() * 4) {
     addDefaultShell();
     output.setMode({window->size(), 60000});
-    output.setPhysicalSize({68, 136});
+    output.setPhysicalSize({68, window->height() * 68 / window->width()});
     setPrimaryOutput(&output);
     desktop = qEnvironmentVariableIsSet("SFOS_DESKTOP");
     auto env = QProcessEnvironment::systemEnvironment();
@@ -574,7 +591,7 @@ Session::~Session() {
 
 void Session::present(QWaylandSurface *surface, const QImage &image) {
     if (!surface->client() || surface->client()->processId() != client.processId()) return;
-    if (image.size() != QSize(width, desktopHeight)) {
+    if (image.size() != desktopSize) {
         fprintf(stderr, "SFOS_AUXILIARY=%dx%d\n", image.width(), image.height());
         return;
     }
@@ -587,7 +604,7 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
         QObject::connect(surface, &QWaylandSurface::surfaceDestroyed, surface, [this, surface] {
             if (focus && focus->surface() == surface) focus.reset();
         });
-        fprintf(stderr, "SFOS_LIPSTICK_SURFACE pid=%lld size=%dx%d\n", (long long)client.processId(), width, desktopHeight);
+        fprintf(stderr, "SFOS_LIPSTICK_SURFACE pid=%lld size=%dx%d\n", (long long)client.processId(), image.width(), image.height());
     }
     // The renderer owns the last published slot until its next request. Coalesce intervening commits.
     // Preserve the native little-endian raster layout. GLES handles RGB565 and the BGRA swizzle.
@@ -597,12 +614,21 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
     else if (image.format() == QImage::Format_RGB32 || image.format() == QImage::Format_ARGB32) packing = 1;
     else if (image.format() != QImage::Format_RGBA8888) source = image.convertToFormat(QImage::Format_RGBA8888);
     const int size = packing == 2 ? frameBytes / 2 : frameBytes;
-    if (source.byteCount() != size) qFatal("Invalid desktop stride");
+    const int stride = desktopSize.width() * (packing == 2 ? 2 : 4);
+    if (source.bytesPerLine() < stride) qFatal("Invalid desktop stride");
     // Compare to the published slot, not a pending commit: A -> B -> A before the tick needs no upload.
     const auto *published = pixels + (writing ^ 1) * frameBytes;
-    changed = packing != publishedPacking || std::memcmp(published, source.constBits(), size) != 0;
+    auto *dest = pixels + writing * frameBytes;
+    if (source.bytesPerLine() == stride) {
+        changed = packing != publishedPacking || std::memcmp(published, source.constBits(), size) != 0;
+        if (changed) std::memcpy(dest, source.constBits(), size);
+    } else {
+        // Some RGB565 buffers pad odd-width scanlines. Android uploads tightly packed pixels.
+        for (int row = 0; row < source.height(); ++row)
+            std::memcpy(dest + row * stride, source.constScanLine(row), stride);
+        changed = packing != publishedPacking || std::memcmp(published, dest, size) != 0;
+    }
     if (changed) {
-        std::memcpy(pixels + writing * frameBytes, source.constBits(), size);
         // A cursor or clock can change while Android is pacing an idle surface at a lower refresh rate.
         if ((inputFrame.isValid() && inputFrame.elapsed() < 120) || (lastChange.isValid() && lastChange.elapsed() > 40))
             fputs("SFOS_FRAME_READY\n", stderr);

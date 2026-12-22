@@ -19,7 +19,7 @@
 #include <unistd.h>
 
 namespace {
-constexpr int width = 360, height = 720, maxItems = 64;
+constexpr int maxItems = 64;
 
 // QML animation uses geometry only. Wayland uploads its separate layer only on commit.
 struct Frame {
@@ -75,6 +75,13 @@ bool respond(QQuickItem *root, Session &session) {
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     bool client = app.arguments().contains("--client");
+    const bool desktop = qEnvironmentVariableIsSet("SFOS_DESKTOP");
+    const int width = desktop ? qgetenv("SFOS_WIDTH").toInt() : 360;
+    const int height = desktop ? qgetenv("SFOS_HEIGHT").toInt() : 720;
+    if (width < 240 || height < 240 || width > 8192 || height > 8192 || qint64(width) * height > 16777216) {
+        fprintf(stderr, "SFOS_SESSION_ERROR=output-size\n");
+        return 3;
+    }
 #ifdef SFOS_SESSION
     SessionBus bus;
     if (client ? !SessionBus::checkOwner() : !bus.start()) {
@@ -101,8 +108,8 @@ int main(int argc, char **argv) {
         }
         root->setParentItem(window.contentItem());
     }
-    fprintf(stderr, "SFOS_QUICK qt=%s platform=%s uid=%d scene=360x720\n", qVersion(),
-            qPrintable(app.platformName()), int(getuid()));
+    fprintf(stderr, "SFOS_QUICK qt=%s platform=%s uid=%d scene=%dx%d\n", qVersion(),
+            qPrintable(app.platformName()), int(getuid()), width, height);
     QSocketNotifier input(STDIN_FILENO, QSocketNotifier::Read);
     quint32 request[1 + Session::contacts];
     size_t used = 0;

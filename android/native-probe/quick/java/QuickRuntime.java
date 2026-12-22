@@ -154,8 +154,10 @@ final class QuickRuntime {
         return pb;
     }
 
-    static ByteBuffer[] mapFrames(File work) throws IOException {
-        int length = QuickSurface.WIDTH * QuickSurface.HEIGHT * 4;
+    static ByteBuffer[] mapFrames(File work, java.util.Map<String, String> env, int width, int height) throws IOException {
+        int length = QuickFrame.frameBytes(width, height);
+        env.put("SFOS_WIDTH", Integer.toString(width));
+        env.put("SFOS_HEIGHT", Integer.toString(height));
         try (var file = new java.io.RandomAccessFile(new File(work, "frames"), "rw")) {
             file.setLength(2L * length);
             var channel = file.getChannel();

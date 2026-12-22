@@ -10,6 +10,8 @@ import android.util.Log;
 import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -31,10 +33,11 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     static final String TAG = "SailfishQuick";
     // A recreated Activity can start before its predecessor has finished closing dconf and audio.
     private static final Semaphore sessionLease = new Semaphore(1);
-    private final NativeTouch touch = new NativeTouch(QuickSurface.WIDTH, QuickSurface.HEIGHT);
+    private NativeTouch touch;
     private final Thread session = new Thread(this::serve, TAG);
     volatile Process child;
     static boolean deviceChecks;
+    static DisplayPolicy checkDisplay;
     volatile ProcessBuilder checkRuntime;
     final StringBuffer checkTouches = new StringBuffer();
     volatile NativeAudio audio;
@@ -50,6 +53,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private TextView status;
     Button retry;
     private boolean desktop, testPackage;
+    private DisplayPolicy displayPolicy;
+    private int gestureInset, cutoutLeft, cutoutRight;
     private volatile int keyguard = 2;
 
     private void checkKeyguard() {
@@ -73,9 +78,39 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         var layout = new FrameLayout(this);
-        layout.setFitsSystemWindows(true);
         testPackage = new File(getApplicationInfo().nativeLibraryDir, "libsf_networkcheck.so").isFile();
-        screen = new QuickSurface(this, testPackage && !deviceChecks);
+        desktop = getPackageName().equals("org.sailfishos.nativedesktop") || getPackageName().equals("org.sailfishos.nativechecks");
+        layout.setFitsSystemWindows(!desktop);
+        if (desktop) {
+            if (android.os.Build.VERSION.SDK_INT < 35) getWindow().setDecorFitsSystemWindows(false);
+            var attrs = getWindow().getAttributes();
+            attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            getWindow().setAttributes(attrs);
+        }
+        displayPolicy = deviceChecks && checkDisplay != null ? checkDisplay : DisplayPolicy.load(this);
+        var metrics = getWindowManager().getCurrentWindowMetrics();
+        var bounds = displayPolicy.viewport(metrics);
+        if (desktop) {
+            var window = metrics.getBounds();
+            int bottom = window.height() - bounds.bottom;
+            layout.setPadding(bounds.left, bounds.top, window.width() - bounds.right, bottom);
+            var insets = metrics.getWindowInsets();
+            var gestures = insets.getInsetsIgnoringVisibility(WindowInsets.Type.mandatorySystemGestures());
+            gestureInset = Math.max(0, Math.max(gestures.top - bounds.top, gestures.bottom - bottom));
+            var cutout = insets.getDisplayCutout();
+            if (cutout != null && bounds.top == 0) {
+                for (var rect : cutout.getBoundingRects()) {
+                    if (rect.top == 0 && rect.left < window.centerX() && rect.right > window.centerX()) {
+                        cutoutLeft = rect.left;
+                        cutoutRight = rect.right;
+                    }
+                }
+            }
+            Log.i(TAG, "SFOS_BOUNDS=" + bounds.toShortString() + " gestures=" + gestureInset
+                    + " cutout=" + cutoutLeft + ":" + cutoutRight);
+        }
+        screen = new QuickSurface(this, desktop ? bounds.width() : 360, desktop ? bounds.height() : 720, testPackage && !deviceChecks);
+        touch = new NativeTouch(screen.canvasWidth, screen.canvasHeight);
         screen.setOnTouchListener((v, event) -> touch(event));
         layout.addView(screen, new FrameLayout.LayoutParams(-1, -1));
         status = new TextView(this);
@@ -87,7 +122,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         title.topMargin = Math.round(24 * getResources().getDisplayMetrics().density);
         layout.addView(status, title);
         setContentView(layout);
-        desktop = getPackageName().equals("org.sailfishos.nativedesktop") || getPackageName().equals("org.sailfishos.nativechecks");
+        applyBars();
         // Request the measured 90 Hz cadence for this window only. Android retains power and thermal control.
         var display = getDisplay();
         if (desktop && display != null) {
@@ -108,6 +143,13 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
 
     @Override public void onResume() {
         super.onResume();
+        if (desktop && !(deviceChecks && checkDisplay != null)) {
+            var saved = DisplayPolicy.load(this);
+            if (saved.fullscreen != displayPolicy.fullscreen || saved.visibleBars() != displayPolicy.visibleBars()) {
+                recreate();
+                return;
+            }
+        }
         checkKeyguard();
         resumed = !desktop || keyguard == 1;
         if (audio != null) audio.setResumed(resumed);
@@ -187,8 +229,19 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 android.widget.Toast.LENGTH_SHORT).show();
     }
 
+    private void applyBars() {
+        if (!desktop) return;
+        var bars = getWindow().getInsetsController();
+        if (bars == null) return;
+        bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        int visible = displayPolicy.visibleBars();
+        bars.show(visible);
+        bars.hide(WindowInsets.Type.systemBars() & ~visible);
+    }
+
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyBars();
         focused = hasFocus;
         if (pairedRequested && network != null) network.pairedDevices(videoForeground());
         if (!focused) {
@@ -307,7 +360,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 float width = screen.bounds.width();
                 if (width > 0) {
                     int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
-                    env.put("SFOS_DRAG_DISTANCE", Integer.toString(Math.max(1, Math.round(slop * QuickSurface.WIDTH / width))));
+                    env.put("SFOS_DRAG_DISTANCE", Integer.toString(Math.max(1, Math.round(slop * screen.canvasWidth / width))));
                 }
                 if (deviceChecks) env.put("SFOS_DEVICE_TESTS", "1");
                 else if (testPackage) env.put("SFOS_TRACE_TIMERS", "1");
@@ -319,7 +372,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 try {
                     videos = new HostVideos(this, deviceChecks ? work.toPath().resolve("gallery-test") : getFilesDir().toPath(), work.toPath());
                 } catch (IOException | RuntimeException e) { Log.w(TAG, "视频索引不可用", e); }
-                buffers = QuickRuntime.mapFrames(work);
+                env.put("SFOS_GESTURE_INSET", Integer.toString(gestureInset));
+                env.put("SFOS_CUTOUT_LEFT", Integer.toString(cutoutLeft));
+                env.put("SFOS_CUTOUT_RIGHT", Integer.toString(cutoutRight));
+                buffers = QuickRuntime.mapFrames(work, env, screen.canvasWidth, screen.canvasHeight);
             }
             if (closing) return;
             if (desktop) {

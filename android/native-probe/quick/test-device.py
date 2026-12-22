@@ -41,14 +41,16 @@ def launcher_icons(drawer):
         'components': (lambda r, g, b: 80 < r < 165 and r - 25 < g < r - 4 and b > g and abs(b - r) < 13, 1200),
     }
     icons = {}
-    for y in (114, 255, 396):
-        for x in (63, 164, 266, 367):
+    # The edge-to-edge layout uses seven rows and 60-pixel icons in the 430px sample (previously 65).
+    for y in (61, 192, 323):
+        for x in (59, 163, 267, 371):
             box = (x - 35, y - 35, x + 35, y + 35)
             for name, (color, minimum) in colors.items():
-                if count(drawer, box, color) <= minimum:
+                if count(drawer, box, color) * 65**2 <= minimum * 60**2:
                     continue
                 if name in ('browser', 'tutorial'):
-                    globe = count(drawer, box, lambda r, g, b: min(r, g, b) > 215) > 840
+                    white = count(drawer, box, lambda r, g, b: min(r, g, b) > 215)
+                    globe = white > 600 and white * 3 > count(drawer, box, blue)
                     if globe != (name == 'browser'):
                         continue
                 if name == 'settings' and count(drawer, box, lambda r, g, b: r > 236 and g > 225 and 164 < b < 211) < 500:

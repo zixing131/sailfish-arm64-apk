@@ -86,6 +86,7 @@ abstract class DesktopChecks extends Instrumentation {
 
     void await(String stage, BooleanSupplier matches, int pollMs) throws Exception {
         var screen = activity.screen;
+        setDisplaySize(screen.canvasWidth, screen.canvasHeight);
         var handler = new Handler(Looper.getMainLooper());
         long deadline = SystemClock.elapsedRealtime() + 12000;
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -131,12 +132,24 @@ abstract class DesktopChecks extends Instrumentation {
 
     int settingsSlot, gallerySlot, componentsSlot, tutorialSlot, storeSlot, phoneSlot, messagesSlot, browserSlot;
 
+    private int launcherRows;
+
+    private int iconY(int slot) {
+        return launcherRows == 7 ? 47 + 101 * (slot / 4) : 53 + 118 * (slot / 4);
+    }
+
     private int icon(int slot, Pixel color) {
-        int x = 53 + 85 * (slot % 4), y = 53 + 118 * (slot / 4);
-        return count(x - 29, y - 29, x + 29, y + 29, color);
+        int x = 49 + 87 * (slot % 4), y = iconY(slot);
+        // Normalize the compressed 720-line sample to the original six-row cell area.
+        return count(x - 29, y - 29, x + 29, y + 29, color) * launcherRows / 6;
     }
 
     private boolean drawerReady() {
+        return matchDrawer(6) || matchDrawer(7);
+    }
+
+    private boolean matchDrawer(int rows) {
+        launcherRows = rows;
         settingsSlot = gallerySlot = componentsSlot = tutorialSlot = storeSlot = phoneSlot = messagesSlot = browserSlot = -1;
         Pixel blue = (r, g, b) -> r < 60 && g > 130 && b > 200;
         boolean camera = false, clock = false, contacts = false;
@@ -164,6 +177,15 @@ abstract class DesktopChecks extends Instrumentation {
     }
 
     void settle() { SystemClock.sleep(350); }
+
+    // Top-aligned Silica rows scale with the theme, not the aspect ratio of the check grid.
+    private float themeScaleY;
+
+    void setDisplaySize(int width, int height) {
+        themeScaleY = 960f * BootPixels.themeRatio(width, height) / height;
+    }
+
+    int themeY(int y) { return Math.round(y * themeScaleY); }
 
     private void returnToDrawer(String stage) throws Exception {
         settle();
@@ -217,15 +239,14 @@ abstract class DesktopChecks extends Instrumentation {
         tapLauncher(componentsSlot);
         await("components list", () -> count(14, 148, 325, 514, WHITE) > 2500 && count(144, 18, 348, 68, CYAN) > 720);
         settle();
-        gesture(180, 412, 180, 412, 55);
-        await("slider page", () -> count(60, 90, 310, 130, CYAN) > 620 && count(166, 157, 194, 186, WHITE) > 85);
+        int row = themeY(412), slider = themeY(171), top = themeY(157), bottom = themeY(186);
+        gesture(180, row, 180, row, 55);
+        await("slider page", () -> count(60, themeY(90), 310, themeY(130), CYAN) > 620 && count(166, top, 194, bottom, WHITE) > 85);
         settle();
-        gesture(180, 171, 276, 171, 500);
-        await("moved slider", () -> count(166, 157, 194, 186, WHITE) < 75 && count(226, 157, 283, 186, WHITE) > 92);
+        gesture(180, slider, 276, slider, 500);
+        await("moved slider", () -> count(166, top, 194, bottom, WHITE) < 75 && count(226, top, 283, bottom, WHITE) > 92);
         report.putString("components", "list, slider and drag verified");
-        gesture(356, 350, 55, 350, 395);
-        await("components cover", () -> count(0, 75, 360, 718, PINK) > 14000);
-        showApps();
+        returnToDrawer("components cover");
         tapLauncher(tutorialSlot);
         await("tutorial start", () -> count(30, 196, 333, 325, WHITE) > 2800 && count(114, 533, 248, 581, WHITE) > 160);
         settle();
@@ -247,19 +268,44 @@ abstract class DesktopChecks extends Instrumentation {
     }
 
     void showApps() throws Exception {
-        gesture(180, 707, 180, 90, 350);
+        int startY = 707;
+        if (activity != null) {
+            var metrics = activity.getWindowManager().getCurrentWindowMetrics();
+            int mandatory = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.mandatorySystemGestures()).bottom;
+            var screen = activity.screen;
+            var position = new int[2];
+            screen.getLocationInWindow(position);
+            int safeBottom = metrics.getBounds().height() - mandatory - position[1];
+            startY = Math.min(startY, safeBottom * 720 / screen.getHeight() - 9);
+        }
+        gesture(180, startY, 180, 90, 350);
         await("drawerMs", this::drawerReady);
     }
 
     void tapLauncher(int slot) {
         if (slot < 0 || slot >= 12) throw new AssertionError("launcher icon not found");
-        int x = 53 + 85 * (slot % 4), y = 53 + 118 * (slot / 4);
+        int x = 49 + 87 * (slot % 4), y = iconY(slot);
         gesture(x, y, x, y, 55);
     }
 }
 
 /** Measurements begin in an already running instrumentation process. */
 public final class StartupChecks extends DesktopChecks {
+    @Override public void onCreate(Bundle args) {
+        // Exercise launcher choices without changing the tester's saved preferences.
+        QuickActivity.checkDisplay = switch (args == null ? "saved" : args.getString("display", "saved")) {
+            case "saved" -> null;
+            case "full" -> new DisplayPolicy(true, false, false);
+            case "top" -> new DisplayPolicy(true, true, false);
+            case "bottom" -> new DisplayPolicy(true, false, true);
+            case "both" -> new DisplayPolicy(true, true, true);
+            case "window" -> new DisplayPolicy(false, false, false);
+            default -> throw new IllegalArgumentException("unknown display policy");
+        };
+        super.onCreate(args);
+    }
+
     @Override public void onStart() {
         int result = Activity.RESULT_CANCELED;
         try {
@@ -267,11 +313,20 @@ public final class StartupChecks extends DesktopChecks {
                     QuickActivity.class.getName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             start = SystemClock.elapsedRealtime();
             activity = (QuickActivity)startActivitySync(launch);
+            var expected = QuickActivity.checkDisplay;
+            if (expected == null) expected = DisplayPolicy.load(activity);
+            var area = expected.viewport(activity.getWindowManager().getCurrentWindowMetrics());
             openDrawer();
+            var screen = activity.screen;
+            if (screen.canvasWidth != area.width() || screen.canvasHeight != area.height()
+                    || screen.getWidth() != area.width() || screen.getHeight() != area.height())
+                throw new AssertionError("desktop does not match " + area);
+            report.putString("viewport", area.toShortString());
             tapLauncher(settingsSlot);
             await("settingsMs", () -> count(0, 70, 360, 715, (r, g, b) -> r < 46 && g > 20 && g < 82 && b > g && b < 106) > 180000
                     && count(0, 70, 360, 715, WHITE) > 1800 && count(211, 100, 344, 149, CYAN) > 260);
-            gesture(118, 653, 118, 653, 55);
+            int wlan = themeY(653);
+            gesture(118, wlan, 118, wlan, 55);
             await("wlanMs", () -> count(241, 12, 352, 68, CYAN) > 300 && count(0, 70, 360, 715, WHITE) < 1100);
             result = Activity.RESULT_OK;
         } catch (Throwable e) {

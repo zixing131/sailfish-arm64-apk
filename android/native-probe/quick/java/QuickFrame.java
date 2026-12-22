@@ -6,6 +6,12 @@ import java.nio.ByteBuffer;
 import java.util.zip.CRC32;
 
 final class QuickFrame {
+    static int frameBytes(int width, int height) {
+        if (width < 240 || height < 240 || width > 8192 || height > 8192 || (long) width * height > 16_777_216)
+            throw new IllegalArgumentException("不支持的桌面尺寸：" + width + "×" + height);
+        return width * height * 4;
+    }
+
     static final int MAX_WORDS = 64 * 6;
     static final int LAYER_WIDTH = 360, LAYER_HEIGHT = 56;
     final byte[] layer = new byte[LAYER_WIDTH * LAYER_HEIGHT * 4];
@@ -64,12 +70,13 @@ final class QuickFrame {
             full = crc.getValue();
             crc.reset();
             crc.update(format);
-            crc.update(source.position(48 * stride));
+            int statusHeight = height / 15, scrollWidth = height / 120;
+            crc.update(source.position(statusHeight * stride));
             body = crc.getValue();
             crc.reset();
             crc.update(format);
-            for (int y = 48; y < height; y++) {
-                source.limit((y + 1) * stride - 6 * bpp);
+            for (int y = statusHeight; y < height; y++) {
+                source.limit((y + 1) * stride - scrollWidth * bpp);
                 crc.update(source.position(y * stride));
             }
             center = crc.getValue();

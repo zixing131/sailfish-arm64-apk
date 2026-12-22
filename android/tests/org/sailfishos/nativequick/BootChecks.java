@@ -1,10 +1,17 @@
 package org.sailfishos.nativequick;
 
 import android.app.Activity;
+import android.graphics.Insets;
+import android.graphics.Point;
+import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.view.Display;
+import android.view.WindowInsets;
+import android.view.WindowMetrics;
 import java.io.BufferedReader;
 import java.io.DataInputStream;
 import java.io.File;
@@ -19,18 +26,46 @@ import org.sailfishos.vmprobe.NativeTouch;
 
 /** Tests only this package's private Wayland frames. Never inject Android input or open an Activity. */
 public final class BootChecks extends DesktopChecks {
-    private final NativeTouch touch = new NativeTouch(360, 720);
+    private NativeTouch touch;
+    private BootPixels sampler;
     private final ByteBuffer request = ByteBuffer.allocate(NativeTouch.BYTES);
     private ByteBuffer[] slots;
     private DataInputStream in;
     private OutputStream out;
-    private volatile boolean lipstick, wizard, wizardExited, components, tutorial, store, services, ofono, registry;
+    private volatile String captureSize, themeRatio;
+    private volatile boolean wizard, wizardExited, components, tutorial, store, services, ofono, registry;
     private int frames;
     private String transport;
 
     @Override public void onCreate(android.os.Bundle args) {
         transport = args == null ? null : args.getString("transport");
         super.onCreate(args);
+    }
+
+    private static void checkViewport(WindowMetrics metrics, DisplayPolicy policy, Rect expected, int expectedBars) {
+        var viewport = policy.viewport(metrics);
+        int bars = policy.visibleBars();
+        if (!expected.equals(viewport) || bars != expectedBars)
+            throw new AssertionError("expected " + expected + " bars=" + expectedBars
+                    + ", got " + viewport + " bars=" + bars);
+    }
+
+    private void checkDisplayPolicy() {
+        int status = WindowInsets.Type.statusBars(), navigation = WindowInsets.Type.navigationBars();
+        var insets = new WindowInsets.Builder()
+                .setInsetsIgnoringVisibility(status, Insets.of(0, 48, 0, 0))
+                .setInsetsIgnoringVisibility(navigation, Insets.of(0, 0, 24, 48))
+                .setVisible(WindowInsets.Type.systemBars(), false)
+                .setInsetsIgnoringVisibility(WindowInsets.Type.displayCutout(), Insets.of(12, 96, 0, 0))
+                .setInsetsIgnoringVisibility(WindowInsets.Type.mandatorySystemGestures(), Insets.of(0, 0, 0, 80))
+                .build();
+        var metrics = new WindowMetrics(new Rect(0, 0, 1080, 2400), insets);
+        checkViewport(metrics, new DisplayPolicy(true, false, false), new Rect(0, 0, 1080, 2400), 0);
+        checkViewport(metrics, new DisplayPolicy(true, true, false), new Rect(0, 96, 1080, 2400), status);
+        checkViewport(metrics, new DisplayPolicy(true, false, true), new Rect(0, 0, 1080, 2320), navigation);
+        checkViewport(metrics, new DisplayPolicy(true, true, true), new Rect(0, 96, 1080, 2320), status | navigation);
+        checkViewport(metrics, new DisplayPolicy(false, false, false), new Rect(12, 96, 1056, 2320), status | navigation);
+        report.putString("displayPolicy", "five viewports and visible bar masks verified");
     }
 
     private int state() {
@@ -49,7 +84,7 @@ public final class BootChecks extends DesktopChecks {
             int message = in.readInt();
             if (message == -1) return;
             int slot = QuickFrame.desktopSlot(message);
-            BootPixels.decode(slots[slot], message >> 1, pixels);
+            sampler.sample(slots[slot], message >> 1, pixels);
             frames++;
         } catch (IOException e) { throw new IllegalStateException("private session stopped", e); }
     }
@@ -78,7 +113,7 @@ public final class BootChecks extends DesktopChecks {
         for (int i = 0; i <= steps; i++) {
             float f = (float)i / steps;
             SystemClock.sleep(Math.max(0, down + Math.round(duration * f) - SystemClock.uptimeMillis()));
-            touch.set(0, (x + (endX - x) * f) / 360, (y + (endY - y) * f) / 720, i == 0);
+            touch.set(0, (x + (endX - x) * f) / BootPixels.WIDTH, (y + (endY - y) * f) / BootPixels.HEIGHT, i == 0);
             touch.finish(i == 0 ? 0 : -1, i == steps ? 0 : -1);
             tick();
         }
@@ -109,7 +144,10 @@ public final class BootChecks extends DesktopChecks {
                         if (line.equals("SFOS_OFONO=ready version=8")) ofono = true;
                         if (line.equals("SFOS_APP_START=store-client")) store = true;
                         if (store && line.equals("SFOS_INSTALLED_APPS=11")) registry = true;
-                        if (line.startsWith("SFOS_LIPSTICK_SURFACE ")) lipstick = true;
+                        if (line.startsWith("SFOS_THEME /desktop/sailfish/silica/theme_pixel_ratio="))
+                            themeRatio = line.substring(line.indexOf('=') + 1);
+                        if (line.startsWith("SFOS_LIPSTICK_SURFACE ") && line.contains(" size="))
+                            captureSize = line.substring(line.indexOf(" size=") + 6);
                         if (line.equals("SFOS_APP_START=jolla-startupwizard")) wizard = true;
                         if (line.equals("SFOS_WIZARD_EXIT=0")) wizardExited = true;
                         if (line.equals("SFOS_APP_START=silicacomponentgallery-qt5")) components = true;
@@ -119,7 +157,12 @@ public final class BootChecks extends DesktopChecks {
             }, "BootLog").start();
             in = new DataInputStream(child.getInputStream());
             out = child.getOutputStream();
-            await("firstFrameMs", () -> lipstick && services && ofono);
+            await("firstFrameMs", () -> captureSize != null && services && ofono);
+            report.putString("captureSize", captureSize);
+            report.putString("themeRatio", themeRatio);
+            if (!captureSize.equals(sampler.width + "x" + sampler.height)
+                    || themeRatio == null || Double.parseDouble(themeRatio) != BootPixels.themeRatio(sampler.width, sampler.height))
+                throw new AssertionError("unexpected desktop " + captureSize + " theme ratio " + themeRatio);
             report.putString("services", "timed USER, profiled ringtone level and ofonod v8 enumeration verified via D-Bus");
             if (firstStart) {
                 // Never send input to setup dialogs, accept terms or manufacture a completion marker.
@@ -166,6 +209,7 @@ public final class BootChecks extends DesktopChecks {
         }
     }
 
+    @SuppressWarnings("deprecation")
     @Override public void onStart() {
         int result = Activity.RESULT_CANCELED;
         File work = null;
@@ -173,6 +217,7 @@ public final class BootChecks extends DesktopChecks {
             var context = getTargetContext();
             if (!"org.sailfishos.nativeboot".equals(context.getPackageName())) throw new AssertionError("wrong package");
             state();
+            checkDisplayPolicy();
             start = SystemClock.elapsedRealtime();
             // Leave room for the nested alarm-test and device lock socket in sockaddr_un.
             var name = "b-" + java.util.UUID.randomUUID().toString().substring(0, 8);
@@ -182,7 +227,14 @@ public final class BootChecks extends DesktopChecks {
             var session = QuickRuntime.prepare(context, isolated.toFile(), true);
             var env = session.environment();
             var dir = session.directory();
-            slots = QuickRuntime.mapFrames(dir);
+            var display = context.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+            if (display == null) throw new IllegalStateException("default display unavailable");
+            var size = new Point();
+            display.getRealSize(size);
+            slots = QuickRuntime.mapFrames(dir, env, size.x, size.y);
+            touch = new NativeTouch(size.x, size.y);
+            sampler = new BootPixels(size.x, size.y);
+            setDisplaySize(size.x, size.y);
             try (var network = new HostNetwork(context, dir, env);
                  var power = new HostPower(context, dir, network.handler);
                  var muted = new NativeAudio(context, dir, env)) {

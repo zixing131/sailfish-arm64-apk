@@ -44,8 +44,8 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 
 1. 监督进程启动私有用户及设备 D-Bus、dconf、原版 `timed`（时间与闹钟）和 `profiled`（情景模式）。启动时必须确认 `timed` 接受用户模式且 `profiled` 能读取有效的铃声音量。时区按 Android 当前时区从镜像中的 599 个时区文件中选取；未知时区的应用时钟使用当前偏移量。会话不设置宿主时钟，不执行闹钟附带的外部命令，也不保证退出 APK 后唤醒。原版 `ofonod` 仅启用发行版的 D-Bus 访问控制插件，监督进程核对服务所有者的进程号及枚举结果，不再由兼容层返回固定的空列表。没有将 Android 基带接入私有总线。MCE 提供显示与输入状态和只读 Android 锁屏状态。电池电量、充电连接与电源类型、充放电和省电模式来自 Android，按 MCE 设备服务接口发布初值与变更。测不到电量时隐藏图标，不推断充电阈值或允许应用更改充电策略。MCE 的 `get_config` 和 `get_config_all` 只返回 Android 可读取的屏幕亮度百分比与自动亮度设置，监听变更但不修改宿主。仪器测试同时检查原版 `DisplaySettings`、单项与批量查询。按应用可见的 0–255 范围转换为旗鱼的 1–100%，亮屏时 0 映射到 1%，读取失败单独标成不可用。探测前后亮度或模式改变则报错，不放宽核对阈值。它不会启动手机硬件守护进程，不占用 Android 的 SIM 卡和系统总线。
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
-3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。每次会话需要解包约 114 MiB 数据。内层 `desktop.zip` 对已压缩的 JPEG 和 PNG 直接存储，减少启动时的解压开销；更新制备脚本后需重新生成资源包才会生效。
-4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera`、`jolla-contacts`、`sailfish-tutorial`、`silicacomponentgallery-qt5`、`store-client`、`voicecall-ui`、`jolla-messages` 和 `sailfish-browser`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，在制备时将图标校准为 0.75 倍。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
+3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。每次会话需要解包约 124 MiB 数据。内层 `desktop.zip` 对已压缩的 JPEG 和 PNG 直接存储，减少启动时的解压开销；更新制备脚本后需重新生成资源包才会生效。
+4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera`、`jolla-contacts`、`sailfish-tutorial`、`silicacomponentgallery-qt5`、`store-client`、`voicecall-ui`、`jolla-messages` 和 `sailfish-browser`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，图标使用 `z2.0`，控件尺寸按可用宽高调整。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
 5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。两端都完成映射后立即删除帧文件的目录项。按下或抬起后 120 ms 内首次提交不同画面时，或连续 40 ms 以上没有内容变化后提交新画面时，合成器唤醒 Android 请求缓冲槽。设备支持当前分辨率下的 90 Hz 时，桌面窗口请求该刷新率，实际调度仍由 Android 决定。仅取帧的请求使用操作码 5，不重复触发动画回调；遇到输入或正常刷新时优先处理原请求。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
 
 ### 原版浏览器
@@ -171,11 +171,18 @@ adb install -r android/.probe-build/sailfish-native-profile.apk
 python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/rounds
 ```
 
+### 显示设置与手势
+
+长按 Android 桌面的 **Sailfish Native → 设置**。默认使用整个竖屏窗口，可单独避开顶部状态栏和挖孔、底部导航及强制手势区。关闭全屏会同时避开两端，保留原来的单项选择。先保存旗鱼中的工作，再确认保存设置；改变有效布局后下次进入会重建会话。检查包与日常包分别保存配置。
+
+Qt、Wayland、共享帧和触摸都按预览的实际像素尺寸工作。全屏时居中的摄像头挖孔会让主屏时钟移向左侧；其他应用的顶栏仍可能被遮挡。Android 保留强制手势，从底部手势区上方起滑展开应用列表。`test-device.py` 按默认全屏校准；旧的 360×720 计时不代表高清性能。
+
 ### 启动至可交互的计时
 
 使用 `--device-tests` 仪器包，在上述默认布局和空闲设备上单独运行：
 
 ```sh
+# 可在 -w 后加 -e display full、top、bottom、both 或 window，临时测试布局，不改保存的设置。
 adb shell am instrument -w org.sailfishos.nativechecks/org.sailfishos.nativequick.StartupChecks
 ```
 

@@ -205,15 +205,16 @@ def main():
             sources.append(ROOT / 'src/main/java/org/sailfishos/vmprobe' / shared)
     if args.device_tests or args.boot_test:
         tests = ROOT / 'tests/org/sailfishos/nativequick'
-        sources += [tests / 'StartupChecks.java', tests / 'NetworkChecks.java']
+        sources += [tests / 'StartupChecks.java', tests / 'NetworkChecks.java', tests / 'BootPixels.java']
         if args.boot_test:
-            sources += [tests / 'BootChecks.java', tests / 'BootPixels.java']
+            sources.append(tests / 'BootChecks.java')
         else:
             sources.append(tests / 'SessionChecks.java')
     run('javac', '-encoding', 'UTF-8', '--release', '17', '-cp', platform, '-d', 'classes', *sources)
     run('java', '-cp', tools / 'lib/d8.jar', 'com.android.tools.r8.D8', '--lib', platform,
         '--min-api', MIN_API, '--output', '.', *sorted(classes.rglob('*.class')))
     manifest = src / 'AndroidManifest.xml'
+    resources = []
     rename = []
     if args.boot_test:
         manifest = WORK / 'AndroidManifest.xml'
@@ -244,6 +245,18 @@ def main():
                           '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>\n    <application')
         xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.6-m4"')
+        xml = xml.replace('</activity>', '<meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>'
+                          '</activity><activity android:name="org.sailfishos.nativequick.DisplaySettingsActivity" '
+                          f'android:taskAffinity="{package}.display" android:excludeFromRecents="true" android:exported="false"/>')
+        # Static launcher shortcuts need the final package ID, including for isolated test builds.
+        res = WORK / 'quick-res'
+        if res.exists():
+            shutil.rmtree(res)
+        shutil.copytree(src / 'res', res)
+        shortcuts = res / 'xml/shortcuts.xml'
+        shortcuts.write_text(shortcuts.read_text(encoding='utf-8').replace('org.sailfishos.nativedesktop', package), encoding='utf-8')
+        run(tool('aapt2'), 'compile', '--dir', res, '-o', 'quick-res.zip')
+        resources = ['quick-res.zip']
         if args.device_tests:
             xml = xml.replace('</application>', '<activity android:name="org.sailfishos.nativequick.SessionChecks$PauseCover" '
                               'android:exported="false"/></application>')
@@ -262,7 +275,7 @@ def main():
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text(xml, encoding='utf-8')
     run(tool('aapt2'), 'link', '-I', platform, '--manifest', manifest,
-        *rename,
+        *rename, *resources,
         '--min-sdk-version', MIN_API, '--target-sdk-version', '36', '-o', 'probe-unsigned.apk')
     with zipfile.ZipFile(WORK / 'probe-unsigned.apk', 'a') as apk:
         apk.write(WORK / 'classes.dex', 'classes.dex', zipfile.ZIP_DEFLATED)

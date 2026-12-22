@@ -45,18 +45,22 @@ HISTORY_SOURCE = 'usr/lib64/voicecall/plugins/' + HISTORY_PLUGIN
 TRUST_MODULE = 'usr/lib64/pkcs11/p11-kit-trust.so'
 
 
-def write_resource(archive, path, binary):
+def write_resource(archive, path, binary, source_paths):
     # Regular zones can be hard links to files in these trees. Filter only the output name.
     if path.startswith(('usr/share/zoneinfo/posix/', 'usr/share/zoneinfo/right/')):
         return
-    # The pinned phone image has 1.5x artwork. Match the 0.75x virtual output without per-frame scaling.
+    # Native 2x artwork wins regardless of archive order, including theme aliases.
     if path.startswith('usr/share/themes/sailfish-default/silica/z1.5/') and path.endswith('.png'):
+        path = path.replace('/z1.5/', '/z2.0/', 1)
+        if path in source_paths:
+            return
         from PIL import Image
         with Image.open(io.BytesIO(binary)) as source:
-            image = source.convert('RGBA').resize((max(1, source.width // 2), max(1, source.height // 2)), Image.Resampling.LANCZOS)
+            size = (round(source.width * 4 / 3), round(source.height * 4 / 3))
+            image = source.convert('RGBA').resize(size, Image.Resampling.LANCZOS)
             out = io.BytesIO()
             image.save(out, format='PNG')
-        path, binary = path.replace('/z1.5/', '/z0.75/'), out.getvalue()
+        binary = out.getvalue()
     # These images are already compressed; don't deflate and then inflate them on every desktop start.
     method = zipfile.ZIP_STORED if path.endswith(('.jpg', '.png')) else zipfile.ZIP_DEFLATED
     if path in STORE_ACCOUNTS:
@@ -299,9 +303,10 @@ def main():
                      'audio/libqtmedia_pulse.so'):
             if 'usr/lib64/qt5/plugins/' + name not in plugins.values():
                 raise ValueError(f'missing desktop plugin {name}')
+        source_paths = resources.keys() | aliases.keys()
         with zipfile.ZipFile(args.kit / 'desktop.zip', 'x', zipfile.ZIP_DEFLATED) as data:
             for path, binary in resources.items():
-                write_resource(data, path, binary)
+                write_resource(data, path, binary, source_paths)
             ids = {path: name for name, path in plugins.items()}
             for path, name in ids.items():
                 if path.endswith('.so'):
@@ -310,7 +315,7 @@ def main():
                 if path.endswith('.so'):
                     data.writestr(path, ids[target])
                 elif target in resources:
-                    write_resource(data, path, resources[target])
+                    write_resource(data, path, resources[target], source_paths)
             check_store(data)
             check_communications(data, lib)
             check_browser(data, lib)

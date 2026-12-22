@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="display_settings" android:enabled="true"
+        android:icon="@drawable/ic_display_settings" android:shortcutShortLabel="@string/shortcut_settings">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="org.sailfishos.nativedesktop"
+            android:targetClass="org.sailfishos.nativequick.DisplaySettingsActivity" />
+    </shortcut>
+</shortcuts>

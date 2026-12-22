@@ -30,6 +30,8 @@ private:
     void launch(QProcess &process, const QString &binary);
     bool openApplication(const QString &entry);
     QFile frames;
+    const QSize desktopSize;
+    const int frameBytes;
     uchar *pixels = nullptr;
     int writing = 0, packing = 0, publishedPacking = -1;
     int radioRequest = 0;

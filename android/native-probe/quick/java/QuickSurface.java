@@ -11,7 +11,7 @@ import javax.microedition.khronos.opengles.GL10;
 import static android.opengl.GLES30.*;
 
 final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer {
-    static final int WIDTH = 360, HEIGHT = 720;
+    final int canvasWidth, canvasHeight;
     volatile RectF bounds = new RectF();
     private final int[] current = new int[QuickFrame.MAX_WORDS];
     private int size, box, rgba, radius, raster;
@@ -25,13 +25,15 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
 
     private final QuickFrame.Trace trace;
 
-    QuickSurface(Context context, boolean measure) {
+    QuickSurface(Context context, int width, int height, boolean measure) {
         super(context);
+        canvasWidth = width;
+        canvasHeight = height;
         trace = measure ? new QuickFrame.Trace() : null;
         setEGLContextClientVersion(3);
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
-        setContentDescription("Qt Quick 图形测试，拖动青色圆环，观察黄色圆点移动");
+        setContentDescription(width == 360 && height == 720 ? "Qt Quick 图形测试，拖动青色圆环，观察黄色圆点移动" : "Sailfish 桌面");
     }
 
     void publish(QuickFrame frame) {
@@ -72,11 +74,12 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         int vertex = shader(GL_VERTEX_SHADER, """
             #version 300 es
             uniform vec4 box;
+            uniform vec2 canvas;
             out vec2 p;
             void main() {
                 vec2 unit = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
                 p = (unit - 0.5) * box.zw;
-                vec2 pos = (box.xy + unit * box.zw) / vec2(360., 720.);
+                vec2 pos = (box.xy + unit * box.zw) / canvas;
                 gl_Position = vec4(pos.x * 2. - 1., 1. - pos.y * 2., 0., 1.);
             }
             """);
@@ -114,6 +117,8 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         radius = glGetUniformLocation(program, "radius");
         raster = glGetUniformLocation(program, "raster");
         glUseProgram(program);
+        glUniform2f(glGetUniformLocation(program, "canvas"), canvasWidth, canvasHeight);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         int[] texture = new int[1];
         glGenTextures(1, texture, 0);
         glBindTexture(GL_TEXTURE_2D, texture[0]);
@@ -131,11 +136,12 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     }
 
     @Override public void onSurfaceChanged(GL10 gl, int w, int h) {
-        float scale = Math.min((float)w / WIDTH, (float)h / HEIGHT);
-        int dx = Math.round(WIDTH * scale), dy = Math.round(HEIGHT * scale);
+        float scale = Math.min((float)w / canvasWidth, (float)h / canvasHeight);
+        int dx = Math.round(canvasWidth * scale), dy = Math.round(canvasHeight * scale);
         int x = (w - dx) / 2, y = (h - dy) / 2;
         glViewport(x, y, dx, dy);
         bounds = new RectF(x, h - y - dy, x + dx, h - y);
+        Log.i(QuickActivity.TAG, "SFOS_VIEWPORT=" + dx + "x" + dy + " surface=" + w + "x" + h);
         // Reserve the middle 200dp for Sailfish's edge swipes, leaving Android Back elsewhere.
         int half = Math.round(100 * getResources().getDisplayMetrics().density);
         int edge = Math.round(32 * getResources().getDisplayMetrics().density);
@@ -157,23 +163,24 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             }
             if (visible) {
-                int h = desktop == null ? QuickFrame.LAYER_HEIGHT : HEIGHT;
+                int h = desktop == null ? QuickFrame.LAYER_HEIGHT : canvasHeight;
                 if (upload) {
                     boolean rgb565 = packing == 2;
                     int format = rgb565 ? GL_RGB : GL_RGBA;
                     int type = rgb565 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
                     if (textureHeight != h || uploadType != type) {
-                        glTexImage2D(GL_TEXTURE_2D, 0, rgb565 ? GL_RGB565 : GL_RGBA8, WIDTH, h, 0, format, type, null);
+                        glTexImage2D(GL_TEXTURE_2D, 0, rgb565 ? GL_RGB565 : GL_RGBA8, canvasWidth, h, 0, format, type, null);
                         textureHeight = h;
                         uploadType = type;
-                        Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD format=" + packing + " bytes=" + WIDTH * h * (rgb565 ? 2 : 4));
+                        Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD format=" + packing + " size=" + canvasWidth + "x" + h
+                                + " bytes=" + canvasWidth * h * (rgb565 ? 2 : 4));
                     }
-                    if (trace != null && desktop != null) trace.sample(desktop, packing, WIDTH, h, System.nanoTime());
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WIDTH, h, format, type, desktop == null ? layer : desktop);
+                    if (trace != null && desktop != null) trace.sample(desktop, packing, canvasWidth, h, System.nanoTime());
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, canvasWidth, h, format, type, desktop == null ? layer : desktop);
                     upload = false;
                 }
                 glUniform1i(raster, packing == 1 ? 2 : 1);
-                glUniform4f(box, 0, desktop == null ? 628 : 0, WIDTH, h);
+                glUniform4f(box, 0, desktop == null ? 628 : 0, canvasWidth, h);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
                 glUniform1i(raster, 0);
             }
