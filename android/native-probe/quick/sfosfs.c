@@ -12,6 +12,12 @@
 
 static const char *map_path(const char *path, char *buf, size_t sz) {
     if (!path || path[0] != '/') return path;
+    const char *root = getenv("XDG_RUNTIME_DIR");
+    if (!root || !root[0]) return path;
+    if (strcmp(path, "/usr/libexec/ambience-wallpaper-tool") == 0) {
+        int n = snprintf(buf, sz, "%s/ambience-wallpaper-tool", root);
+        return (n > 0 && (size_t)n < sz) ? buf : path;
+    }
     if (strncmp(path, "/usr/share/", 11) != 0
             && strncmp(path, "/usr/lib64/", 11) != 0
             && strncmp(path, "/usr/lib/", 9) != 0
@@ -21,8 +27,6 @@ static const char *map_path(const char *path, char *buf, size_t sz) {
             && strcmp(path, "/etc/hw-release") != 0
             && strcmp(path, "/etc/os-release") != 0)
         return path;
-    const char *root = getenv("XDG_RUNTIME_DIR");
-    if (!root || !root[0]) return path;
     int n = snprintf(buf, sz, "%s%s", root, path);
     if (n <= 0 || (size_t)n >= sz) return path;
     return buf;

@@ -245,7 +245,7 @@ bool SessionBus::start() {
             "<allow own=\"com.google.code.AccountsSSO.SingleSignOn\"/><allow own=\"com.nokia.singlesignonui\"/>"
             "<allow own_prefix=\"com.google.code.AccountsSSO.Accounts\"/>"
             "<allow own=\"org.nemomobile.voicecall\"/><allow own=\"com.jolla.voicecall.ui\"/><allow own=\"org.sailfishos.Messages\"/>"
-            "<allow own=\"com.nokia.time\"/><allow own=\"com.nokia.voland\"/><allow own=\"com.nokia.profiled\"/>"
+            "<allow own=\"com.nokia.time\"/><allow own=\"com.nokia.voland\"/><allow own=\"com.nokia.profiled\"/><allow own=\"com.jolla.ambienced\"/>"
             "<allow own=\"org.freedesktop.Tracker3.Miner.Files\"/><allow own=\"com.jolla.contacts.ui\"/>"
             "<allow own=\"org.maliit.server\"/><allow own=\"com.jolla.keyboard\"/>"
             "<allow own_prefix=\"com.nokia.commhistory\"/><allow own_prefix=\"org.nemomobile.contacts.sqlite\"/>"
@@ -398,6 +398,34 @@ bool SessionBus::start() {
                             || (!modemReady && ofono.waitForFinished(15))) break;
                 }
                 fprintf(stderr, "SFOS_SERVICES=timed:%d profiled:%d\n", int(timeReady), int(profileReady));
+                if (dir.exists("ambienced")) {
+                    auto ambEnv = QProcessEnvironment::systemEnvironment();
+                    ambEnv.insert("QT_QPA_PLATFORM", "offscreen");
+                    ambEnv.insert("QT_QPA_GENERIC_PLUGINS", "sfosdata");
+                    if (dir.exists("libsfosfs.so")) ambEnv.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
+                    ambience.setProcessEnvironment(ambEnv);
+                    ambience.setStandardOutputFile(QProcess::nullDevice());
+                    ambience.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+                    ambience.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
+                                   {"--inhibit-cache", dir.absoluteFilePath("ambienced")});
+                    if (ambience.waitForStarted(3000)) {
+                        bool ambReady = false;
+                        for (int i = 0; i < 40; ++i) {
+                            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 10);
+                            const auto pid = bus.interface()->servicePid("com.jolla.ambienced");
+                            if (pid.isValid() && pid.value() == ambience.processId()) { ambReady = true; break; }
+                            if (ambience.waitForFinished(25)) break;
+                        }
+                        if (ambReady) {
+                            auto refresh = QDBusMessage::createMethodCall("com.jolla.ambienced", "/com/jolla/ambienced",
+                                                                          "com.jolla.ambienced", "refreshAmbiences");
+                            bus.asyncCall(refresh, 5000);
+                            fprintf(stderr, "SFOS_AMBIENCED=ready\n");
+                        } else {
+                            fprintf(stderr, "SFOS_AMBIENCED=unavailable\n");
+                        }
+                    }
+                }
                 return timeReady && profileReady && modemReady && startCommunications();
             }
             if (dconf.waitForFinished(25)) break;
@@ -422,7 +450,7 @@ bool SessionBus::checkOwner() {
 }
 
 SessionBus::~SessionBus() {
-    for (auto *process : {&voice, &history, &accounts, &profiled, &timed, &ofono, &dconf, &system, &daemon}) {
+    for (auto *process : {&voice, &history, &accounts, &ambience, &profiled, &timed, &ofono, &dconf, &system, &daemon}) {
         if (process->state() == QProcess::NotRunning) continue;
         process->terminate();
         if (!process->waitForFinished(500)) { process->kill(); process->waitForFinished(500); }

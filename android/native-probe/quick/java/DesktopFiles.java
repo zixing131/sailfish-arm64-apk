@@ -335,6 +335,8 @@ final class DesktopFiles {
                             || name.startsWith("usr/share/ssu/") || name.startsWith("etc/ssu/")
                             || name.startsWith("usr/share/jolla-supported-languages/")
                             || name.startsWith("usr/share/translations/")
+                            || name.startsWith("usr/share/sailfish-utilities/")
+                            || name.startsWith("usr/share/jolla/ambienced/")
                             || name.equals("usr/share/zoneinfo/iso3166.tab")
                             || name.equals("usr/share/zoneinfo/zone.tab")
                             || name.equals("usr/share/zoneinfo/zone1970.tab")
@@ -362,7 +364,8 @@ final class DesktopFiles {
                         out.write(xml.getBytes(StandardCharsets.UTF_8));
                         continue;
                     }
-                    if (name.endsWith(".qml") && name.startsWith("usr/share/accounts/ui/")) {
+                    if (name.endsWith(".qml") && (name.startsWith("usr/share/accounts/ui/")
+                            || name.startsWith("usr/share/sailfish-utilities/"))) {
                         String dir = file.getParent().toUri().toASCIIString();
                         out.write(("import \"" + dir + "\"\n").getBytes(StandardCharsets.UTF_8));
                         var bytes = new java.io.ByteArrayOutputStream();
@@ -374,7 +377,9 @@ final class DesktopFiles {
                         String qml = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
                         var imports = LOCAL_IMPORT.matcher(qml);
                         var relocated = new StringBuffer();
-                        Path uiRoot = root.resolve("usr/share/accounts/ui");
+                        Path uiRoot = name.startsWith("usr/share/sailfish-utilities/")
+                                ? root.resolve("usr/share/sailfish-utilities")
+                                : root.resolve("usr/share/accounts/ui");
                         while (imports.find()) {
                             Path path = file.getParent().resolve(imports.group(1)).normalize();
                             if (!path.startsWith(uiRoot)) throw new IOException("账户 QML 导入越界: " + name);
