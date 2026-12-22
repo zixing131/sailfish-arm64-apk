@@ -41,3 +41,7 @@ private:
 };
 
 int runClient();
+#ifdef SFOS_SESSION
+class QGuiApplication;
+int runQmlApp(QGuiApplication &app, const QString &name);
+#endif

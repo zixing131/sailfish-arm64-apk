@@ -39,8 +39,22 @@ static void reportBusy(QQuickItem *item) {
     for (auto *child : item->childItems()) reportBusy(child);
 }
 
+struct PathMap {
+    QString root, argShare;
+    QString map(const QString &file) const {
+        const auto path = QDir::cleanPath(file);
+        if (path.startsWith("/usr/share/") || path.startsWith("/usr/lib64/qt5/")
+                || path.startsWith("/usr/lib64/maliit/"))
+            return root + path;
+        if (!argShare.isEmpty() && path.startsWith(argShare))
+            return root + "/usr/share/" + path.mid(argShare.size());
+        return {};
+    }
+};
+
 // QDirIterator calls setFileName with the original path again, including on recursive descent.
 class ResourceDirectory : public QFSFileEngine {
+    PathMap paths;
     class Entries : public QAbstractFileEngineIterator {
         QDirIterator files;
     public:
@@ -52,10 +66,10 @@ class ResourceDirectory : public QFSFileEngine {
         QFileInfo currentFileInfo() const override { return files.fileInfo(); }
     };
 public:
-    explicit ResourceDirectory(const QString &path) : QFSFileEngine(path) {}
+    ResourceDirectory(const QString &path, const PathMap &map) : QFSFileEngine(path), paths(map) {}
     void setFileName(const QString &file) override {
-        const auto path = QDir::cleanPath(file);
-        QFSFileEngine::setFileName(path.startsWith("/usr/") ? QDir::currentPath() + path : path);
+        const auto mapped = paths.map(file);
+        QFSFileEngine::setFileName(mapped.isEmpty() ? QDir::cleanPath(file) : mapped);
     }
     Iterator *beginEntryList(QDir::Filters filters, const QStringList &names) override {
         return new Entries(fileName(AbsoluteName), filters, names);
@@ -76,11 +90,12 @@ public:
 
 // The platform supplies read-only desktop resources under the app's private session root.
 class Resources final : public QObject, public QAbstractFileEngineHandler {
-    const QString root = QDir::currentPath();
+    const PathMap paths;
+    const QString root;
     PictureIndex index;
     bool browser = false;
 public:
-    Resources() {
+    explicit Resources(const PathMap &map) : paths(map), root(map.root) {
         if (qgetenv("WAYLAND_DISPLAY") != "sfos-desktop") {
             QTimer::singleShot(2000, this, [] {
                 auto home = QDir::home();
@@ -147,11 +162,9 @@ public:
         return false;
     }
     QAbstractFileEngine *create(const QString &file) const override {
-        if (!file.startsWith("/usr/")) return nullptr;
-        const auto path = QDir::cleanPath(file);
-        if (!path.startsWith("/usr/share/") && !path.startsWith("/usr/lib64/qt5/")
-                && !path.startsWith("/usr/lib64/maliit/")) return nullptr;
-        return new ResourceDirectory(root + path);
+        if (!file.startsWith('/')) return nullptr;
+        const auto mapped = paths.map(file);
+        return mapped.isEmpty() ? nullptr : new ResourceDirectory(mapped, paths);
     }
 };
 
@@ -163,9 +176,16 @@ public:
         if (name != "sfosdata") return nullptr;
         if (qEnvironmentVariableIsSet("SFOS_RESOLVER") && !configureNetwork())
             qWarning("Android DNS or certificate store unavailable");
+        PathMap map;
+        map.root = QDir::currentPath();
+        // libsailfishapp resolves ../share/<app> relative to argv[0] (<work>/<app>).
+        if (!QCoreApplication::arguments().isEmpty()) {
+            const auto argDir = QFileInfo(QCoreApplication::arguments().first()).absolutePath();
+            map.argShare = QDir::cleanPath(argDir + "/../share") + '/';
+        }
         QmlPath::prepend(QDir::current().absoluteFilePath("usr/share/lipstick-jolla-home-qt5"));
         fprintf(stderr, "SFOS_DESKTOP_RESOURCES=private\n");
-        return new Resources;
+        return new Resources(map);
     }
 };
 

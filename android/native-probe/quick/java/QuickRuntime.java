@@ -93,6 +93,16 @@ final class QuickRuntime {
         }
         if (desktop) {
             var root = work.toPath();
+            if (Files.exists(root.resolve(DesktopFiles.MEECALC), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                try (var input = context.getAssets().open("meecalc.zip")) {
+                    DesktopFiles.bind(root, DesktopFiles.MEECALC, "1.0.10-1.3.1.jolla\taarch64",
+                            root.resolve(DesktopFiles.MEECALC), input.readAllBytes());
+                }
+            }
+            byte[] weather = null;
+            try { weather = LocalRpm.assets(context.getFilesDir().toPath()); }
+            catch (IOException e) { Log.w(QuickActivity.TAG, "本地 RPM 校验失败，未加载"); }
+            if (weather != null) DesktopFiles.bind(root, LocalRpm.APP, "1.0.3-1\tnoarch", root.resolve("quick"), weather);
             var xul = root.resolve(DesktopFiles.XUL);
             Files.createSymbolicLink(root.resolve("mozembed"), root.resolve("usr/lib64/mozembedlite"));
             for (String lib : new String[]{"libxul.so", "liblgpllibs.so", "libmozavcodec.so", "libmozavutil.so", "plugin-container"})

@@ -104,6 +104,11 @@ def private_ofonod(binary):
 
 APPS = ('jolla-settings', 'jolla-clock', 'jolla-gallery', 'jolla-camera', 'jolla-contacts',
         'sailfish-tutorial', 'silicacomponentgallery-qt5', 'store-client', 'voicecall-ui', 'jolla-messages', 'sailfish-browser')
+SAILFISHAPP = 'libsailfishapp.so.1'
+SAILFISHAPP_SHA256 = '42648e7d23d86829d58a25233eac6ca7a1e744ca71c273d25b7782a4561b4b44'
+MEECALC = 'harbour-meecalc'
+MEECALC_ELF_SHA256 = '7f18911d67a5d23a077df17312e9e460302ee5821514d66e538c133eef0d2d4d'
+MEECALC_ASSETS_SHA256 = '4ebc8ffd1c377874047d2af5ead31c79ddffe66af2a40e5f166a95b28296b01f'
 XUL = 'usr/lib64/xulrunner-qt5-115.40.0/'
 XUL_ELF = ('libxul.so', 'liblgpllibs.so', 'libmozavcodec.so', 'libmozavutil.so', 'plugin-container')
 WEB_QML = ('usr/lib64/qt5/qml/Qt5Mozilla/', 'usr/lib64/qt5/qml/Sailfish/WebView/', 'usr/lib64/qt5/qml/Sailfish/WebEngine/')
@@ -239,13 +244,23 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.write(src / 'Main.qml', 'assets/Main.qml')
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
         if (quick / 'desktop.zip').is_file():
-            for name in (*APPS, 'lipstick', 'maliit-server', 'ofonod', 'mission-control-5', 'commhistoryd', 'voicecall-manager', 'contacts-init',
-                         'libvoicecall.so.1', 'libmission-control-plugins.so.0', 'libtelepathy-glib.so.0', 'libdbus-glib-1.so.2',
+            for name in (*APPS, MEECALC, 'lipstick', 'maliit-server', 'ofonod', 'mission-control-5', 'commhistoryd', 'voicecall-manager', 'contacts-init',
+                         SAILFISHAPP, 'libvoicecall.so.1', 'libmission-control-plugins.so.0', 'libtelepathy-glib.so.0', 'libdbus-glib-1.so.2',
                          'libmaliit-plugins.so.2', 'libsfoscontacts.so', 'timed', 'libiodata-qt5.so.0', 'profiled',
                          'dbus-daemon', 'pictures', 'libtracker-parser-libicu.so', 'libsfosdata.so', 'libsfoscamera.so', 'libnss_sfos.so.2',
                          'pulseaudio', 'module-pipe-sink.so', 'module-native-protocol-unix.so', 'pacat'):
                 if not (quick / 'lib' / name).is_file():
                     raise ValueError(f'incomplete desktop kit: missing {name}')
+            framework = quick / 'lib' / SAILFISHAPP
+            if framework.is_symlink() or hashlib.sha256(framework.read_bytes()).hexdigest() != SAILFISHAPP_SHA256:
+                raise ValueError(f'unexpected desktop library: {SAILFISHAPP}')
+            meecalc_bin = quick / 'lib' / MEECALC
+            if meecalc_bin.is_symlink() or hashlib.sha256(meecalc_bin.read_bytes()).hexdigest() != MEECALC_ELF_SHA256:
+                raise ValueError(f'unexpected bundled app binary: {MEECALC}')
+            meecalc_zip = quick / 'meecalc.zip'
+            if not meecalc_zip.is_file() or hashlib.sha256(meecalc_zip.read_bytes()).hexdigest() != MEECALC_ASSETS_SHA256:
+                raise ValueError('missing or unexpected meecalc.zip')
+            apk.write(meecalc_zip, 'assets/meecalc.zip', zipfile.ZIP_STORED)
             with zipfile.ZipFile(quick / 'desktop.zip') as archive:
                 check_store(archive)
                 check_communications(archive, quick / 'lib')

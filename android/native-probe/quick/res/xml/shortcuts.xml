@@ -6,4 +6,10 @@
             android:targetPackage="org.sailfishos.nativedesktop"
             android:targetClass="org.sailfishos.nativequick.DisplaySettingsActivity" />
     </shortcut>
+    <shortcut android:shortcutId="local_software" android:enabled="true"
+        android:icon="@drawable/ic_display_settings" android:shortcutShortLabel="@string/shortcut_software">
+        <intent android:action="org.sailfishos.nativequick.ACTION_SOFTWARE"
+            android:targetPackage="org.sailfishos.nativedesktop"
+            android:targetClass="org.sailfishos.nativequick.QuickActivity" />
+    </shortcut>
 </shortcuts>

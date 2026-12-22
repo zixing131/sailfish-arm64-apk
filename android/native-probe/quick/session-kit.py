@@ -14,7 +14,8 @@ import rpmfile
 import rpm_apps
 from prepare import ANDROID, fetch
 from native_payload import (APPS, COMM_CATALOGS, COMM_DATA, COMM_PATHS, HISTORY_DIR, HISTORY_PLUGIN,
-                            GLIBC, MOZEMBED, NSS_CHECKED, WEB_DATA, WEB_QML, XUL, XUL_ELF, VINCE_SHA256, ROOTFS,
+                            GLIBC, MOZEMBED, NSS_CHECKED, SAILFISHAPP, SAILFISHAPP_SHA256,
+                            WEB_DATA, WEB_QML, XUL, XUL_ELF, VINCE_SHA256, ROOTFS,
                             check_browser, check_communications, check_store, private_communication, private_ofonod)
 
 
@@ -43,6 +44,7 @@ STORE_ACCOUNTS = ('usr/share/accounts/providers/jolla.provider', 'usr/share/acco
 PROGRAMS = ('usr/bin/lipstick', 'usr/bin/jolla-settings', 'usr/bin/dbus-daemon', 'usr/sbin/mce')
 HISTORY_SOURCE = 'usr/lib64/voicecall/plugins/' + HISTORY_PLUGIN
 TRUST_MODULE = 'usr/lib64/pkcs11/p11-kit-trust.so'
+SAILFISHAPP_SOURCE = 'usr/lib64/libsailfishapp.so.1.2.17'
 
 
 def write_resource(archive, path, binary, source_paths):
@@ -234,6 +236,11 @@ def main():
                 soname = next((tag.soname for tag in dynamic.iter_tags('DT_SONAME')), PurePosixPath(path).name)
                 if not re.fullmatch(r'[a-zA-Z0-9_+.-]+', soname) or soname in ('.', '..'):
                     raise ValueError(soname)
+                if args.desktop and (path == SAILFISHAPP_SOURCE or soname == SAILFISHAPP):
+                    if (path != SAILFISHAPP_SOURCE or soname != SAILFISHAPP or soname in providers
+                            or hashlib.sha256(data).hexdigest() != SAILFISHAPP_SHA256):
+                        raise ValueError(f'unexpected Sailfish application library: {path}')
+                    print(f'{path}: SONAME {soname}')
                 provider = (data, {tag.needed for tag in dynamic.iter_tags('DT_NEEDED')})
                 if plugin and path.startswith(WEB_QML):
                     if path in web_plugins:
@@ -259,6 +266,11 @@ def main():
             providers[name] = web_plugins[path]
     resolved = {p.name for p in lib.iterdir()} | {'ld-linux-aarch64.so.1', 'libc.so.6', 'libm.so.6'}
     needed = {PurePosixPath(p).name for p in programs} | set(plugins)
+    if args.desktop:
+        # Separately installed apps depend on the framework, not the bundled application list.
+        if SAILFISHAPP in resolved:
+            raise ValueError(f'expected a fresh desktop kit without {SAILFISHAPP}')
+        needed.add(SAILFISHAPP)
     extra = {}
     while needed:
         name = needed.pop()

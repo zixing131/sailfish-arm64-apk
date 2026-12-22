@@ -83,6 +83,26 @@ public final class DesktopFilesTest {
                 } catch (IOException expected) { }
             }
             assert !Files.exists(base.resolve("escape"));
+            var addonRoot = Files.createTempDirectory(base, "addon");
+            Files.createDirectories(addonRoot.resolve("usr/share/sailfish-native"));
+            Files.writeString(addonRoot.resolve("usr/share/sailfish-native/applications.tsv"), "jolla-clock\tjolla-clock\t1.0\taarch64\n");
+            var addonBin = Files.writeString(base.resolve("fake-meecalc"), "elf");
+            var addonZip = new ByteArrayOutputStream();
+            try (var z = new ZipOutputStream(addonZip)) {
+                z.putNextEntry(new ZipEntry("usr/share/applications/harbour-meecalc.desktop"));
+                z.write("[Desktop Entry]\nExec=harbour-meecalc\n".getBytes(StandardCharsets.UTF_8));
+                z.putNextEntry(new ZipEntry("usr/share/icons/hicolor/172x172/apps/harbour-meecalc.png"));
+                z.write("png172".getBytes(StandardCharsets.UTF_8));
+                z.putNextEntry(new ZipEntry("usr/share/harbour-meecalc/qml/main.qml"));
+                z.write("import \"harbour\"\nItem {}".getBytes(StandardCharsets.UTF_8));
+            }
+            if (java.io.File.separatorChar == '/') {
+                DesktopFiles.bind(addonRoot, DesktopFiles.MEECALC, "1.0.10-1.3.1.jolla\taarch64", addonBin, addonZip.toByteArray());
+                assert Files.isSymbolicLink(addonRoot.resolve("usr/share/themes/sailfish-default/silica/z2.0/icons/harbour-meecalc.png"));
+                assert Files.isSymbolicLink(addonRoot.resolve("harbour-meecalc"));
+                assert Files.readString(addonRoot.resolve("usr/share/sailfish-native/applications.tsv"))
+                        .contains("harbour-meecalc\tharbour-meecalc\t1.0.10-1.3.1.jolla\taarch64\n");
+            }
         } finally {
             try (var tree = Files.walk(base)) {
                 for (var p : tree.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p);

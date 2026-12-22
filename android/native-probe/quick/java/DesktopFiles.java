@@ -17,12 +17,16 @@ final class DesktopFiles {
     private static final Pattern LOCAL_IMPORT = Pattern.compile("(?m)^import \"([a-zA-Z0-9_./-]+)\"");
     private DesktopFiles() {}
 
-    static void unpack(InputStream stream, Path root, Path libraries) throws IOException {
-        long budget = 128L << 20;
+    private static void extract(InputStream stream, Path root, Path libraries, String appId) throws IOException {
+        long budget = appId == null ? 128L << 20 : 1L << 20;
         byte[] chunk = new byte[65536];
         try (var zip = new ZipInputStream(new BufferedInputStream(stream))) {
             for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                 String name = entry.getName();
+                if (appId != null && (name.endsWith(".so") || !(name.startsWith("usr/share/" + appId + "/")
+                        || name.equals("usr/share/applications/" + appId + ".desktop")
+                        || (name.startsWith("usr/share/icons/hicolor/") && name.endsWith("/apps/" + appId + ".png")))))
+                    throw new IOException("软件包资源超出应用目录");
                 if (!(name.startsWith("usr/share/") || name.startsWith("usr/lib64/qt5/") || name.startsWith("etc/dconf/db/")
                         || name.startsWith("usr/lib64/mozembedlite/") || NSS_CHECK.matcher(name).matches()
                         || name.equals(XUL + "omni.ja") || name.equals(XUL + "dependentlibs.list") || name.equals(XUL + "platform.ini")
@@ -42,7 +46,7 @@ final class DesktopFiles {
                 } else {
                     try (var out = Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE_NEW)) {
                         // Qt 5.6 probes sibling QML types with POSIX stat, outside the Qt file engine.
-                        boolean relocate = name.startsWith("usr/share/jolla-") || name.startsWith(KEYBOARD)
+                        boolean relocate = appId != null || name.startsWith("usr/share/jolla-") || name.startsWith(KEYBOARD)
                                 || name.startsWith("usr/share/voicecall-ui-jolla/") || name.startsWith("usr/share/sailfish-browser/")
                                 || name.startsWith("usr/share/store-client/") || name.startsWith("usr/share/silicacomponentgallery-qt5/");
                         if (name.endsWith(".qml") && (relocate || name.startsWith("usr/share/lipstick-jolla-home-qt5/eventsview/weather/"))) {
@@ -78,6 +82,28 @@ final class DesktopFiles {
                 }
             }
         }
+    }
+
+    static final String MEECALC = "harbour-meecalc";
+    static void bind(Path root, String app, String version, Path executable, byte[] assets) throws IOException {
+        if (!app.equals(MEECALC) && !app.equals(LocalRpm.APP)) throw new IOException("不支持的软件包");
+        extract(new java.io.ByteArrayInputStream(assets), root, null, app);
+        Path high = root.resolve("usr/share/icons/hicolor/172x172/apps/" + app + ".png");
+        Path icon = Files.isRegularFile(high) ? high : root.resolve("usr/share/icons/hicolor/86x86/apps/" + app + ".png");
+        if (!Files.isRegularFile(icon) || !Files.isRegularFile(root.resolve("usr/share/applications/" + app + ".desktop")))
+            throw new IOException("缺少图标或启动入口");
+        Path themeIcon = root.resolve("usr/share/themes/sailfish-default/silica/z2.0/icons/" + app + ".png");
+        Files.createDirectories(themeIcon.getParent());
+        Files.createSymbolicLink(themeIcon, icon);
+        Path binary = root.resolve(app);
+        if (!Files.exists(binary, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            Files.createSymbolicLink(binary, executable);
+        Files.write(root.resolve("usr/share/sailfish-native/applications.tsv"),
+                (app + "\t" + app + "\t" + version + "\n").getBytes(StandardCharsets.US_ASCII), java.nio.file.StandardOpenOption.APPEND);
+    }
+
+    static void unpack(InputStream stream, Path root, Path libraries) throws IOException {
+        extract(stream, root, libraries, null);
         for (String path : new String[]{"lipstick-jolla-home-qt5/compositor.qml", "lipstick-jolla-home-qt5/main.qml",
                                          "jolla-settings/settings.qml"}) {
             if (!Files.isRegularFile(root.resolve("usr/share").resolve(path))) throw new IOException("缺少资源: " + path);

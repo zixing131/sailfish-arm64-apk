@@ -19,13 +19,13 @@ public:
     bool start(QDBusConnection bus) {
         QFile file("usr/share/sailfish-native/applications.tsv");
         if (!file.open(QIODevice::ReadOnly) || file.size() > 16384) return false;
-        const QRegularExpression row("\\A([A-Za-z0-9_+.-]+)\\t([A-Za-z0-9_+.-]+)\\t([A-Za-z0-9_+.:~^-]+)\\taarch64\\n\\z");
+        const QRegularExpression row("\\A([A-Za-z0-9_+.-]+)\\t([A-Za-z0-9_+.-]+)\\t([A-Za-z0-9_+.:~^-]+)\\t(aarch64|noarch)\\n\\z");
         while (!file.atEnd()) {
             const auto match = row.match(QString::fromLatin1(file.readLine()));
             const auto app = match.captured(1);
             if (!match.hasMatch() || packages.contains(app) || app.startsWith('.') || !QFileInfo(app).isFile()
                     || !QFileInfo("usr/share/applications/" + app + ".desktop").isFile()) return false;
-            packages[app] = match.captured(2) + ";" + match.captured(3) + ";aarch64;installed";
+            packages[app] = match.captured(2) + ";" + match.captured(3) + ";" + match.captured(4) + ";installed";
         }
         const auto entries = QDir("usr/share/applications").entryList({"*.desktop"}, QDir::Files);
         return !packages.isEmpty() && packages.size() == entries.size()

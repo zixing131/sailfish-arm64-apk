@@ -38,6 +38,7 @@ QStringList commandFor(const QString &binary) {
     QStringList command{dir.absoluteFilePath("launch-" + binary), "--inhibit-cache"};
     command << dir.absoluteFilePath(binary);
     if (binary == "store-client") command << "show";
+    else if (binary == "harbour-geosphere-wetter") command << "--qml-app" << binary;
     return command;
 }
 
@@ -54,6 +55,11 @@ const struct { const char *binary; const char *original; } bundled[] = {
     {"sailfish-browser", "/usr/bin/invoker --type=browser,silica-qt5 -A -- /usr/bin/sailfish-browser %U"},
     {"sailfish-tutorial", "invoker -s --type=silica-qt5 /usr/bin/sailfish-tutorial"},
     {"silicacomponentgallery-qt5", "invoker --type=silica-qt5 -n -d 5 -s /usr/bin/silicacomponentgallery-qt5"},
+};
+
+const struct { const char *binary; const char *original; } optionalApps[] = {
+    {"harbour-meecalc", "harbour-meecalc"},
+    {"harbour-geosphere-wetter", "sailfish-qml /usr/share/harbour-geosphere-wetter/qml/harbour-geosphere-wetter.qml"},
 };
 
 #ifdef SFOS_SESSION
@@ -146,6 +152,11 @@ void configureCommands() {
     for (const auto &app : bundled)
         replace(QString("usr/share/applications/%1.desktop").arg(app.binary), QByteArray("Exec=") + app.original,
                 "Exec=" + bind(app.binary));
+    for (const auto &app : optionalApps) {
+        const QString desktop = QString("usr/share/applications/%1.desktop").arg(app.binary);
+        if (!QFileInfo(desktop).isFile() || !QFileInfo(app.binary).isFile()) continue;
+        replace(desktop, QByteArray("Exec=") + app.original, "Exec=" + bind(app.binary));
+    }
     replace(home + "compositor.qml", "function launch(item, arguments) {\n        launchManager.launch(item, arguments || [])", R"qml(
     property QtObject androidApps: NemoDBus.DBusInterface {
         service: "org.sailfishos.NativeQuick"
@@ -432,6 +443,25 @@ int runClient() {
     return QGuiApplication::exec();
 }
 
+#ifdef SFOS_SESSION
+int runQmlApp(QGuiApplication &app, const QString &name) {
+    if (name != "harbour-geosphere-wetter") return 15;
+    app.setApplicationName(name);
+    app.setOrganizationName(name);
+    const QString mainQml = QDir::current().absoluteFilePath("usr/share/" + name + "/qml/" + name + ".qml");
+    if (!QFileInfo(mainQml).isFile()) return 16;
+    QQuickView view;
+    view.setTitle("JollaWetter");
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    QObject::connect(view.engine(), &QQmlEngine::quit, &app, &QCoreApplication::quit);
+    view.setSource(QUrl::fromLocalFile(mainQml));
+    if (view.status() == QQuickView::Error) return 17;
+    view.showFullScreen();
+    fprintf(stderr, "SFOS_QML_APP=%s pid=%lld\n", qPrintable(name), (long long)QCoreApplication::applicationPid());
+    return app.exec();
+}
+#endif
+
 Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags()),
     output(this, window, "Sailfish", "Native Quick"), desktopSize(window->size()),
     frameBytes(desktopSize.width() * desktopSize.height() * 4) {
@@ -562,29 +592,40 @@ void Session::launch(QProcess &process, const QString &binary) {
 
 bool Session::openApplication(const QString &entry) {
     if (!focus || wizard.state() != QProcess::NotRunning) return false;
+    QString binary;
     for (const auto &app : bundled) {
-        if (entry != QString(app.binary) + ".desktop") continue;
-        const bool first = applications.count(entry) == 0;
-        auto &process = applications[entry];
-        if (first) {
-            const QString pidFile = entry == "jolla-camera.desktop" ? "camera.pid" : entry == "jolla-gallery.desktop" ? "gallery.pid" : "";
-            if (!pidFile.isEmpty()) {
-                QObject::connect(&process, &QProcess::started, &process, [&process, pidFile] {
-                    QFile pid(pidFile);
-                    if (pid.open(QIODevice::WriteOnly)) pid.write(QByteArray::number(process.processId()));
-                });
-            }
-            QObject::connect(&process, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
-                [entry, pidFile](int code, QProcess::ExitStatus status) {
-                    if (!pidFile.isEmpty()) QFile::remove(pidFile);
-                    fprintf(stderr, "SFOS_APP_EXIT=%s code=%d crashed=%d\n", qPrintable(entry), code, status == QProcess::CrashExit);
-                });
-        }
-        // Lipstick's switcher activates existing windows. Ignore repeated requests during startup.
-        if (process.state() == QProcess::NotRunning) launch(process, app.binary);
-        return true;
+        if (entry == QString(app.binary) + ".desktop") { binary = app.binary; break; }
     }
-    return false;
+    if (binary.isEmpty()) {
+        for (const auto &app : optionalApps) {
+            if (entry == QString(app.binary) + ".desktop"
+                    && QFileInfo("usr/share/applications/" + entry).isFile()
+                    && QFileInfo(app.binary).isFile()) {
+                binary = app.binary;
+                break;
+            }
+        }
+    }
+    if (binary.isEmpty()) return false;
+    const bool first = applications.count(entry) == 0;
+    auto &process = applications[entry];
+    if (first) {
+        const QString pidFile = entry == "jolla-camera.desktop" ? "camera.pid" : entry == "jolla-gallery.desktop" ? "gallery.pid" : "";
+        if (!pidFile.isEmpty()) {
+            QObject::connect(&process, &QProcess::started, &process, [&process, pidFile] {
+                QFile pid(pidFile);
+                if (pid.open(QIODevice::WriteOnly)) pid.write(QByteArray::number(process.processId()));
+            });
+        }
+        QObject::connect(&process, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
+            [entry, pidFile](int code, QProcess::ExitStatus status) {
+                if (!pidFile.isEmpty()) QFile::remove(pidFile);
+                fprintf(stderr, "SFOS_APP_EXIT=%s code=%d crashed=%d\n", qPrintable(entry), code, status == QProcess::CrashExit);
+            });
+    }
+    // Lipstick's switcher activates existing windows. Ignore repeated requests during startup.
+    if (process.state() == QProcess::NotRunning) launch(process, binary);
+    return true;
 }
 
 void Session::surfaceCreated(QWaylandSurface *surface) {

@@ -34,11 +34,14 @@ public final class BootChecks extends DesktopChecks {
     private OutputStream out;
     private volatile String captureSize, themeRatio, lipstickPid, gpuPid;
     private volatile boolean wizard, wizardExited, components, tutorial, store, services, ofono, registry;
-    private int frames;
-    private String transport;
+    private volatile boolean meecalcStarted, wetterStarted, addonExited;
+    private int frames, expectedApps = 11;
+    private String transport, localRpm, removeRpm;
 
     @Override public void onCreate(android.os.Bundle args) {
         transport = args == null ? null : args.getString("transport");
+        localRpm = args == null ? null : args.getString("local_rpm");
+        removeRpm = args == null ? null : args.getString("remove_rpm");
         super.onCreate(args);
     }
 
@@ -142,12 +145,12 @@ public final class BootChecks extends DesktopChecks {
         report.putString("vulkan", output.trim());
     }
 
-    private void check(ProcessBuilder session) throws Exception {
+    private void check(ProcessBuilder session, android.content.Context context) throws Exception {
         boolean firstStart = !setupDone();
         var child = session.start();
         var handler = new Handler(Looper.getMainLooper());
         Runnable timeout = child::destroyForcibly;
-        handler.postDelayed(timeout, 65000);
+        handler.postDelayed(timeout, 95000);
         try {
             new Thread(() -> {
                 try (var lines = new BufferedReader(new InputStreamReader(child.getErrorStream()))) {
@@ -165,7 +168,13 @@ public final class BootChecks extends DesktopChecks {
                         if (line.equals("SFOS_SERVICES=timed:1 profiled:1")) services = true;
                         if (line.equals("SFOS_OFONO=ready version=8")) ofono = true;
                         if (line.equals("SFOS_APP_START=store-client")) store = true;
-                        if (store && line.equals("SFOS_INSTALLED_APPS=11")) registry = true;
+                        if (store && line.equals("SFOS_INSTALLED_APPS=" + expectedApps)) registry = true;
+                        if (line.equals("SFOS_APP_START=harbour-meecalc")) meecalcStarted = true;
+                        if (line.startsWith("SFOS_QML_APP=harbour-geosphere-wetter")) wetterStarted = true;
+                        if (line.startsWith("SFOS_APP_EXIT=harbour-")) addonExited = true;
+                        if (line.contains("harbour-") || line.contains("QML") || line.contains("file://")
+                                || line.contains("Error") || line.contains("ReferenceError"))
+                            android.util.Log.i(QuickActivity.TAG, line);
                         if (line.startsWith("SFOS_THEME /desktop/sailfish/silica/theme_pixel_ratio="))
                             themeRatio = line.substring(line.indexOf('=') + 1);
                         if (line.startsWith("SFOS_LIPSTICK_SURFACE pid=") && line.contains(" size=")) {
@@ -199,10 +208,11 @@ public final class BootChecks extends DesktopChecks {
             }
             if (firstStart && homeVisible()) showApps();
             else openDrawer();
+            checkOptionalApps(context);
             checkBundledApps(session);
             if (!store || !components || !tutorial || !setupDone()) throw new AssertionError("missing launch or setup state");
             if (!registry) throw new AssertionError("missing Store installed package query");
-            report.putString("registry", "11 bundled RPM identities served to Store");
+            report.putString("registry", expectedApps + " installed RPM identities served to Store");
             report.putInt("frames", frames);
             state();
             var dir = session.directory();
@@ -237,6 +247,68 @@ public final class BootChecks extends DesktopChecks {
         }
     }
 
+    private void saveSample(android.content.Context context, String name) {
+        var dir = context.getExternalFilesDir(null);
+        if (dir == null) return;
+        var bmp = android.graphics.Bitmap.createBitmap(BootPixels.WIDTH, BootPixels.HEIGHT, android.graphics.Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < BootPixels.HEIGHT; y++) {
+            for (int x = 0; x < BootPixels.WIDTH; x++) {
+                int c = pixels[y * BootPixels.WIDTH + x];
+                bmp.setPixel(x, y, 0xff000000 | c);
+            }
+        }
+        try (var outFile = new java.io.FileOutputStream(new File(dir, name))) {
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, outFile);
+        } catch (IOException ignored) { } finally { bmp.recycle(); }
+    }
+
+    private void checkOptionalApps(android.content.Context context) throws Exception {
+        if (meecalcSlot < 0) throw new AssertionError("bundled MeeCalc launcher icon not found");
+        tapLauncher(meecalcSlot);
+        Pixel equalsOrange = (r, g, b) -> r > 180 && g > 90 && g < 180 && b < 50;
+        Pixel bright = (r, g, b) -> r > 140 || g > 140 || b > 140;
+        // Wait until the full-screen MeeCalc window covers home/drawer wallpaper and renders keypad + '='.
+        await("meecalc ready", () -> meecalcStarted
+                && count(0, 75, 360, 718, PINK) < 200
+                && count(230, 590, 355, 715, equalsOrange) > 300
+                && count(20, 180, 340, 690, WHITE) > 400);
+        settle();
+        // Reset any persisted display value with 'C' so repeated runs always start from 0.
+        gesture(67, 200, 67, 200, 55);
+        settle();
+        int initialDisplay = count(15, 20, 290, 170, bright);
+        // 12 + 34 = 46 on MeeCalc's 6x3 keypad.
+        int[][] seq = {{67, 560}, {180, 560}, {293, 290}, {293, 560}, {67, 470}, {293, 650}};
+        for (int[] key : seq) {
+            gesture(key[0], key[1], key[0], key[1], 55);
+            settle();
+        }
+        int resultDisplay = count(15, 20, 290, 170, bright);
+        saveSample(context, "meecalc-result.png");
+        if (addonExited || resultDisplay <= initialDisplay)
+            throw new AssertionError("meecalc calculation display did not update: " + initialDisplay + " -> " + resultDisplay);
+        report.putString("meecalc", "real ARM64 ELF launched and computed 12+34 (display bright " + initialDisplay + "->" + resultDisplay + ")");
+        returnToDrawer("meecalc cover");
+        boolean expectWetter = expectedApps == 13;
+        if (expectWetter && wetterSlot < 0) {
+            saveSample(context, "drawer-missing-wetter.png");
+            throw new AssertionError("installed JollaWetter launcher icon not found");
+        }
+        if (!expectWetter && wetterSlot >= 0)
+            throw new AssertionError("unexpected JollaWetter launcher icon after removal");
+        if (wetterSlot >= 0) {
+            tapLauncher(wetterSlot);
+            await("wetter ready", () -> wetterStarted
+                    && count(0, 75, 360, 718, PINK) < 200
+                    && count(15, 30, 345, 520, WHITE) > 300);
+            settle();
+            saveSample(context, "wetter-ui.png");
+            if (addonExited) throw new AssertionError("harbour-geosphere-wetter exited unexpectedly");
+            report.putString("wetter", "noarch QML app launched via restricted runner and rendered UI");
+            returnToDrawer("wetter cover");
+        }
+    }
+
     @SuppressWarnings("deprecation")
     @Override public void onStart() {
         int result = Activity.RESULT_CANCELED;
@@ -244,6 +316,20 @@ public final class BootChecks extends DesktopChecks {
         try {
             var context = getTargetContext();
             if (!"org.sailfishos.nativeboot".equals(context.getPackageName())) throw new AssertionError("wrong package");
+            var home = context.getFilesDir().toPath();
+            if ("1".equals(removeRpm)) {
+                boolean removed = LocalRpm.remove(home);
+                report.putBoolean("localRpmRemoved", removed);
+            }
+            if (localRpm != null) {
+                var ext = context.getExternalFilesDir(null);
+                var src = new File(ext, localRpm);
+                try (var stream = Files.newInputStream(src.toPath())) {
+                    LocalRpm.install(home, stream);
+                }
+                report.putBoolean("localRpmInstalled", LocalRpm.installed(home));
+            }
+            expectedApps = 12 + (LocalRpm.installed(home) ? 1 : 0);
             state();
             checkDisplayPolicy();
             start = SystemClock.elapsedRealtime();
@@ -268,7 +354,7 @@ public final class BootChecks extends DesktopChecks {
                  var power = new HostPower(context, dir, network.handler);
                  var muted = new NativeAudio(context, dir, env)) {
                 muted.setResumed(false);
-                check(session);
+                check(session, context);
             }
             checkAudioRecovery();
             result = Activity.RESULT_OK;

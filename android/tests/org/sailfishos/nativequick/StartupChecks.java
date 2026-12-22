@@ -69,7 +69,7 @@ abstract class DesktopChecks extends Instrumentation {
     interface Pixel { boolean matches(int r, int g, int b); }
     static final Pixel WHITE = (r, g, b) -> Math.min(r, Math.min(g, b)) > 215;
     static final Pixel CYAN = (r, g, b) -> r < 171 && g > 174 && b > 194;
-    private static final Pixel PINK = (r, g, b) -> r > 190 && b > 85 && g < 95;
+    static final Pixel PINK = (r, g, b) -> r > 190 && b > 85 && g < 95;
 
     int count(int left, int top, int right, int bottom, Pixel color) {
         int total = 0;
@@ -139,7 +139,7 @@ abstract class DesktopChecks extends Instrumentation {
         return end;
     }
 
-    int settingsSlot, gallerySlot, componentsSlot, tutorialSlot, storeSlot, phoneSlot, messagesSlot, browserSlot;
+    int settingsSlot, gallerySlot, componentsSlot, tutorialSlot, storeSlot, phoneSlot, messagesSlot, browserSlot, meecalcSlot, wetterSlot;
 
     private int launcherRows;
 
@@ -159,14 +159,14 @@ abstract class DesktopChecks extends Instrumentation {
 
     private boolean matchDrawer(int rows) {
         launcherRows = rows;
-        settingsSlot = gallerySlot = componentsSlot = tutorialSlot = storeSlot = phoneSlot = messagesSlot = browserSlot = -1;
+        settingsSlot = gallerySlot = componentsSlot = tutorialSlot = storeSlot = phoneSlot = messagesSlot = browserSlot = meecalcSlot = wetterSlot = -1;
         Pixel blue = (r, g, b) -> r < 60 && g > 130 && b > 200;
         boolean camera = false, clock = false, contacts = false;
         int found = 0;
-        for (int slot = 0; slot < 12; slot++) {
+        for (int slot = 0; slot < 16; slot++) {
             // Clock, Gallery and Settings all have orange areas; Settings also has a pale gear.
-            if (icon(slot, (r, g, b) -> r > 220 && g > 116 && g < 218 && b < 88) > 1050
-                    && icon(slot, (r, g, b) -> r > 236 && g > 225 && b > 164 && b < 211) > 350) settingsSlot = slot;
+            int orange = icon(slot, (r, g, b) -> r > 220 && g > 116 && g < 218 && b < 88);
+            if (orange > 1050 && icon(slot, (r, g, b) -> r > 236 && g > 225 && b > 164 && b < 211) > 350) settingsSlot = slot;
             else if (icon(slot, (r, g, b) -> r > 190 && g > 35 && g < 108 && b < 106) > 830) gallerySlot = slot;
             else if (icon(slot, (r, g, b) -> r >= 60 && r < 95 && g > 165 && g < 235 && b > 235) > 1400) storeSlot = slot;
             // RGB565 can push the browser over Tutorial's blue threshold; the globe has more white.
@@ -178,7 +178,12 @@ abstract class DesktopChecks extends Instrumentation {
             else if (icon(slot, (r, g, b) -> r < 54 && g < 105 && b > 117) > 205) camera = true;
             else if (icon(slot, (r, g, b) -> Math.min(r, g) > 221 && b > 140 && b < 215) > 960) clock = true;
             else if (icon(slot, (r, g, b) -> r > 180 && g < 65 && b > 40 && b < 110) > 1650) contacts = true;
-            else continue;
+            else if (orange > 900) { meecalcSlot = slot; continue; }
+            else if (icon(slot, (r, g, b) -> r > 170 && g > 85 && b < 100) > 50
+                    && icon(slot, (r, g, b) -> r < 95 && g < 110 && b < 110) > 600) {
+                wetterSlot = slot;
+                continue;
+            } else continue;
             found++;
         }
         return found == 11 && camera && clock && contacts && settingsSlot >= 0 && gallerySlot >= 0 && browserSlot >= 0
@@ -196,7 +201,7 @@ abstract class DesktopChecks extends Instrumentation {
 
     int themeY(int y) { return Math.round(y * themeScaleY); }
 
-    private void returnToDrawer(String stage) throws Exception {
+    void returnToDrawer(String stage) throws Exception {
         settle();
         gesture(356, 350, 55, 350, 395);
         await(stage, () -> count(0, 75, 360, 718, PINK) > 14000);
@@ -299,7 +304,7 @@ abstract class DesktopChecks extends Instrumentation {
     }
 
     void tapLauncher(int slot) {
-        if (slot < 0 || slot >= 12) throw new AssertionError("launcher icon not found");
+        if (slot < 0 || slot >= 16) throw new AssertionError("launcher icon not found");
         int x = 49 + 87 * (slot % 4), y = iconY(slot);
         gesture(x, y, x, y, 55);
     }

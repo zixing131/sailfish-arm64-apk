@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 
 public final class QuickActivity extends Activity implements Choreographer.FrameCallback {
     static final String TAG = "SailfishQuick";
+    static final String ACTION_SOFTWARE = "org.sailfishos.nativequick.ACTION_SOFTWARE";
     // A recreated Activity can start before its predecessor has finished closing dconf and audio.
     private static final Semaphore sessionLease = new Semaphore(1);
     private NativeTouch touch;
@@ -47,7 +48,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private volatile long lastRelease;
     private long nextMove;
     private volatile boolean resumed;
-    private boolean askedCamera, pairedRequested;
+    private boolean askedCamera, pairedRequested, pendingSoftware;
     private volatile boolean focused;
     private volatile boolean closing;
     QuickSurface screen;
@@ -140,6 +141,23 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         }
         if (android.os.Build.VERSION.SDK_INT >= 33)
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::finish);
+        if (ACTION_SOFTWARE.equals(getIntent().getAction())) pendingSoftware = true;
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && ACTION_SOFTWARE.equals(intent.getAction())) {
+            pendingSoftware = true;
+            if (videoForeground()) {
+                pendingSoftware = false;
+                SoftwareDialog.show(this);
+            }
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (!SoftwareDialog.result(this, request, result, data)) super.onActivityResult(request, result, data);
     }
 
     @Override public void onResume() {
@@ -245,6 +263,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (hasFocus) applyBars();
         focused = hasFocus;
         if (pairedRequested && network != null) network.pairedDevices(videoForeground());
+        if (hasFocus && pendingSoftware && videoForeground()) {
+            pendingSoftware = false;
+            SoftwareDialog.show(this);
+        }
         if (!focused) {
             lastRelease = 0;
             if (camera != null) camera.pause();
