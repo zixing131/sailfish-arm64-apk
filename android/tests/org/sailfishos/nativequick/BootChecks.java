@@ -232,6 +232,14 @@ public final class BootChecks extends DesktopChecks {
             if (!execute(check, null, "alarmcheck").contains("SFOS_ALARM_CHECK=disabled-save-reload-delete"))
                 throw new AssertionError("private alarm not verified");
             report.putString("alarm", "disabled save, model reload and deletion verified");
+            var fileops = new ProcessBuilder(new File(dir, "ld-linux-aarch64.so.1").getPath(), "--inhibit-cache",
+                    new File(dir, "networkcheck").getPath(), "--fileops-test").directory(dir).redirectErrorStream(true);
+            fileops.environment().clear();
+            fileops.environment().putAll(env);
+            String fileopsOut = execute(fileops, null, "fileops-test");
+            if (!fileopsOut.contains("SFOS_FILEOPS_CHECK=on-demand-verified"))
+                throw new AssertionError("on-demand fileoperationsd not verified: " + fileopsOut);
+            report.putString("fileOperations", "on-demand D-Bus activation, owner PID, introspection and isolated Copy/Rename/Delete verified");
             if (transport != null) {
                 state();
                 NetworkChecks.run(getTargetContext(), session, report, transport);

@@ -5,6 +5,7 @@
 #include <QtCore/qdir.h>
 #include <QtDBus/qdbusargument.h>
 #include <QtDBus/qdbusconnection.h>
+#include <QtDBus/qdbusconnectioninterface.h>
 #include <QtDBus/qdbusmessage.h>
 #include <QtDBus/qdbusreply.h>
 #include <QtCore/qeventloop.h>
@@ -38,6 +39,64 @@ int main(int argc, char **argv) {
         const auto reply = QDBusConnection::sessionBus().call(request, QDBus::Block, 4000);
         if (reply.type() != QDBusMessage::ReplyMessage) return 20;
         puts("SFOS_BROWSER_REQUEST=sent");
+        return 0;
+    }
+    if (argc == 2 && QByteArray(argv[1]) == "--fileops-test" && qgetenv("SFOS_DEVICE_TESTS") == "1") {
+        qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + QDir::current().absoluteFilePath("user-bus").toUtf8());
+        auto bus = QDBusConnection::sessionBus();
+        const QString svc = "org.nemomobile.FileOperations";
+        if (!bus.isConnected() || bus.interface()->isServiceRegistered(svc).value()) return 30;
+        QDBusReply<QString> xml = bus.call(QDBusMessage::createMethodCall(svc, "/",
+                "org.freedesktop.DBus.Introspectable", "Introspect"), QDBus::Block, 5000);
+        if (!xml.isValid() || !xml.value().contains("org.nemomobile.FileOperations")
+                || !xml.value().contains("Copy") || !xml.value().contains("Rename") || !xml.value().contains("Delete"))
+            return 31;
+        const auto pid = bus.interface()->servicePid(svc);
+        if (!pid.isValid() || pid.value() == 0) return 32;
+        QFile cmdline(QString("/proc/%1/cmdline").arg(pid.value()));
+        if (!cmdline.open(QIODevice::ReadOnly) || !cmdline.readAll().contains("fileoperationsd")) return 33;
+        // Exercise real operations strictly inside an ephemeral session subdir, never host/user files.
+        QDir dir(QDir::current().absoluteFilePath("fileops-test"));
+        dir.removeRecursively();
+        if (!QDir::current().mkpath("fileops-test/dst")) return 34;
+        const QString src = dir.absoluteFilePath("a.txt");
+        QFile f(src);
+        if (!f.open(QIODevice::WriteOnly) || f.write("sfos") != 4) return 35;
+        f.close();
+        auto callOp = [&](const QString &method, const QVariantList &args) {
+            auto m = QDBusMessage::createMethodCall(svc, "/", svc, method);
+            m.setArguments(args);
+            QDBusReply<uint> r = bus.call(m, QDBus::Block, 4000);
+            return r.isValid() ? int(r.value()) : -1;
+        };
+        if (callOp("Copy", {QStringList{src}, dir.absoluteFilePath("dst")}) < 0) return 36;
+        const QString copied = dir.absoluteFilePath("dst/a.txt");
+        for (int i = 0; i < 40 && !QFile::exists(copied); ++i) {
+            QEventLoop loop;
+            QTimer::singleShot(25, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        QFile cf(copied);
+        if (!cf.open(QIODevice::ReadOnly) || cf.readAll() != "sfos") return 37;
+        cf.close();
+        const QString renamed = dir.absoluteFilePath("dst/b.txt");
+        if (callOp("Rename", {copied, renamed}) < 0) return 38;
+        for (int i = 0; i < 40 && !QFile::exists(renamed); ++i) {
+            QEventLoop loop;
+            QTimer::singleShot(25, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        if (!QFile::exists(renamed) || QFile::exists(copied)) return 39;
+        if (callOp("Delete", {QStringList{src, renamed}}) < 0) return 40;
+        for (int i = 0; i < 40 && (QFile::exists(src) || QFile::exists(renamed)); ++i) {
+            QEventLoop loop;
+            QTimer::singleShot(25, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        const bool deleted = !QFile::exists(src) && !QFile::exists(renamed);
+        dir.removeRecursively();
+        if (!deleted) return 41;
+        printf("SFOS_FILEOPS_CHECK=on-demand-verified pid=%u\n", pid.value());
         return 0;
     }
     if (argc != 1 || !configureNetwork()) return 1;

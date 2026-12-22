@@ -223,9 +223,8 @@ bool SessionBus::start() {
     const auto dir = QDir::current();
     for (const auto &binary : {"lipstick", "jolla-settings", "mce", "dbus-daemon"})
         if (!dependencies(binary)) return false;
-    // Only processes in this private app directory can reach the bus. No service activation.
+    // Only processes in this private app directory can reach the bus. Activation is limited to explicit session services.
     const QByteArray address = "unix:path=" + dir.absoluteFilePath("user-bus").toUtf8();
-    QFile config("user-bus.conf");
     QByteArray xml = "<busconfig><type>session</type><listen>" + address + "</listen>"
         "<auth>EXTERNAL</auth><policy context=\"default\"><allow own=\"org.sailfishos.NativeQuick\"/>"
         "<allow send_destination=\"org.freedesktop.DBus\"/><allow receive_sender=\"org.freedesktop.DBus\"/>"
@@ -240,7 +239,7 @@ bool SessionBus::start() {
             "<allow own=\"org.freedesktop.Telepathy.ChannelDispatcher\"/><allow own=\"org.freedesktop.Telepathy.Client.CommHistory\"/>"
             "<allow own=\"org.freedesktop.Telepathy.Client.qmlmessages\"/><allow own=\"org.nemomobile.CommHistory\"/>"
             "<allow own=\"org.nemomobile.AccountPresence\"/><allow own=\"org.nemomobile.MmsHandler\"/>"
-            "<allow own=\"org.ofono.SmartMessagingAgent\"/>"
+            "<allow own=\"org.ofono.SmartMessagingAgent\"/><allow own=\"org.nemomobile.FileOperations\"/>"
             "<allow own=\"org.nemomobile.voicecall\"/><allow own=\"com.jolla.voicecall.ui\"/><allow own=\"org.sailfishos.Messages\"/>"
             "<allow own=\"com.nokia.time\"/><allow own=\"com.nokia.voland\"/><allow own=\"com.nokia.profiled\"/>"
             "<allow own=\"org.freedesktop.Tracker3.Miner.Files\"/><allow own=\"com.jolla.contacts.ui\"/>"
@@ -252,18 +251,35 @@ bool SessionBus::start() {
             "<allow send_destination=\"*\"/><allow receive_sender=\"*\"/>"
             "<deny send_path=\"/com/nokia/time\" send_member=\"wall_clock_settings\"/></policy>");
     }
-    if (!config.open(QIODevice::WriteOnly) || config.write(xml) != xml.size() || !config.flush()) return false;
-    config.close();
-    auto startBus = [&](QProcess &process, const char *variable, const QByteArray &endpoint) {
+    const QByteArray deviceXml = xml;
+    if (qEnvironmentVariableIsSet("SFOS_DESKTOP") && dir.exists("fileoperationsd")) {
+        if (!dir.mkpath("dbus-services")) return false;
+        const auto serviceDir = dir.absoluteFilePath("dbus-services").toUtf8();
+        QFile svc(dir.absoluteFilePath("dbus-services/org.nemomobile.FileOperations.service"));
+        const QByteArray body = "[D-BUS Service]\nName=org.nemomobile.FileOperations\nExec="
+                + dir.absoluteFilePath("ld-linux-aarch64.so.1").toUtf8() + " --inhibit-cache "
+                + dir.absoluteFilePath("fileoperationsd").toUtf8() + "\n";
+        if (!svc.open(QIODevice::WriteOnly | QIODevice::Truncate) || svc.write(body) != body.size() || !svc.flush())
+            return false;
+        svc.close();
+        xml.replace("</busconfig>", "<servicedir>" + serviceDir + "</servicedir></busconfig>");
+    }
+    auto writeConfig = [](const QString &name, const QByteArray &data) {
+        QFile f(name);
+        return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(data) == data.size() && f.flush();
+    };
+    if (!writeConfig("user-bus.conf", xml)) return false;
+    if (qEnvironmentVariableIsSet("SFOS_DESKTOP") && !writeConfig("device-bus.conf", deviceXml)) return false;
+    auto startBus = [&](QProcess &process, const char *variable, const QString &configFile, const QByteArray &endpoint) {
+        if (!qputenv(variable, endpoint)) return false;
         process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         process.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
                       {"--inhibit-cache", dir.absoluteFilePath("dbus-daemon"), "--nofork", "--nopidfile",
-                       "--config-file=user-bus.conf", "--address=" + QString::fromUtf8(endpoint), "--print-address=1"});
-        if (!process.waitForReadyRead(5000) || !process.readLine().startsWith(endpoint)) return false;
-        return qputenv(variable, endpoint);
+                       "--config-file=" + configFile, "--address=" + QString::fromUtf8(endpoint), "--print-address=1"});
+        return process.waitForReadyRead(5000) && process.readLine().startsWith(endpoint);
     };
-    if (!startBus(daemon, "DBUS_SESSION_BUS_ADDRESS", address)) return false;
-    if (qEnvironmentVariableIsSet("SFOS_DESKTOP") && !startBus(system, "DBUS_SYSTEM_BUS_ADDRESS",
+    if (!startBus(daemon, "DBUS_SESSION_BUS_ADDRESS", "user-bus.conf", address)) return false;
+    if (qEnvironmentVariableIsSet("SFOS_DESKTOP") && !startBus(system, "DBUS_SYSTEM_BUS_ADDRESS", "device-bus.conf",
             "unix:path=" + dir.absoluteFilePath("device-bus").toUtf8())) return false;
     auto bus = QDBusConnection::sessionBus();
     if (!bus.isConnected() || !bus.registerService(name)) {
