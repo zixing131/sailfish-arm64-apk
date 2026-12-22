@@ -540,7 +540,8 @@ void configureCommands() {
             "                        width: parent.width\n"
             "                        text: storagePage.totalBytes > 0 ? (fmt(storagePage.usedBytes) + ' / ' + fmt(storagePage.totalBytes)) : '—'\n"
             "                        color: Theme.primaryColor\n"
-            "                        font.pixelSize: Theme.fontSizeMedium\n"
+            "                        font.pixelSize: Theme.fontSizeSmall\n"
+            "                        truncationMode: TruncationMode.Fade\n"
             "                    }\n"
             "                    Label {\n"
             "                        width: parent.width\n"
@@ -956,8 +957,10 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("HOME", dir.absoluteFilePath("gallery-test"));
     if (dir.exists("local-libs/" + binary))
         env.insert("LD_LIBRARY_PATH", env.value("LD_LIBRARY_PATH") + ":" + dir.absoluteFilePath("local-libs/" + binary));
-    if (localApps().contains(binary) && dir.exists("libsfosfs.so") && !env.contains("LD_PRELOAD"))
+    if ((localApps().contains(binary) || binary == "jolla-settings") && dir.exists("libsfosfs.so") && !env.contains("LD_PRELOAD"))
         env.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
+    if (binary == "harbour-musicfox" && dir.exists("usr/libexec/musicfox-daemon"))
+        env.insert("MUSICFOX_DAEMON", dir.absoluteFilePath("usr/libexec/musicfox-daemon"));
     env.insert("QT_IM_MODULE", "Maliit");
     env.insert("MALIIT_SERVER_ADDRESS", address);
     process.setProcessEnvironment(env);

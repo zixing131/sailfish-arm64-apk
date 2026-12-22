@@ -155,6 +155,12 @@ final class QuickRuntime {
                 var bin = Files.createDirectories(root.resolve("bin"));
                 Files.createSymbolicLink(bin.resolve("xdg-open"), root.resolve("xdg-open"));
             }
+            if (Files.exists(root.resolve("libmpris-qt5-qml-plugin.so"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                var mprisDir = Files.createDirectories(root.resolve("usr/lib64/qt5/qml/org/nemomobile/mpris"));
+                var mprisLink = mprisDir.resolve("libmpris-qt5-qml-plugin.so");
+                Files.deleteIfExists(mprisLink);
+                Files.createSymbolicLink(mprisLink, root.resolve("libmpris-qt5-qml-plugin.so"));
+            }
             if (Files.exists(root.resolve("invoker"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 var bin = Files.createDirectories(root.resolve("bin"));
                 Files.createSymbolicLink(bin.resolve("invoker"), root.resolve("invoker"));
@@ -295,8 +301,9 @@ final class QuickRuntime {
             env.put("DCONF_PROFILE", profile.getPath());
             env.put("XDG_DATA_DIRS", work + "/usr/share");
             env.put("GSETTINGS_SCHEMA_DIR", work + "/usr/share/glib-2.0/schemas");
-            env.put("QML2_IMPORT_PATH", work + "/usr/lib64/qt5/qml");
+            env.put("QML2_IMPORT_PATH", work + "/usr/lib64/qt5/qml:" + work);
             env.put("QT_PLUGIN_PATH", work + ":" + work + "/usr/lib64/qt5/plugins");
+            env.put("SSL_CERT_DIR", "/system/etc/security/cacerts");
             String locale = "zh_CN.UTF-8";
             if (daily) {
                 var localeFile = homePath.resolve(".local/share/sailfish-native/locale.conf");

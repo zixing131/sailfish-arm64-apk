@@ -4,11 +4,18 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static int raw_access(const char *path, int mode) {
+    static int (*real_fn)(const char *, int) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "access");
+    return real_fn ? real_fn(path, mode) : -1;
+}
 
 static const char *map_path(const char *path, char *buf, size_t sz) {
     if (!path || path[0] != '/') return path;
@@ -18,7 +25,16 @@ static const char *map_path(const char *path, char *buf, size_t sz) {
         int n = snprintf(buf, sz, "%s/ambience-wallpaper-tool", root);
         return (n > 0 && (size_t)n < sz) ? buf : path;
     }
+    if (strncmp(path, "/usr/local/bin/", 15) == 0) {
+        const char *name = path + 15;
+        if (name[0] && !strchr(name, '/')) {
+            int n = snprintf(buf, sz, "%s/usr/libexec/%s", root, name);
+            if (n > 0 && (size_t)n < sz && raw_access(buf, F_OK) == 0) return buf;
+        }
+        return path;
+    }
     if (strncmp(path, "/usr/share/", 11) != 0
+            && strncmp(path, "/usr/libexec/", 13) != 0
             && strncmp(path, "/usr/lib64/", 11) != 0
             && strncmp(path, "/usr/lib/", 9) != 0
             && strncmp(path, "/etc/ssu/", 9) != 0
@@ -91,11 +107,31 @@ int openat(int dirfd, const char *path, int flags, ...) {
     return real_fn(dirfd, p, flags);
 }
 
-int access(const char *path, int mode) {
-    static int (*real_fn)(const char *, int) = NULL;
-    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "access");
+int openat64(int dirfd, const char *path, int flags, ...) {
+    static int (*real_fn)(int, const char *, int, ...) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "openat64");
     char buf[PATH_MAX];
-    return real_fn(map_path(path, buf, sizeof(buf)), mode);
+    const char *p = map_path(path, buf, sizeof(buf));
+    if (flags & (O_CREAT | O_TMPFILE)) {
+        va_list ap;
+        va_start(ap, flags);
+        mode_t mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+        return real_fn(dirfd, p, flags, mode);
+    }
+    return real_fn(dirfd, p, flags);
+}
+
+int access(const char *path, int mode) {
+    char buf[PATH_MAX];
+    return raw_access(map_path(path, buf, sizeof(buf)), mode);
+}
+
+int faccessat(int dirfd, const char *path, int mode, int flags) {
+    static int (*real_fn)(int, const char *, int, int) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "faccessat");
+    char buf[PATH_MAX];
+    return real_fn(dirfd, map_path(path, buf, sizeof(buf)), mode, flags);
 }
 
 DIR *opendir(const char *path) {
@@ -112,11 +148,39 @@ int stat(const char *path, struct stat *st) {
     return real_fn(map_path(path, buf, sizeof(buf)), st);
 }
 
+int stat64(const char *path, struct stat64 *st) {
+    static int (*real_fn)(const char *, struct stat64 *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "stat64");
+    char buf[PATH_MAX];
+    return real_fn(map_path(path, buf, sizeof(buf)), st);
+}
+
 int lstat(const char *path, struct stat *st) {
     static int (*real_fn)(const char *, struct stat *) = NULL;
     if (!real_fn) real_fn = dlsym(RTLD_NEXT, "lstat");
     char buf[PATH_MAX];
     return real_fn(map_path(path, buf, sizeof(buf)), st);
+}
+
+int lstat64(const char *path, struct stat64 *st) {
+    static int (*real_fn)(const char *, struct stat64 *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "lstat64");
+    char buf[PATH_MAX];
+    return real_fn(map_path(path, buf, sizeof(buf)), st);
+}
+
+int fstatat(int dirfd, const char *path, struct stat *st, int flags) {
+    static int (*real_fn)(int, const char *, struct stat *, int) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "fstatat");
+    char buf[PATH_MAX];
+    return real_fn(dirfd, map_path(path, buf, sizeof(buf)), st, flags);
+}
+
+int fstatat64(int dirfd, const char *path, struct stat64 *st, int flags) {
+    static int (*real_fn)(int, const char *, struct stat64 *, int) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "fstatat64");
+    char buf[PATH_MAX];
+    return real_fn(dirfd, map_path(path, buf, sizeof(buf)), st, flags);
 }
 
 int __xstat(int ver, const char *path, struct stat *st) {
@@ -138,4 +202,69 @@ int __xstat64(int ver, const char *path, struct stat64 *st) {
     if (!real_fn) real_fn = dlsym(RTLD_NEXT, "__xstat64");
     char buf[PATH_MAX];
     return real_fn(ver, map_path(path, buf, sizeof(buf)), st);
+}
+
+int __lxstat64(int ver, const char *path, struct stat64 *st) {
+    static int (*real_fn)(int, const char *, struct stat64 *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "__lxstat64");
+    char buf[PATH_MAX];
+    return real_fn(ver, map_path(path, buf, sizeof(buf)), st);
+}
+
+int inotify_add_watch(int fd, const char *path, uint32_t mask) {
+    static int (*real_fn)(int, const char *, uint32_t) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "inotify_add_watch");
+    char buf[PATH_MAX];
+    return real_fn(fd, map_path(path, buf, sizeof(buf)), mask);
+}
+
+static int run_mapped_exec(const char *path, char *const argv[], char *const envp[], int use_path) {
+    static int (*real_execve)(const char *, char *const [], char *const []) = NULL;
+    static int (*real_execv)(const char *, char *const []) = NULL;
+    static int (*real_execvp)(const char *, char *const []) = NULL;
+    static int (*real_execvpe)(const char *, char *const [], char *const []) = NULL;
+    if (!real_execve) real_execve = dlsym(RTLD_NEXT, "execve");
+    if (!real_execv) real_execv = dlsym(RTLD_NEXT, "execv");
+    if (!real_execvp) real_execvp = dlsym(RTLD_NEXT, "execvp");
+    if (!real_execvpe) real_execvpe = dlsym(RTLD_NEXT, "execvpe");
+    char buf[PATH_MAX];
+    const char *p = map_path(path, buf, sizeof(buf));
+    const char *root = getenv("XDG_RUNTIME_DIR");
+    if (root && root[0] && p && strstr(p, "/ambience-wallpaper-tool")) {
+        char ld[PATH_MAX];
+        int n = snprintf(ld, sizeof(ld), "%s/ld-linux-aarch64.so.1", root);
+        if (n > 0 && (size_t)n < sizeof(ld)) {
+            size_t argc = 0;
+            while (argv[argc]) ++argc;
+            char **nargv = calloc(argc + 3, sizeof(char *));
+            if (nargv) {
+                nargv[0] = ld;
+                nargv[1] = "--inhibit-cache";
+                nargv[2] = (char *)p;
+                for (size_t i = 1; i < argc; ++i) nargv[i + 2] = argv[i];
+                nargv[argc + 2] = NULL;
+                int rc = envp ? real_execve(ld, nargv, envp) : real_execv(ld, nargv);
+                free(nargv);
+                return rc;
+            }
+        }
+    }
+    if (envp) return use_path ? real_execvpe(p, argv, envp) : real_execve(p, argv, envp);
+    return use_path ? real_execvp(p, argv) : real_execv(p, argv);
+}
+
+int execve(const char *path, char *const argv[], char *const envp[]) {
+    return run_mapped_exec(path, argv, envp, 0);
+}
+
+int execv(const char *path, char *const argv[]) {
+    return run_mapped_exec(path, argv, NULL, 0);
+}
+
+int execvp(const char *path, char *const argv[]) {
+    return run_mapped_exec(path, argv, NULL, 1);
+}
+
+int execvpe(const char *path, char *const argv[], char *const envp[]) {
+    return run_mapped_exec(path, argv, envp, 1);
 }

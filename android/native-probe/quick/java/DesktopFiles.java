@@ -287,6 +287,24 @@ final class DesktopFiles {
                 }
             }
         }
+        // Link bundled helper executables under usr/libexec/ (e.g. musicfox-daemon) and ensure +x.
+        Path srcLibexec = appRoot.resolve("usr/libexec");
+        if (Files.isDirectory(srcLibexec, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            try (var walk = Files.walk(srcLibexec)) {
+                for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
+                    if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    Path rel = appRoot.relativize(src);
+                    Path dst = root.resolve(rel);
+                    Files.createDirectories(dst.getParent());
+                    Files.deleteIfExists(dst);
+                    if (!Files.isSymbolicLink(src)) {
+                        try { android.system.Os.chmod(src.toString(), 0755); } catch (Throwable ignored) {}
+                    }
+                    if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                    else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
         // Locate highest-resolution icon for Silica theme lookup.
         Path icon = null;
         String iconBase = info.iconName.isEmpty() ? info.app : info.iconName;
@@ -337,6 +355,7 @@ final class DesktopFiles {
                             || name.startsWith("usr/share/translations/")
                             || name.startsWith("usr/share/sailfish-utilities/")
                             || name.startsWith("usr/share/jolla/ambienced/")
+                            || name.startsWith("usr/lib64/qt5/qml/org/nemomobile/mpris/")
                             || name.equals("usr/share/zoneinfo/iso3166.tab")
                             || name.equals("usr/share/zoneinfo/zone.tab")
                             || name.equals("usr/share/zoneinfo/zone1970.tab")

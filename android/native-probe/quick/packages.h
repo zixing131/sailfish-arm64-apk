@@ -560,8 +560,8 @@ class InstalledApps final : public QDBusVirtualObject {
             if (rel.isEmpty() || rel == "." || rel.contains("..") || rel.contains('\\')) continue;
             const quint32 kind = mode & 0170000;
             if (kind == 0040000) continue;
-            if (!(rel.startsWith("usr/bin/") || rel.startsWith("usr/lib64/") || rel.startsWith("usr/lib/")
-                  || rel.startsWith("usr/share/"))) continue;
+            if (!(rel.startsWith("usr/bin/") || rel.startsWith("usr/libexec/") || rel.startsWith("usr/lib64/")
+                  || rel.startsWith("usr/lib/") || rel.startsWith("usr/share/"))) continue;
 
             const QString dstPath = stageRoot + "/" + rel;
             QDir().mkpath(QFileInfo(dstPath).absolutePath());
@@ -579,10 +579,11 @@ class InstalledApps final : public QDBusVirtualObject {
             }
             if (kind != 0100000) continue;
             const bool isBin = rel.startsWith("usr/bin/") && rel.indexOf('/', 8) < 0;
+            const bool isLibexec = rel.startsWith("usr/libexec/");
             const bool isLib = rel.startsWith("usr/lib64/") || rel.startsWith("usr/lib/");
             const bool isElf = size >= 64 && cpio[data] == 0x7f && cpio[data + 1] == 'E'
                             && cpio[data + 2] == 'L' && cpio[data + 3] == 'F';
-            if ((isBin || isLib) && isElf) {
+            if ((isBin || isLibexec || isLib) && isElf) {
                 const int mach = uchar(cpio[data + 18]) | (uchar(cpio[data + 19]) << 8);
                 if (cpio[data + 4] != 2 || cpio[data + 5] != 1 || mach != 183) {
                     err = "Non-ARM64 ELF: " + rel;
@@ -596,7 +597,7 @@ class InstalledApps final : public QDBusVirtualObject {
                 return false;
             }
             out.close();
-            if (isBin || isLib || (mode & 0111)) ::chmod(dstPath.toUtf8().constData(), 0755);
+            if (isBin || isLibexec || isLib || (mode & 0111)) ::chmod(dstPath.toUtf8().constData(), 0755);
             if (isBin && isElf) bins.append(rel.mid(8));
             if (rel.startsWith("usr/share/applications/") && rel.endsWith(".desktop") && rel.indexOf('/', 23) < 0)
                 desktops.append(rel.mid(23, rel.size() - 23 - 8));
@@ -956,6 +957,20 @@ class InstalledApps final : public QDBusVirtualObject {
                     QFile::remove(dst);
                     ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
                 }
+            }
+        }
+        // 2b. Bind bundled helper executables under usr/libexec/ (e.g. musicfox-daemon) and ensure +x.
+        const QString srcLibexec = appRoot + "/usr/libexec";
+        if (QDir(srcLibexec).exists()) {
+            QDirIterator it(srcLibexec, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QString src = it.next();
+                const QString rel = QDir(appRoot).relativeFilePath(src);
+                const QString dst = work + "/" + rel;
+                QDir().mkpath(QFileInfo(dst).absolutePath());
+                QFile::remove(dst);
+                if (!QFileInfo(src).isSymLink()) ::chmod(src.toUtf8().constData(), 0755);
+                ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
             }
         }
         // 3. Bind icon into Silica theme directory.

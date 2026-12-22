@@ -46,6 +46,11 @@ struct PathMap {
         const auto path = QDir::cleanPath(file);
         if (path == "/usr/bin/invoker") return root + "/bin/invoker";
         if (path == "/usr/libexec/ambience-wallpaper-tool") return root + "/ambience-wallpaper-tool";
+        if (path.startsWith("/usr/libexec/")) return root + path;
+        if (path.startsWith("/usr/local/bin/")) {
+            const QString cand = root + "/usr/libexec/" + path.mid(15);
+            if (!path.mid(15).contains('/') && QFileInfo::exists(cand)) return cand;
+        }
         if (path.startsWith("/usr/share/") || path.startsWith("/usr/lib64/qt5/")
                 || path.startsWith("/usr/lib64/maliit/"))
             return root + path;

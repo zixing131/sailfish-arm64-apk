@@ -436,8 +436,8 @@ final class LocalRpm {
                 throw new IOException("非法的 RPM 文件路径: " + rawName);
             int kind = mode & 0170000;
             if (kind == 0040000) continue; // directory
-            if (!(rel.startsWith("usr/bin/") || rel.startsWith("usr/lib64/") || rel.startsWith("usr/lib/")
-                    || rel.startsWith("usr/share/"))) continue;
+            if (!(rel.startsWith("usr/bin/") || rel.startsWith("usr/libexec/") || rel.startsWith("usr/lib64/")
+                    || rel.startsWith("usr/lib/") || rel.startsWith("usr/share/"))) continue;
 
             Path target = root.resolve(rel).normalize();
             if (!target.startsWith(root)) throw new IOException("RPM 文件路径越界: " + rawName);
@@ -461,10 +461,11 @@ final class LocalRpm {
             if (kind != 0100000) continue;
 
             boolean isBin = rel.startsWith("usr/bin/") && rel.indexOf('/', "usr/bin/".length()) < 0;
+            boolean isLibexec = rel.startsWith("usr/libexec/");
             boolean isLib = rel.startsWith("usr/lib64/") || rel.startsWith("usr/lib/");
             boolean isElf = size >= 64 && cpio[data] == 0x7f && cpio[data + 1] == 'E'
                     && cpio[data + 2] == 'L' && cpio[data + 3] == 'F';
-            if ((isBin || isLib) && isElf) {
+            if ((isBin || isLibexec || isLib) && isElf) {
                 int machine = (cpio[data + 18] & 0xff) | ((cpio[data + 19] & 0xff) << 8);
                 if (cpio[data + 4] != 2 || cpio[data + 5] != 1 || machine != 183)
                     throw new IOException("RPM 包含非 ARM64 可执行文件: " + rel);
@@ -472,7 +473,7 @@ final class LocalRpm {
             try (var out = Files.newOutputStream(target, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
                 out.write(cpio, data, size);
             }
-            if (isBin || isLib || (mode & 0111) != 0) target.toFile().setExecutable(true, false);
+            if (isBin || isLibexec || isLib || (mode & 0111) != 0) target.toFile().setExecutable(true, false);
             if (isBin && isElf) bins.add(rel.substring("usr/bin/".length()));
             if (rel.startsWith("usr/share/applications/") && rel.endsWith(".desktop")
                     && rel.indexOf('/', "usr/share/applications/".length()) < 0) {
