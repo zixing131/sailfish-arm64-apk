@@ -20,7 +20,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     private ByteBuffer desktop;
     private int textureHeight, packing, uploadType;
     private final long[] intervals = new long[600];
-    private long last, draws;
+    private long last, draws, queued;
     private int count;
 
     private final QuickFrame.Trace trace;
@@ -56,6 +56,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     void publishDesktop(ByteBuffer pixels, int format) {
         // The writer only reuses the previous slot after this lock is released and we send the next request.
         synchronized (current) {
+            if (trace != null) queued = System.nanoTime();
             desktop = pixels;
             packing = format;
             visible = upload = true;
@@ -156,6 +157,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
 
     @Override public void onDrawFrame(GL10 gl) {
         glClear(GL_COLOR_BUFFER_BIT);
+        long published = 0, sample = 0, submit = 0;
         if (trace != null) trace.damage = "";
         synchronized (current) {
             if (size == 0 && desktop == null) return;
@@ -179,7 +181,12 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                         Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD format=" + packing + " size=" + canvasWidth + "x" + h
                                 + " bytes=" + canvasWidth * h * (rgb565 ? 2 : 4));
                     }
-                    if (trace != null && desktop != null) trace.sample(desktop, packing, canvasWidth, h, System.nanoTime());
+                    if (trace != null && desktop != null) {
+                        published = queued;
+                        sample = System.nanoTime();
+                        trace.sample(desktop, packing, canvasWidth, h, sample);
+                        submit = System.nanoTime();
+                    }
                     long begin = measureUploads ? System.nanoTime() : 0;
                     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, canvasWidth, h, format, type, desktop == null ? layer : desktop);
                     if (begin != 0) Log.i(QuickActivity.TAG, "SFOS_UPLOAD_NS=" + (System.nanoTime() - begin) + " rows=" + h);
@@ -194,7 +201,8 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         long now = System.nanoTime();
         // GLSurfaceView can redraw a cached texture without a new Wayland upload.
         if (trace != null) Log.i(QuickActivity.TAG, "SFOS_DRAW=" + now + " content=" + trace.full
-                + " body=" + trace.body + " center=" + trace.center + trace.damage);
+                + " body=" + trace.body + " center=" + trace.center + trace.damage
+                + " queued=" + published + " sample=" + sample + " submit=" + submit);
         if (last != 0) intervals[count++] = now - last;
         last = now;
         draws++;

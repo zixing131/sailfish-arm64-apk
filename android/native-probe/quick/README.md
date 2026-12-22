@@ -34,6 +34,8 @@ python3 android/native-probe/quick/session-kit.py /path/to/sailfishos-vince-rele
 ```sh
 python3 android/native-probe/quick/prepare.py /path/to/sailfishos-vince-release-5.2.0.22-devel-20261030.zip android/.probe-build/desktop
 python3 android/native-probe/quick/session-kit.py --desktop /path/to/sailfishos-vince-release-5.2.0.22-devel-20261030.zip android/.probe-build/desktop
+# 可选：在已验证的一加 13 平台使用 Adreno 830，跳过此行保留软件绘制。
+python3 android/native-probe/quick/gpu-kit.py android/.probe-build/desktop
 bash android/native-probe/quick/build.sh android/.probe-build/desktop
 python3 android/build-probe.py --quick android/.probe-build/desktop
 adb install -r android/.probe-build/sailfish-native-desktop.apk
@@ -46,7 +48,7 @@ adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick
 2. 原版 Lipstick 在私有 Wayland 输出上运行，另建 `sfos-desktop` 供旗鱼应用连接。启动向导按原版完成状态运行，不写入向导的完成文件。用户配置在 APK 私有 `files` 下保留，活动结束时清理本次缓存目录。
 3. QML、主题和翻译来自锁定的 Vince 镜像，Qt 插件仅从安装器的只读目录加载。适配层把资源目录、应用命令、启动通知、共享内存临时文件和设备状态 socket 指向本次会话。每次会话需要解包约 124 MiB 数据。内层 `desktop.zip` 对已压缩的 JPEG 和 PNG 直接存储，减少启动时的解压开销；更新制备脚本后需重新生成资源包才会生效。
 4. 私有会话只按固定标识启动原版 `jolla-settings`、`jolla-clock`、`jolla-gallery`、`jolla-camera`、`jolla-contacts`、`sailfish-tutorial`、`silicacomponentgallery-qt5`、`store-client`、`voicecall-ui`、`jolla-messages` 和 `sailfish-browser`，不执行外部命令或参数。每个程序有独立的加载器链接，便于桌面按进程匹配窗口。它们共享 APK 私有身份，不具备原机 Sailjail 的逐应用隔离，不支持安装任意第三方程序。主屏使用自带的 5.2 背景，图标使用 `z2.0`，控件尺寸按可用宽高调整。屏幕两边中央区域留给旗鱼手势，Android 的 Home 切到后台，Back 退出。
-5. 原版桌面目前由原生 ARM64 Mesa llvmpipe 绘制。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。两端都完成映射后立即删除帧文件的目录项。按下或抬起后 120 ms 内首次提交不同画面时，或连续 40 ms 以上没有内容变化后提交新画面时，合成器唤醒 Android 请求缓冲槽。设备支持当前分辨率下的 90 Hz 时，桌面窗口请求该刷新率，实际调度仍由 Android 决定。仅取帧的请求使用操作码 5，不重复触发动画回调；遇到输入或正常刷新时优先处理原请求。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
+5. 可选 GPU 套件在 Android 12 以上、`Build.SOC_MODEL` 为 `SM8750` 的手机上给原版 Lipstick 和应用使用 ANGLE 的 Wayland EGL 后端，经 Vulkan 和 Turnip 绘制。只在一加 13 上验过。`MESA_VK_WSI_DEBUG=sw` 选择共享内存呈现，匹配两个合成器的 `wl_shm`，不代表 Vulkan 在 CPU 上执行，也不是零拷贝。Gecko 115 在创建独立网页表面时出现过进程崩溃，因此浏览器单独保留 Mesa llvmpipe；未带套件和其他芯片也用 llvmpipe。双缓冲共享内存只在新提交时上传纹理，保留 RGB565 和 BGRA 布局，由 Android GPU 显示。两端都完成映射后立即删除帧文件的目录项。按下或抬起后 120 ms 内首次提交不同画面时，或连续 40 ms 以上没有内容变化后提交新画面时，合成器唤醒 Android 请求缓冲槽。设备支持当前分辨率下的 90 Hz 时，桌面窗口请求该刷新率，实际调度仍由 Android 决定。仅取帧的请求使用操作码 5，不重复触发动画回调；遇到输入或正常刷新时优先处理原请求。`SFOS_LIPSTICK_SURFACE` 和 `SFOS_NATIVE_DESKTOP_FRAME` 是传输状态，不代表桌面可交互，必须另测锁屏、应用列表、设置和恢复。不要将图元测试的帧时间作为桌面实测数据。
 
 ### 原版浏览器
 
@@ -170,6 +172,12 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --test-profi
 adb install -r android/.probe-build/sailfish-native-profile.apk
 python3 android/native-probe/quick/test-device.py SERIAL android/.probe-build/rounds
 ```
+
+### 验证 Adreno 渲染
+
+GPU 套件按 SHA-256 固定 Electron 41.0.0 的 ARM64 ANGLE、Mesa for Android Container 的 Turnip 27.0.0-devel-20261129-r1、Debian 13 ARM64 Vulkan 加载器及其依赖。只抽取所需库和头文件，不执行安装脚本。`build.sh` 用 `CC` 编译 EGL 适配库和测试程序（默认 `aarch64-linux-gnu-gcc`，Clang 交叉构建时另设 `CC=clang`）。跨机构建还要取回 `lib/libangle-wayland.so` 和 `tools/gpucheck`。GPU 套件内的软件渲染库与原套件相同。
+
+运行下文无窗口检查。`gpucheck` 仅在 GPU 版 `--boot-test` 打包，选择物理 GPU，清除两种颜色、等待栅栏、读回并逐像素比较。`BootChecks` 另外核对首次成功交换 EGL 缓冲的进程号与实际 Lipstick 表面所有者一致，且 `GL_RENDERER` 含 ANGLE、Vulkan、Adreno。只有 Android 的 `GPU=...` 日志或 Vulkan 枚举成功都不算桌面 GPU 通过。
 
 ### 显示设置与手势
 

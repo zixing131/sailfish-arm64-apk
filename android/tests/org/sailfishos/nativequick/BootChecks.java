@@ -32,7 +32,7 @@ public final class BootChecks extends DesktopChecks {
     private ByteBuffer[] slots;
     private DataInputStream in;
     private OutputStream out;
-    private volatile String captureSize, themeRatio;
+    private volatile String captureSize, themeRatio, lipstickPid, gpuPid;
     private volatile boolean wizard, wizardExited, components, tutorial, store, services, ofono, registry;
     private int frames;
     private String transport;
@@ -125,6 +125,23 @@ public final class BootChecks extends DesktopChecks {
                 || new File(home, ".jolla-startupwizard-usersession-done").isFile();
     }
 
+    private void checkGpu(ProcessBuilder session) throws Exception {
+        var dir = session.directory();
+        var driver = new File(dir, "libvulkan_freedreno.so");
+        var executable = new File(dir, "gpucheck");
+        if (!session.environment().containsKey("SFOS_GPU")) return;
+        if (!driver.isFile() || !executable.isFile()) throw new AssertionError("incomplete GPU test kit");
+        session.environment().put("SFOS_DEVICE_TESTS", "1");
+        var probe = new ProcessBuilder(new File(dir, "ld-linux-aarch64.so.1").getPath(), "--inhibit-cache",
+                executable.getPath()).directory(dir).redirectErrorStream(true);
+        probe.environment().clear();
+        probe.environment().putAll(session.environment());
+        String output = execute(probe, null, "gpucheck");
+        if (!output.contains("SFOS_GPU_CHECK=clear-readback") || !output.contains("SFOS_GPU_DEVICE="))
+            throw new AssertionError("GPU readback not confirmed");
+        report.putString("vulkan", output.trim());
+    }
+
     private void check(ProcessBuilder session) throws Exception {
         boolean firstStart = !setupDone();
         var child = session.start();
@@ -135,7 +152,12 @@ public final class BootChecks extends DesktopChecks {
             new Thread(() -> {
                 try (var lines = new BufferedReader(new InputStreamReader(child.getErrorStream()))) {
                     for (String line; (line = lines.readLine()) != null;) {
-                        if (line.startsWith("SFOS_SESSION_ERROR=") || line.startsWith("SFOS_SERVICES=")
+                        if (line.startsWith("SFOS_GPU_SWAP pid=") && line.contains(" renderer=ANGLE ")
+                                && line.contains("Vulkan") && line.contains("Adreno") && gpuPid == null)
+                            gpuPid = line.substring(line.indexOf("pid=") + 4, line.indexOf(" renderer="));
+                        if (line.startsWith("SFOS_GPU_SWAP ") || line.startsWith("SFOS_APP_EXIT=")
+                                || line.contains("error while loading shared libraries") || line.contains("Wayland client exited")
+                                || line.startsWith("SFOS_SESSION_ERROR=") || line.startsWith("SFOS_SERVICES=")
                                 || line.startsWith("SFOS_CONTACTS_INIT_ERROR=") || line.startsWith("SFOS_SERVICE_FAILED=")
                                 || line.equals("SFOS_COMMUNICATIONS=ready")
                                 || line.startsWith("SFOS_KEYGUARD=") || line.startsWith("SFOS_DCONF="))
@@ -146,8 +168,10 @@ public final class BootChecks extends DesktopChecks {
                         if (store && line.equals("SFOS_INSTALLED_APPS=11")) registry = true;
                         if (line.startsWith("SFOS_THEME /desktop/sailfish/silica/theme_pixel_ratio="))
                             themeRatio = line.substring(line.indexOf('=') + 1);
-                        if (line.startsWith("SFOS_LIPSTICK_SURFACE ") && line.contains(" size="))
+                        if (line.startsWith("SFOS_LIPSTICK_SURFACE pid=") && line.contains(" size=")) {
+                            lipstickPid = line.substring(line.indexOf("pid=") + 4, line.indexOf(" size="));
                             captureSize = line.substring(line.indexOf(" size=") + 6);
+                        }
                         if (line.equals("SFOS_APP_START=jolla-startupwizard")) wizard = true;
                         if (line.equals("SFOS_WIZARD_EXIT=0")) wizardExited = true;
                         if (line.equals("SFOS_APP_START=silicacomponentgallery-qt5")) components = true;
@@ -158,6 +182,10 @@ public final class BootChecks extends DesktopChecks {
             in = new DataInputStream(child.getInputStream());
             out = child.getOutputStream();
             await("firstFrameMs", () -> captureSize != null && services && ofono);
+            if (session.environment().containsKey("SFOS_GPU")) {
+                await("gpuSwapMs", () -> lipstickPid.equals(gpuPid));
+                report.putString("renderer", "Lipstick pid=" + lipstickPid + " ANGLE Vulkan Adreno swap verified");
+            }
             report.putString("captureSize", captureSize);
             report.putString("themeRatio", themeRatio);
             if (!captureSize.equals(sampler.width + "x" + sampler.height)
@@ -225,6 +253,7 @@ public final class BootChecks extends DesktopChecks {
             var isolated = Files.createDirectory(work.toPath().resolve("alarm-test"));
             android.system.Os.chmod(isolated.toString(), 0700);
             var session = QuickRuntime.prepare(context, isolated.toFile(), true);
+            checkGpu(session);
             var env = session.environment();
             var dir = session.directory();
             var display = context.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);

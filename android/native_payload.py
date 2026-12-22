@@ -231,6 +231,10 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
                      'libsfosshm.so', 'libqwayland-generic.so', 'libQt5Compositor.so.5'):
             if not (quick / 'lib' / name).is_file():
                 raise ValueError(f'incomplete Qt kit: missing {name}')
+        gpu = ('libangle-egl.so', 'libangle-gles.so', 'libangle-wayland.so', 'libvulkan_freedreno.so', 'libvulkan.so.1')
+        drivers = [name for name in gpu if (quick / 'lib' / name).is_file()]
+        if drivers and len(drivers) != len(gpu):
+            raise ValueError('incomplete ANGLE kit: run gpu-kit.py and rebuild with build.sh')
         files = ((p.name, p.read_bytes()) for p in sorted((quick / 'lib').iterdir()))
         apk.write(src / 'Main.qml', 'assets/Main.qml')
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
@@ -304,9 +308,12 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.writestr('lib/arm64-v8a/libsf_' + name + '.so', binary, zipfile.ZIP_DEFLATED)
 
     if runtime:
-        # These three objects share GLIBC_PRIVATE symbols and must come from one build.
+        # These objects share GLIBC_PRIVATE symbols and must come from one build.
+        objects = ('lib/ld-linux-aarch64.so.1', 'lib64/libc.so.6', 'lib64/libm.so.6')
+        if quick and (quick / 'lib/libvulkan_freedreno.so').is_file():
+            objects += ('lib64/libdl.so.2', 'lib64/libpthread.so.0')
         with runtime as package:
-            for key in ('lib/ld-linux-aarch64.so.1', 'lib64/libc.so.6', 'lib64/libm.so.6'):
+            for key in objects:
                 if not quick:
                     libraries.pop(key)
                 name = PurePosixPath(key).name

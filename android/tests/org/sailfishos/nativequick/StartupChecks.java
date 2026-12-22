@@ -208,8 +208,14 @@ abstract class DesktopChecks extends Instrumentation {
         probe.environment().clear();
         probe.environment().putAll(session.environment());
         probe.environment().put("SFOS_DEVICE_TESTS", "1");
-        if (!execute(probe, null, "browsercheck").contains("SFOS_BROWSER_REQUEST=sent"))
-            throw new AssertionError("browser did not accept the page");
+        // The windowless compositor must keep sending frame callbacks while Gecko handles openUrl.
+        var request = new java.util.concurrent.FutureTask<>(() -> execute(probe, null, "browsercheck"));
+        new Thread(request, "BrowserCheck").start();
+        try {
+            await("browser request", request::isDone);
+            if (!request.get().contains("SFOS_BROWSER_REQUEST=sent"))
+                throw new AssertionError("browser did not accept the page");
+        } finally { request.cancel(true); }
         Pixel green = (r, g, b) -> r < 50 && g > 160 && b < 100;
         Pixel violet = (r, g, b) -> r > 120 && g < 80 && b > 200;
         await("browser content", () -> count(36, 185, 152, 398, green) > 17000 && count(208, 185, 324, 398, violet) > 17000);

@@ -443,7 +443,9 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
     env.insert("QT_QPA_PLATFORM", "wayland-egl");
     env.insert("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "wayland-egl");
     env.insert("EGL_PLATFORM", "wayland");
-    env.insert("LIBGL_ALWAYS_SOFTWARE", "1");
+    if (desktop && env.value("SFOS_GPU") == "1")
+        env.insert("LD_LIBRARY_PATH", QDir::current().absoluteFilePath("gpu") + ":" + QDir::currentPath());
+    else env.insert("LIBGL_ALWAYS_SOFTWARE", "1");
     env.insert("LIBGL_DRIVERS_PATH", QDir::currentPath());
     env.insert("LP_NUM_THREADS", desktop ? "4" : "2");
     env.insert("QSG_RENDER_LOOP", "basic");
@@ -519,6 +521,13 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("AG_SERVICES", dir.absoluteFilePath("usr/share/accounts/services"));
     }
     if (binary == "sailfish-browser") {
+        // Gecko 115 crashes while opening its separate web surface with the ANGLE Wayland backend.
+        if (env.contains("SFOS_GPU")) {
+            env.remove("SFOS_GPU");
+            env.insert("LD_LIBRARY_PATH", dir.absolutePath());
+            env.insert("LIBGL_ALWAYS_SOFTWARE", "1");
+            env.insert("mesa_glthread", "true");
+        }
         env.insert("GRE_HOME", dir.absolutePath());
         env.insert("MOZILLA_FIVE_HOME", dir.absolutePath());
         env.insert("XRE_LIBXPCOM_PATH", dir.absoluteFilePath("libxul.so"));

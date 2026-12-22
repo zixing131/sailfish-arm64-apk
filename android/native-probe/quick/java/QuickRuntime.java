@@ -116,7 +116,26 @@ final class QuickRuntime {
         env.put("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "sfos-shm");
         if (desktop) {
             env.put("SFOS_DESKTOP", "1");
-            env.put("mesa_glthread", "true");
+            if (android.os.Build.VERSION.SDK_INT >= 31 && "SM8750".equals(android.os.Build.SOC_MODEL)
+                    && new File(work, "libangle-wayland.so").isFile()) {
+                var root = work.toPath();
+                var gpu = Files.createDirectory(root.resolve("gpu"));
+                // Qt links versioned libraries. ANGLE itself opens the unversioned companions.
+                Files.createSymbolicLink(gpu.resolve("libGLESv2.so.2"), root.resolve("libangle-gles.so"));
+                Files.createSymbolicLink(gpu.resolve("libGLESv2.so"), root.resolve("libangle-gles.so"));
+                Files.createSymbolicLink(gpu.resolve("libEGL.so.1"), root.resolve("libangle-wayland.so"));
+                Files.createSymbolicLink(gpu.resolve("libEGL.so"), root.resolve("libangle-egl.so"));
+                Files.createSymbolicLink(gpu.resolve("libvulkan.so.1"), root.resolve("libvulkan.so.1"));
+                var manifest = root.resolve("freedreno.json");
+                Files.write(manifest, ("{\"file_format_version\":\"1.0.1\",\"ICD\":{\"library_path\":\"./libvulkan_freedreno.so\","
+                        + "\"api_version\":\"1.4.368\"}}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                env.put("VK_DRIVER_FILES", manifest.toString());
+                env.put("ANGLE_DEFAULT_PLATFORM", "vulkan");
+                env.put("XDG_SESSION_TYPE", "wayland");
+                // Lipstick and the outer compositor advertise wl_shm, not linux-dmabuf.
+                env.put("MESA_VK_WSI_DEBUG", "sw");
+                env.put("SFOS_GPU", "1");
+            } else env.put("mesa_glthread", "true");
             // NativeTouch already coalesces moves before Wayland delivery.
             env.put("QML_NO_TOUCH_COMPRESSION", "1");
             env.put("HOME", context.getFilesDir().getPath());

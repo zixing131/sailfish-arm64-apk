@@ -14,6 +14,12 @@ if [[ $(uname -m) != aarch64 ]]; then runner=("${QEMU_AARCH64:-qemu-aarch64}"); 
     "${includes[@]}" "$source_dir/shm.cpp" -o "$kit/shm.moc"
 "${cxx[@]}" -shared -Wl,-z,defs -I"$kit" "$source_dir/shm.cpp" "${common[@]}" -l:libGLESv2.so.2 -o "$kit/lib/libsfosshm.so"
 if [[ -f $kit/desktop.zip ]]; then
+    if [[ -f $kit/lib/libvulkan_freedreno.so ]]; then
+        cc=("${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -std=c11 -O2 -Wall -Wextra -I"$kit/include" -L"$kit/lib" -Wl,-z,max-page-size=16384)
+        "${cc[@]}" -fPIC -shared -Wl,-z,defs,-soname,libEGL.so.1 "$source_dir/angle-wayland.c" \
+            -l:libangle-egl.so -l:libangle-gles.so -o "$kit/lib/libangle-wayland.so"
+        "${cc[@]}" -fPIE -pie "$source_dir/gpucheck.c" -l:libvulkan.so.1 -o "$kit/tools/gpucheck"
+    fi
     "${cxx[@]}" -shared -Wl,-z,defs,-soname,libnss_sfos.so.2 "$source_dir/resolver.cpp" -o "$kit/lib/libnss_sfos.so.2"
     "${cxx[@]}" -shared -Wl,-z,defs -pthread "$source_dir/contacts-ipc.cpp" -o "$kit/lib/libsfoscontacts.so"
     "${cxx[@]}" -pie -I"$qt/QtNetwork" -I"$qt/QtDBus" "$source_dir/bluez-test.cpp" \

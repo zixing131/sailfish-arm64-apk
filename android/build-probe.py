@@ -289,6 +289,8 @@ def main():
             add_native(apk, args.vince, src, verify_elf, deb_payload(runtime) if runtime else None, args.quick)
             if args.device_tests or args.boot_test:
                 checks = ('networkcheck', 'alarmcheck') if args.boot_test else ('networkcheck', 'cameracheck', 'gallerycheck', 'contactscheck', 'audiocheck')
+                if args.boot_test and (args.quick / 'lib/libangle-wayland.so').is_file():
+                    checks += ('gpucheck',)
                 for check in checks:
                     binary = (args.quick / 'tools' / check).read_bytes()
                     verify_elf(binary, check)
