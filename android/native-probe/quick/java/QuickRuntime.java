@@ -142,6 +142,10 @@ final class QuickRuntime {
                 var bin = Files.createDirectories(root.resolve("bin"));
                 Files.createSymbolicLink(bin.resolve("rpm"), root.resolve("rpm"));
             }
+            if (Files.exists(root.resolve("xdg-open"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                var bin = Files.createDirectories(root.resolve("bin"));
+                Files.createSymbolicLink(bin.resolve("xdg-open"), root.resolve("xdg-open"));
+            }
             boolean daily = "org.sailfishos.nativedesktop".equals(context.getPackageName()) && !QuickActivity.deviceChecks;
             var homePath = context.getFilesDir().toPath();
             var rng = new java.security.SecureRandom();

@@ -785,6 +785,11 @@ class InstalledApps final : public QDBusVirtualObject {
             const QString qml2 = "usr/share/" + appId + "/qml/main.qml";
             if (QFileInfo(stageRoot + "/" + qml1).isFile()) { mode = "qml"; execTarget = qml1; }
             else if (QFileInfo(stageRoot + "/" + qml2).isFile()) { mode = "qml"; execTarget = qml2; }
+            else {
+                const QString qmlDir = stageRoot + "/usr/share/" + appId + "/qml";
+                const auto qmls = QDir(qmlDir).entryList({"*.qml"}, QDir::Files);
+                if (!qmls.isEmpty()) { mode = "qml"; execTarget = "usr/share/" + appId + "/qml/" + qmls.first(); }
+            }
         }
         if (mode.isEmpty()) {
             QDir(stage).removeRecursively();
@@ -884,6 +889,10 @@ class InstalledApps final : public QDBusVirtualObject {
                 const QString dst = dstLib + "/" + fi.fileName();
                 QFile::remove(dst);
                 ::symlink(fi.absoluteFilePath().toUtf8().constData(), dst.toUtf8().constData());
+                if (fi.fileName().contains(".so") && !QFileInfo::exists(work + "/" + fi.fileName())) {
+                    QFile::remove(work + "/" + fi.fileName());
+                    ::symlink(fi.absoluteFilePath().toUtf8().constData(), (work + "/" + fi.fileName()).toUtf8().constData());
+                }
             }
             for (const QString &sub : {"qt5/qml", "qt5/plugins"}) {
                 const QString srcQt = srcLib + "/" + sub;
@@ -1185,7 +1194,7 @@ public:
                             }
                             const auto &dp = repoByName[depPlan[*idx]];
                             auto *reply = net.get(makeRequest(dp.baseUrl + dp.href + dp.query, dp.useStoreAuth));
-                            connect(reply, &QNetworkReply::finished, this, [this, reply, rpms, idx, nextDep]() {
+                            connect(reply, &QNetworkReply::finished, this, [reply, rpms, idx, nextDep]() {
                                 reply->deleteLater();
                                 if (reply->error() == QNetworkReply::NoError) {
                                     const QByteArray body = reply->readAll();

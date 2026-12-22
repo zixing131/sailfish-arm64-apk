@@ -25,6 +25,7 @@
 #endif
 #include <QtCore/qregularexpression.h>
 #include <cstdio>
+#include <unistd.h>
 
 namespace {
 constexpr int width = 360, height = 56;
@@ -491,6 +492,37 @@ int runClient() {
 }
 
 #ifdef SFOS_SESSION
+int runXdgOpen(const QString &target) {
+    const QString arg = target.trimmed();
+    if (arg.isEmpty()) return 1;
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) return 2;
+    if (arg.endsWith(".desktop")) {
+        const QString entry = QFileInfo(arg).fileName();
+        auto call = QDBusMessage::createMethodCall("org.sailfishos.NativeQuick", "/apps",
+                                                   "org.sailfishos.NativeQuick", "Open");
+        call << entry;
+        const auto reply = bus.call(call, QDBus::Block, 3000);
+        return reply.type() == QDBusMessage::ReplyMessage ? 0 : 3;
+    }
+    if (arg.startsWith("http://") || arg.startsWith("https://")) {
+        auto launch = QDBusMessage::createMethodCall("org.sailfishos.NativeQuick", "/apps",
+                                                     "org.sailfishos.NativeQuick", "Open");
+        launch << QStringLiteral("sailfish-browser.desktop");
+        bus.call(launch, QDBus::Block, 2000);
+        auto openUrl = QDBusMessage::createMethodCall("org.sailfishos.browser.ui", "/ui",
+                                                      "org.sailfishos.browser.ui", "openUrl");
+        openUrl << QStringList{arg};
+        for (int i = 0; i < 15; ++i) {
+            const auto reply = bus.call(openUrl, QDBus::Block, 500);
+            if (reply.type() == QDBusMessage::ReplyMessage) return 0;
+            usleep(200000);
+        }
+        return 0;
+    }
+    return 0;
+}
+
 int runQmlApp(QGuiApplication &app, const QString &name, const QString &qmlRelPath) {
     const QRegularExpression idRe("\\A[A-Za-z0-9_+.-]+\\z");
     if (name.startsWith('.') || !idRe.match(name).hasMatch()) return 15;
