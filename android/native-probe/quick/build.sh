@@ -30,6 +30,8 @@ if [[ -f $kit/desktop.zip ]]; then
     "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -static -Wl,-z,max-page-size=16384 \
         "$source_dir/invoker.c" -o "$kit/lib/invoker"
     "${cxx[@]}" -shared -Wl,-z,defs -pthread "$source_dir/contacts-ipc.cpp" -o "$kit/lib/libsfoscontacts.so"
+    "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -fPIC -shared -Wl,-z,max-page-size=16384 \
+        "$source_dir/sfosfs.c" -ldl -o "$kit/lib/libsfosfs.so"
     "${cxx[@]}" -pie -I"$qt/QtNetwork" -I"$qt/QtDBus" "$source_dir/bluez-test.cpp" \
         -l:libQt5Qml.so.5 -l:libQt5Network.so.5 -l:libQt5DBus.so.5 -l:libQt5Core.so.5 -o "$kit/tools/bluez-test"
     "${cxx[@]}" -pie -I"$qt/QtNetwork" -I"$qt/QtDBus" "$source_dir/networkcheck.cpp" \

@@ -334,6 +334,7 @@ final class DesktopFiles {
                         || !(name.startsWith("usr/share/accounts/") || name.startsWith("usr/share/libsailfishkeyprovider/")
                             || name.startsWith("usr/share/ssu/") || name.startsWith("etc/ssu/")
                             || name.startsWith("usr/share/jolla-supported-languages/")
+                            || name.startsWith("usr/share/translations/")
                             || name.equals("usr/share/zoneinfo/iso3166.tab")
                             || name.equals("usr/share/zoneinfo/zone.tab")
                             || name.equals("usr/share/zoneinfo/zone1970.tab")

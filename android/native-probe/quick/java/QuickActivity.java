@@ -432,6 +432,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                                         || line.contains("undefined symbol") || line.contains("is not installed")
                                         || line.contains("is not a type") || line.contains("not found")
                                         || line.contains("Aborted") || line.contains("Segmentation")
+                                        || line.contains("maliit") || line.contains("souniao") || line.contains("birdzhang")
                                         || line.contains("Cannot load") || line.contains("Pragma") || line.contains("file:///"))
                                     && !line.toLowerCase(java.util.Locale.ROOT).contains("token")
                                     && !line.toLowerCase(java.util.Locale.ROOT).contains("password")

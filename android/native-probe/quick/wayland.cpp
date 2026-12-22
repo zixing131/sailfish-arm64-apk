@@ -437,22 +437,39 @@ void configureCommands() {
     replace(langPage,
             "script: root.languageModel.setSystemLocale(updateAndRebootAnimation.locale, LanguageModel.UpdateAndReboot)",
             "script: { hostRadio.call('SetLocale', [updateAndRebootAnimation.locale]); fadeOutRectangle.opacity = 0; pageStack.pop(); }");
-    // MDesktopEntry (GLib g_key_file) reads .desktop files outside Qt's file engine; supply real session paths.
+    // MDesktopEntry (GLib g_key_file) reads .desktop files outside Qt's file engine; supply real session paths
+    // and route Store / Sailfish Club "Open" directly through org.sailfishos.NativeQuick.Open.
+    replace("usr/share/store-client/pages/AppLauncher.qml", "import QtQuick 2.0",
+            "import QtQuick 2.0\nimport Nemo.DBus 2.0");
+    replace("usr/share/store-client/pages/AppLauncher.qml", "LauncherItem {",
+            "LauncherItem {\n"
+            "    DBusInterface { id: sfosOpen; service: 'org.sailfishos.NativeQuick'; path: '/apps'; iface: 'org.sailfishos.NativeQuick' }\n"
+            "    function openDirect() { if (filePath.length > 0) sfosOpen.call('Open', [filePath.split('/').pop()]) }");
     replace("usr/share/store-client/pages/AppLauncher.qml", "filePath = files[i]",
             "filePath = '" + dir.absolutePath().toUtf8() + "' + files[i]");
+    replace("usr/share/store-client/pages/AppPage.qml", "launcher.launchApplication()", "launcher.openDirect()");
+    replace("usr/share/store-client/pages/SearchPage.qml", "launcher.launchApplication()", "launcher.openDirect()");
     const QString clubDetail = "usr/share/harbour-sailfishclub-repo/qml/pages/DetailPage.qml";
     if (QFileInfo(clubDetail).isFile()) {
         QFile f(clubDetail);
         if (f.open(QIODevice::ReadOnly)) {
             QByteArray b = f.readAll();
             f.close();
-            const QByteArray from = "filePath: page.desktopFile";
-            const QByteArray to = "filePath: page.desktopFile.indexOf('/usr/share/applications/') === 0 ? '"
+            if (!b.contains("Nemo.DBus"))
+                b.replace("import Sailfish.Silica 1.0", "import Sailfish.Silica 1.0\nimport Nemo.DBus 2.0");
+            const QByteArray fromPath = "filePath: page.desktopFile";
+            const QByteArray toPath = "filePath: page.desktopFile.indexOf('/usr/share/applications/') === 0 ? '"
                 + dir.absolutePath().toUtf8() + "' + page.desktopFile : page.desktopFile";
-            if (b.contains(from)) {
-                b.replace(from, to);
-                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(b);
+            b.replace(fromPath, toPath);
+            const QByteArray fromLaunch = "else if (launcher.isValid && !launcher.isLaunching && !launcher.isUpdating) launcher.launchApplication()";
+            const QByteArray toLaunch = "else if (page.desktopFile.length > 0) sfosClubOpen.call('Open', [page.desktopFile.split('/').pop()])";
+            if (b.contains(fromLaunch)) {
+                b.replace(fromLaunch, toLaunch);
+                b.replace("Lipstick.LauncherItem { id: launcher;",
+                          "DBusInterface { id: sfosClubOpen; service: 'org.sailfishos.NativeQuick'; path: '/apps'; iface: 'org.sailfishos.NativeQuick' }\n"
+                          "    Lipstick.LauncherItem { id: launcher;");
             }
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(b);
         }
     }
 }
@@ -727,6 +744,7 @@ void Session::launch(QProcess &process, const QString &binary) {
         // The full-height input overlay needs transparent pixels above the keyboard.
         useMesa(input);
         input.insert("QML2_IMPORT_PATH", dir.absoluteFilePath("usr/share/maliit/plugins") + ":" + env.value("QML2_IMPORT_PATH"));
+        if (dir.exists("libsfosfs.so")) input.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
         keyboard.setProcessEnvironment(input);
         keyboard.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         keyboard.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
@@ -764,6 +782,8 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("HOME", dir.absoluteFilePath("gallery-test"));
     if (dir.exists("local-libs/" + binary))
         env.insert("LD_LIBRARY_PATH", env.value("LD_LIBRARY_PATH") + ":" + dir.absoluteFilePath("local-libs/" + binary));
+    if (localApps().contains(binary) && dir.exists("libsfosfs.so") && !env.contains("LD_PRELOAD"))
+        env.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
     env.insert("QT_IM_MODULE", "Maliit");
     env.insert("MALIIT_SERVER_ADDRESS", address);
     process.setProcessEnvironment(env);

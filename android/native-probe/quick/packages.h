@@ -463,7 +463,7 @@ class InstalledApps final : public QDBusVirtualObject {
             "libQt5Network", "libQt5DBus", "libQt5Sql", "libQt5Xml", "libQt5Concurrent", "libQt5Multimedia",
             "libz.so", "libglib-2.0", "libgobject-2.0", "libgio-2.0", "libsqlite3", "libssl.so", "libcrypto.so",
             "libicu", "libmdeclarativecache5", "libkeepalive", "libsailfishapp", "libsailfishsilica",
-            "sailjail", "mapplauncherd", "lipstick", "jolla-settings", "sailfishsilica", "sailfish-content-graphics",
+            "sailjail", "mapplauncherd", "lipstick", "jolla-settings", "jolla-keyboard", "sailfishsilica", "sailfish-content-graphics",
             "nemo-qml-plugin-configuration", "nemo-qml-plugin-connectivity", "nemo-qml-plugin-systemsettings",
             "nemo-qml-plugin-dbus", "nemo-qml-plugin-notifications", "nemo-qml-plugin-time", "nemo-qml-plugin-thumbnailer",
             "nemo-qml-plugin-contacts-qt5", "nemo-qml-plugin-messages-internal-qt5", "libcommhistory-qt5",

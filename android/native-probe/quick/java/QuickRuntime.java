@@ -295,8 +295,7 @@ final class QuickRuntime {
             env.put("GSETTINGS_SCHEMA_DIR", work + "/usr/share/glib-2.0/schemas");
             env.put("QML2_IMPORT_PATH", work + "/usr/lib64/qt5/qml:" + work);
             env.put("QT_PLUGIN_PATH", work + ":" + work + "/usr/lib64/qt5/plugins");
-            env.put("LANG", "C.UTF-8");
-            String language = "zh_CN:en";
+            String locale = "zh_CN.UTF-8";
             if (daily) {
                 var localeFile = homePath.resolve(".local/share/sailfish-native/locale.conf");
                 if (Files.isRegularFile(localeFile)) {
@@ -304,16 +303,19 @@ final class QuickRuntime {
                     for (String l : saved.split("\\R")) {
                         if (l.startsWith("LANG=")) {
                             String loc = l.substring(5).replace("\"", "").trim();
-                            if (loc.matches("[A-Za-z0-9_@.-]+")) {
-                                Files.write(work.toPath().resolve("etc/locale.conf"),
-                                        ("LANG=" + loc + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                                String base = loc.contains(".") ? loc.substring(0, loc.indexOf('.')) : loc;
-                                language = base.startsWith("en") ? base : (base + ":en");
-                            }
+                            if (loc.matches("[A-Za-z0-9_@.-]+")) locale = loc;
                         }
                     }
                 }
+            } else {
+                locale = "en_GB.UTF-8";
             }
+            Files.write(work.toPath().resolve("etc/locale.conf"),
+                    ("LANG=" + locale + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String langBase = locale.contains(".") ? locale.substring(0, locale.indexOf('.')) : locale;
+            String language = langBase.startsWith("en") ? langBase : (langBase + ":en");
+            env.put("LANG", locale);
+            env.put("LC_MESSAGES", locale);
             env.put("LANGUAGE", language);
             var zones = work.toPath().resolve("usr/share/zoneinfo");
             var zone = java.util.TimeZone.getDefault();
