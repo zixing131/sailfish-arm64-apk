@@ -1773,15 +1773,21 @@ void Session::launch(QProcess &process, const QString &binary) {
         fprintf(stderr, "SFOS_AUTO_LIBS=%s in-progress\n", qPrintable(binary));
         return;
     }
+    auto hasPendingReqs = [](const QString &app) -> bool {
+        const QString base = QDir::homePath() + "/local-apps/" + app;
+        return QFileInfo(base + "/reqs.txt").isFile() && !QFileInfo(base + "/reqs-verified").isFile();
+    };
     auto tryLaunch = std::make_shared<std::function<void(int)>>();
     QPointer<QProcess> proc(&process);
-    *tryLaunch = [proc, binary, env, tryLaunch](int pass) {
+    *tryLaunch = [proc, binary, env, tryLaunch, hasPendingReqs](int pass) {
         if (!proc || proc->state() != QProcess::NotRunning) return;
-        if (pass < 3 && localApps().contains(binary) && localApps().value(binary).mode == "elf" && repairHandler()) {
-            const QStringList missing = findMissingLibs(binary, env);
-            if (!missing.isEmpty()) {
-                fprintf(stderr, "SFOS_AUTO_LIBS=%s pass=%d missing=%s\n",
-                        qPrintable(binary), pass, qPrintable(missing.join(",")));
+        if (pass < 3 && localApps().contains(binary) && repairHandler()) {
+            const QString mode = localApps().value(binary).mode;
+            const QStringList missing = (mode == "elf") ? findMissingLibs(binary, env) : QStringList{};
+            const bool pendingReqs = (pass == 0) && hasPendingReqs(binary);
+            if (!missing.isEmpty() || pendingReqs) {
+                fprintf(stderr, "SFOS_AUTO_LIBS=%s pass=%d mode=%s pendingReqs=%d missing=%s\n",
+                        qPrintable(binary), pass, qPrintable(mode), int(pendingReqs), qPrintable(missing.join(",")));
                 repairing.insert(binary);
                 repairHandler()(binary, missing, [binary, tryLaunch, pass]() {
                     repairing.remove(binary);

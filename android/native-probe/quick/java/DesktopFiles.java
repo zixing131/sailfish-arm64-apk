@@ -309,6 +309,30 @@ final class DesktopFiles {
                             }
                         }
                     }
+                    if (name.equals("_shared-libs")) {
+                        Path pkgsTsv = dir.resolve("pkgs.tsv");
+                        if (Files.isRegularFile(pkgsTsv, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                            Path tsv = root.resolve("usr/share/sailfish-native/applications.tsv");
+                            var lines = Files.isRegularFile(tsv)
+                                    ? new java.util.ArrayList<>(Files.readAllLines(tsv, StandardCharsets.US_ASCII))
+                                    : new java.util.ArrayList<String>();
+                            boolean changed = false;
+                            for (String ln : Files.readAllLines(pkgsTsv, StandardCharsets.UTF_8)) {
+                                String[] cols = ln.trim().split("\t", -1);
+                                if (cols.length >= 3 && !cols[0].isEmpty()) {
+                                    String prefix = cols[0] + "\t";
+                                    if (lines.stream().noneMatch(l -> l.startsWith(prefix))) {
+                                        lines.add(cols[0] + "\t" + cols[0] + "\t" + cols[1] + "\t" + cols[2]);
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            if (changed) {
+                                Files.write(tsv, (String.join("\n", lines) + "\n").getBytes(StandardCharsets.US_ASCII),
+                                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+                            }
+                        }
+                    }
                     Path libMeta = dir.resolve("libmeta.tsv");
                     if (!Files.isRegularFile(libMeta, java.nio.file.LinkOption.NOFOLLOW_LINKS) && !name.equals("_shared-libs")) {
                         Files.write(libMeta, (name + "\t0\taarch64\n").getBytes(StandardCharsets.UTF_8),

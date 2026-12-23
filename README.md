@@ -27,7 +27,7 @@ By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Way
 ### 3. App Ecosystem, Stores & Local RPM Support
 - **Jolla Account & Jolla Store**: Supports registering and signing in with a Jolla account, browsing, and downloading apps from the official Jolla Store.
 - **Built-in Sailfish Club Repository**: Pre-integrated **Sailfish Club Repo (`harbour-sailfishclub-repo`)** alongside core native Sailfish apps (Settings, Sailfish Browser / Gecko 115 with mobile/desktop UA toggle and FFmpeg 5.1 H.264/AAC HTML5 video support, Gallery, Camera, Clock, People/Contacts, Phone/Messages UI, MeeCalc, Tutorial, Silica Component Gallery).
-- **Local `.rpm` Installer, Python 3.11 Runtime & External Link Handoff**: Built-in `rpm` / `rpmdec` compatibility layer installs store and local ARM64 `.rpm` packages with full persistence across restarts and multi-pass automatic ELF & RPM dependency/plugin repair (e.g., `qt5-qtwidgets`, `poppler-qt5`, `calligra-*`, `libqt5sparql*` for Documents); bundles official Sailfish 5.2 **Python 3.11 + `pyotherside` + `python3-dbus` + `python3-gobject` + GLib typelibs** with automatic D-Bus service activation (supporting apps like WunderFTP and Quick Share), plus seamless in-app `Qt.openUrlExternally()` / `xdg-open` handoff to Sailfish Browser and `invoker` cross-app launching.
+- **Unified RPM `Requires` Dependency Resolution, Python 3.11 Runtime & External Link Handoff**: Built-in `rpm` / `rpmdec` and PackageKit compatibility stack unifies transitive RPM `Requires` (Tag `1049`) resolution across **Jolla Store (`InstallPackages`)**, **in-Sailfish local `.rpm` installs (`InstallFiles` via Sailfish Club / FileManager / `pkcon install-local` / `zypper`)**, and the **Android launcher "Local Software → Install Local RPM"** shortcut (live hot-install via PackageKit with zero restart when the desktop is running, or offline `reqs.txt` persistence with automatic first-launch repair for both ELF and pure QML `noarch` apps, plus library/component-only RPM support). Dependencies are resolved across `apps`, `jolla`, all enabled custom community repos, and `store`, then shared in `_shared-libs` (`pkgs.tsv`) across restarts without duplicate downloads. Also bundles official Sailfish 5.2 **Python 3.11 + `pyotherside` + `python3-dbus` + `python3-gobject` + GLib typelibs** with automatic D-Bus service activation (supporting WunderFTP, Quick Share, etc.), plus seamless in-app `Qt.openUrlExternally()` / `xdg-open` handoff to Sailfish Browser and `invoker` cross-app launching.
 - **Localization & Third-Party Input Methods**: Full Simplified Chinese system translations and POSIX path redirection (`libsfosfs.so`) enabling third-party keyboards (e.g., Souniao Chinese IME).
 
 ### 4. Built-in SSH, Developer Tools & Virtual Sailfish Rootfs
@@ -108,10 +108,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` automatically reads `android:versionName` from [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) and outputs signed, 16 KiB-aligned APKs into `android/.probe-build/` using a unified naming format:
 
-| Build Mode | Command Flag | Output Filename Format | Example (`0.8.5`) |
+| Build Mode | Command Flag | Output Filename Format | Example (`0.8.6`) |
 | --- | --- | --- | --- |
-| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.8.5_release.apk` |
-| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.8.5_debug.apk` |
+| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.8.6_release.apk` |
+| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.8.6_debug.apk` |
 
 - `--release` compiles Java with `-g:none`, runs D8 with `--release`, and sets `android:debuggable="false"`.
 - Custom signing keystore is supported via `--keystore <path> --ks-pass <pass> --ks-alias <alias>`. Without `--keystore`, the script reuses `android/.probe-build/debug.jks` so incremental upgrades can install in place with `adb install -r`.
@@ -119,7 +119,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### Install & Launch
 
 ```bash
-adb install -r android/.probe-build/凤尾鱼_0.8.5_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.8.6_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```

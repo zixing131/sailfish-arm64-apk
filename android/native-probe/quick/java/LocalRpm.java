@@ -305,10 +305,11 @@ final class LocalRpm {
         if (rpm.length < 112) throw new IOException("无效的 RPM 文件");
         ByteBuffer b = ByteBuffer.wrap(rpm).order(ByteOrder.BIG_ENDIAN);
         if (b.getInt(0) != 0xedabeedb) throw new IOException("不是有效的 RPM 文件");
-        int sigEnd = parseHeaderEnd(b, 96, null);
+        int sigEnd = parseHeaderEnd(b, 96, null, null);
         int hdrStart = (sigEnd + 7) & ~7;
         var tags = new HashMap<Integer, String>();
-        int payload = parseHeaderEnd(b, hdrStart, tags);
+        var reqs = new ArrayList<String>();
+        int payload = parseHeaderEnd(b, hdrStart, tags, reqs);
 
         String pkg = tags.getOrDefault(1000, "");
         String ver = tags.getOrDefault(1001, "");
@@ -340,7 +341,18 @@ final class LocalRpm {
             var bins = new ArrayList<String>();
             var desktops = new ArrayList<Path>();
             extractCpio(cpio, root, bins, desktops);
-            if (desktops.isEmpty()) throw new IOException("RPM 缺少桌面启动项 (.desktop)");
+            String fullVer = sanitizeTab(ver + "-" + rel);
+            if (desktops.isEmpty()) {
+                // Support component / library / plugin-only RPMs (e.g. input methods, services, QML plugins).
+                String libMeta = String.join("\t", pkg, fullVer, arch) + "\n";
+                Files.write(stage.resolve("libmeta.tsv"), libMeta.getBytes(StandardCharsets.UTF_8),
+                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                writeReqs(stage.resolve("reqs.txt"), reqs);
+                Path dest = store.resolve(pkg);
+                if (Files.exists(dest, NOFOLLOW_LINKS)) deleteTree(dest);
+                Files.move(stage, dest);
+                return new PackageInfo(pkg, pkg, fullVer, arch, "lib", "", pkg, "");
+            }
             Path chosenDesktop = desktops.get(0);
             for (Path d : desktops) {
                 if (d.getFileName().toString().equals(pkg + ".desktop")) { chosenDesktop = d; break; }
@@ -369,12 +381,12 @@ final class LocalRpm {
             }
             if (mode == null) throw new IOException("未在 RPM 中找到可运行的 ARM64 程序或 QML 入口");
 
-            String fullVer = sanitizeTab(ver + "-" + rel);
             var info = new PackageInfo(appId, pkg, fullVer, arch, mode, execTarget, displayName, iconName);
             String meta = String.join("\t", info.app, info.pkg, info.version, info.arch,
                     info.mode, info.execTarget, info.displayName, info.iconName) + "\n";
             Files.write(stage.resolve("meta.tsv"), meta.getBytes(StandardCharsets.UTF_8),
                     StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            writeReqs(stage.resolve("reqs.txt"), reqs);
 
             Path dest = store.resolve(appId);
             if (Files.exists(dest, NOFOLLOW_LINKS)) deleteTree(dest);
@@ -386,7 +398,20 @@ final class LocalRpm {
         }
     }
 
-    private static int parseHeaderEnd(ByteBuffer b, int start, Map<Integer, String> tags) throws IOException {
+    private static void writeReqs(Path path, List<String> reqs) throws IOException {
+        if (reqs == null || reqs.isEmpty()) return;
+        var seen = new java.util.LinkedHashSet<String>();
+        for (String r : reqs) {
+            if (r == null) continue;
+            String t = r.trim();
+            if (!t.isEmpty() && !t.startsWith("rpmlib(") && !t.startsWith("config(")) seen.add(t);
+        }
+        if (seen.isEmpty()) return;
+        Files.write(path, (String.join("\n", seen) + "\n").getBytes(StandardCharsets.UTF_8),
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+    }
+
+    private static int parseHeaderEnd(ByteBuffer b, int start, Map<Integer, String> tags, List<String> reqs) throws IOException {
         if (start < 0 || start + 16 > b.limit()) throw new IOException("RPM 页头截断");
         if (b.getInt(start) != 0x8eade801 || b.getInt(start + 4) != 0) throw new IOException("无效的 RPM 页头魔数");
         int count = b.getInt(start + 8);
@@ -394,18 +419,30 @@ final class LocalRpm {
         long store = (long) start + 16 + (long) count * 16;
         long end = store + size;
         if (count < 0 || size < 0 || end > b.limit()) throw new IOException("RPM 页头越界");
-        if (tags != null) {
+        if (tags != null || reqs != null) {
             byte[] raw = b.array();
             for (int i = 0; i < count; i++) {
                 int entry = start + 16 + i * 16;
                 int tag = b.getInt(entry);
                 int type = b.getInt(entry + 4);
                 int off = b.getInt(entry + 8);
-                if ((type == 6 || type == 9) && off >= 0 && off < size) {
+                int ecnt = b.getInt(entry + 12);
+                if (tags != null && (type == 6 || type == 9) && off >= 0 && off < size) {
                     int s = (int) store + off;
                     int e = s;
                     while (e < (int) end && raw[e] != 0) e++;
                     tags.put(tag, new String(raw, s, e - s, StandardCharsets.UTF_8));
+                } else if (reqs != null && tag == 1049 && type == 8 && off >= 0 && off < size) {
+                    int s = (int) store + off;
+                    for (int k = 0; k < ecnt && s < (int) end; k++) {
+                        int e = s;
+                        while (e < (int) end && raw[e] != 0) e++;
+                        if (e > s) {
+                            String req = new String(raw, s, e - s, StandardCharsets.UTF_8);
+                            if (!req.startsWith("rpmlib(")) reqs.add(req);
+                        }
+                        s = e + 1;
+                    }
                 }
             }
         }

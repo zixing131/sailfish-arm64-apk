@@ -17,8 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 final class SoftwareDialog {
     private static final int PICK_RPM = 0x5250;
-    private static final String INFO = "支持直接安装本地 Sailfish ARM64 (aarch64) 原生软件与纯 QML (noarch) 的 .rpm 安装包（gzip / zstd / xz）。\n"
-            + "安装或卸载后，退出并重新打开桌面即可生效。";
+    private static final String INFO = "支持直接安装本地 Sailfish ARM64 (aarch64) 原生软件、纯 QML (noarch) 应用与系统组件 .rpm 安装包（gzip / zstd / xz）。\n"
+            + "桌面运行中安装会自动解析并下载 RPM 依赖（Requires）且即时生效；离线安装则会在首次启动时自动补齐依赖。";
     private static WeakReference<QuickActivity> picker = new WeakReference<>(null);
 
     private SoftwareDialog() {}
@@ -120,7 +120,7 @@ final class SoftwareDialog {
             button.setEnabled(false);
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
             dialog.setCancelable(false);
-            dialog.setMessage("正在解压并安装 RPM…");
+            dialog.setMessage("正在解析 RPM 与自动安装依赖…");
             var active = new AtomicBoolean(true);
             v.getViewTreeObserver().addOnWindowFocusChangeListener(focused -> {
                 if (!focused) active.set(false);
@@ -132,7 +132,7 @@ final class SoftwareDialog {
                     if (!active.get() || !unlocked(a)) throw new IOException("已取消");
                     try (var input = a.getContentResolver().openInputStream(uri)) {
                         if (input == null || !active.get() || !unlocked(a)) throw new IOException("无法读取所选文件");
-                        var info = LocalRpm.installRpm(home, new FilterInputStream(input) {
+                        var checkedIn = new FilterInputStream(input) {
                             private int checked(int n) throws IOException {
                                 if (!active.get() || (n < 0 && !unlocked(a))) throw new IOException("安装已中断");
                                 return n;
@@ -141,9 +141,21 @@ final class SoftwareDialog {
                             @Override public int read(byte[] b, int off, int len) throws IOException {
                                 return checked(super.read(b, off, len));
                             }
-                        }, LocalRpm.nativeDecompressor(a));
-                        String kind = info.mode.equals("elf") ? "ARM64 原生程序" : "QML 应用";
-                        msg = "已安装 " + info.displayName + " " + info.version + "（" + kind + "）。\n请退出并重新打开桌面。";
+                        };
+                        java.io.File work = a.sessionWork;
+                        Process child = a.child;
+                        boolean live = work != null && child != null && child.isAlive()
+                                && new java.io.File(work, "sfos-cli").exists()
+                                && new java.io.File(work, "device-bus").exists();
+                        if (live) {
+                            msg = installLiveViaPackageKit(a, work, checkedIn);
+                        } else {
+                            var info = LocalRpm.installRpm(home, checkedIn, LocalRpm.nativeDecompressor(a));
+                            String kind = info.mode.equals("elf") ? "ARM64 原生程序"
+                                    : info.mode.equals("lib") ? "系统组件/运行库" : "QML 应用";
+                            msg = "已安装 " + info.displayName + " " + info.version + "（" + kind
+                                    + "）。\n请重新打开桌面，首次启动将自动补齐所需依赖。";
+                        }
                     }
                 } catch (IOException | RuntimeException e) {
                     msg = "安装失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
@@ -156,6 +168,66 @@ final class SoftwareDialog {
                 });
             }, "LocalRpmInstall").start();
         });
+    }
+
+    private static String installLiveViaPackageKit(QuickActivity a, java.io.File work, java.io.InputStream in)
+            throws IOException {
+        java.io.File tmpDir = new java.io.File(work, "tmp");
+        if (!tmpDir.isDirectory() && !tmpDir.mkdirs()) throw new IOException("无法创建临时目录");
+        java.io.File tmpRpm = new java.io.File(tmpDir, "pick-" + java.util.UUID.randomUUID().toString().substring(0, 8) + ".rpm");
+        try {
+            byte[] buf = new byte[65536];
+            long total = 0;
+            try (var out = new java.io.FileOutputStream(tmpRpm)) {
+                for (int n; (n = in.read(buf)) != -1; ) {
+                    total += n;
+                    if (total > 48L * 1024 * 1024) throw new IOException("RPM 文件超过 48 MB 限制");
+                    out.write(buf, 0, n);
+                }
+            }
+            var pb = new ProcessBuilder(
+                    new java.io.File(work, "ld-linux-aarch64.so.1").getPath(),
+                    "--inhibit-cache",
+                    new java.io.File(work, "sfos-cli").getPath(),
+                    "pkcon", "install-local", tmpRpm.getPath()
+            ).directory(work).redirectErrorStream(true);
+            var env = pb.environment();
+            env.clear();
+            env.put("LD_LIBRARY_PATH", work.getPath());
+            env.put("HOME", a.getFilesDir().getPath());
+            env.put("SFOS_REAL_HOME", a.getFilesDir().getPath());
+            env.put("XDG_RUNTIME_DIR", work.getPath());
+            env.put("SFOS_RUNTIME", work.getPath());
+            env.put("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=" + new java.io.File(work, "device-bus").getPath());
+            env.put("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + new java.io.File(work, "user-bus").getPath());
+            Process p = pb.start();
+            var sb = new StringBuilder();
+            try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream(),
+                    java.nio.charset.StandardCharsets.UTF_8))) {
+                for (String ln; (ln = reader.readLine()) != null; ) {
+                    if (sb.length() < 4096) sb.append(ln).append('\n');
+                }
+            }
+            int code;
+            try {
+                if (!p.waitFor(180, java.util.concurrent.TimeUnit.SECONDS)) {
+                    p.destroyForcibly();
+                    throw new IOException("安装依赖超时，请检查网络连接后重试");
+                }
+                code = p.exitValue();
+            } catch (InterruptedException e) {
+                p.destroyForcibly();
+                Thread.currentThread().interrupt();
+                throw new IOException("安装被中断");
+            }
+            if (code != 0) {
+                String err = sb.toString().trim();
+                throw new IOException(err.isEmpty() ? ("PackageKit 安装失败 (code=" + code + ")") : err);
+            }
+            return "已热安装完成，并自动解析下载所需 RPM 依赖！\n无需重启桌面即可直接打开使用。";
+        } finally {
+            tmpRpm.delete();
+        }
     }
 
     private static void confirmRemove(QuickActivity a, LocalRpm.PackageInfo info) {

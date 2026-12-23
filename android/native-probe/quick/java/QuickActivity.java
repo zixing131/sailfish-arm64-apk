@@ -37,6 +37,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private NativeTouch touch;
     private final Thread session = new Thread(this::serve, TAG);
     volatile Process child;
+    volatile File sessionWork;
     static boolean deviceChecks;
     static DisplayPolicy checkDisplay;
     volatile ProcessBuilder checkRuntime;
@@ -259,6 +260,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (network != null) network.refreshRadios();
         if (bluetooth != null) bluetooth.sendAdapterState();
         if ((!desktop || keyguard == 1) && session.getState() == Thread.State.NEW) session.start();
+        if (pendingSoftware && videoForeground()) {
+            pendingSoftware = false;
+            SoftwareDialog.show(this);
+        }
         screen.onResume();
         idleTicks = 0;
         vsyncPosted = true;
@@ -594,6 +599,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         try {
             work = Files.createTempDirectory(getCacheDir().toPath(), "quick-").toFile();
             var pb = QuickRuntime.prepare(this, work, desktop);
+            sessionWork = work;
             var env = pb.environment();
             ByteBuffer[] buffers = null;
             if (desktop) {
@@ -746,6 +752,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             if (power != null) power.close();
             if (bluetooth != null) bluetooth.close();
             if (network != null) network.close();
+            sessionWork = null;
             if (work != null) QuickRuntime.clean(work);
         }
     }
