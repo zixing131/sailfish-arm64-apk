@@ -228,7 +228,7 @@ def main():
     if args.boot_test:
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.sailfishos.nativeboot" android:versionCode="25" android:versionName="0.8.8-test">
+    package="org.sailfishos.nativeboot" android:versionCode="26" android:versionName="0.8.9-test">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
@@ -252,6 +252,7 @@ def main():
                           '    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>\n'
                           '    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>\n'
                           '    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>\n'
+                          '    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>\n'
                           '    <uses-feature android:name="android.hardware.bluetooth" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false"/>\n'
                           '    <uses-permission android:name="android.permission.CAMERA"/>\n'

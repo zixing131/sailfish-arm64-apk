@@ -17,7 +17,7 @@ By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Way
 
 ### 2. High-FPS Rendering & Adreno GPU Acceleration
 - **Hardware GPU Acceleration**: Bundles ANGLE (Wayland EGL) + Mesa Turnip Vulkan driver with an automatic cached runtime probe (`gpucheck`) that enables hardware Vulkan rendering on supported Adreno SoCs (verified on Snapdragon 8 Elite / Adreno 830 and Snapdragon 8 Gen 2 / Adreno 740) and falls back cleanly to Mesa `llvmpipe` on unsupported GPUs.
-- **Fullscreen App Direct Scanout & 120 FPS Pipeline**: Custom `libsfoscomp.so` + `QuickSurface` hardware 2-layer compositing bypasses Lipstick's Turnip GPU upload/readback when a fullscreen app is unobscured, grabbing only Lipstick's isolated `ApplicationBackground` (never stale FBO frames) and blending it with the app surface directly on Android's native Adreno GLES3 GPU with 4-PBO ring, 256 KB work-stealing `memcpy`, Wayland `wl_listener` resource-lifecycle protection (so child crashes never take down Lipstick), adaptive VRR (`1`–`120/144` Hz), real wall-clock animations, and an authentic 3-digit (`1`–`999`) Sailfish FPS overlay — delivering **locked 120 FPS** across desktop transitions and inside native Sailfish apps.
+- **Fullscreen App Direct Scanout & 120 FPS Pipeline**: Custom `libsfoscomp.so` + `QuickSurface` hardware 2-layer compositing bypasses Lipstick's Turnip GPU upload/readback when a fullscreen app is unobscured, grabbing only Lipstick's isolated `ApplicationBackground` (never stale FBO frames) and blending it with the app surface directly on Android's native Adreno GLES3 GPU with 4-PBO ring, 256 KB work-stealing `memcpy`, Wayland `wl_listener` resource-lifecycle protection (so child crashes never take down Lipstick), adaptive VRR (`1`–`120/144` Hz), consistent real wall-clock animation timing across both GUI & `QSGRenderThread` (with explicit `basic` loop isolation for software Mesa/WebView apps to eliminate intermittent slow-motion menus/drawers), and an authentic 3-digit (`1`–`999`) Sailfish FPS overlay — delivering **locked 120 FPS** across desktop transitions and inside native Sailfish apps.
 - **Authentic Sailfish Visuals**:
   - Full official `sailfish-fonts` stack (`SailSansPro-Light/ExtraLight`, `WenQuanYi Zen Hei` for Simplified Chinese, all 8 `Lohit-*` Indic scripts, `Amiri`, `Umpush`, `DejaVu`, `Liberation`, `NotoEmoji`, `Symbola`) plus automatic discovery of app-bundled icon fonts (such as FontAwesome).
   - Official Sailfish OS default App Grid ordering (Phone, Messages, Browser, Camera, People, Store, Gallery, Settings, …) seeded into `applications.menu` while preserving subsequent user customizations.
@@ -41,6 +41,7 @@ By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Way
 - **Audio & System Sounds**: Private PulseAudio FIFO bridge streaming 48 kHz stereo PCM16 directly to Android `AudioTrack`, bundled with official Sailfish OS 5.2 default ringtones (`jolla-ringtones`), ambient UI sounds (`jolla-ambient`), and freedesktop sound themes.
 - **Camera, Gallery & Documents Indexing**: Camera2 bridge supporting front/rear preview, tap-to-focus, JPEG capture, and up to 720p H.264/AAC recording into APK-private storage; on-demand D-Bus-activated TinySPARQL 3.0 indexer (`pictures`) serving both Gallery (`tracker:Pictures` / `tracker:Video`) and Documents (`tracker:Documents` across `Documents/`, `Downloads/`, and `Downloads/QuickShare/`), plus Android `MediaPlayer` video playback.
 - **Native Android Bluetooth / BLE / GATT / RFCOMM Bridge & Power**: `HostBluetooth` bridges Android's native `BluetoothLeAdvertiser`, `BluetoothGattServer`, `BluetoothLeScanner`, `BluetoothDevice.connectGatt`, and Classic RFCOMM sockets (`SCM_RIGHTS` fd passing) into Sailfish's `org.bluez` D-Bus hierarchy (supporting Quick Share BLE advertising/GATT/RFCOMM and paired device display), while MCE synchronizes Android battery level/charging/power-save state and screen brightness.
+- **Native Android GPS & GeoClue 1 Location Bridge**: `HostLocation` bridges Android `LocationManager` (`GPS_PROVIDER`, `FUSED_PROVIDER`, `NETWORK_PROVIDER`) on demand into Sailfish OS's `org.freedesktop.Geoclue.Master` D-Bus service (`geoclue.h` + official `libqtposition_geoclue.so` + `/net/connman/technology/gps` + `/etc/location/location.conf`), delivering live position, accuracy, heading, and speed fixes to Organic Maps and QtPositioning apps while automatically stopping tracking when idle.
 
 ---
 
@@ -48,7 +49,7 @@ By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Way
 
 | Layer | Location | Key Components |
 | --- | --- | --- |
-| **Android Host App** | `android/native-probe/quick/java/` | `QuickActivity`, `QuickRuntime`, `DesktopFiles`, `HostNetwork`, `HostBluetooth`, `HostCamera`, `HostVideos`, `DisplaySettingsActivity` |
+| **Android Host App** | `android/native-probe/quick/java/` | `QuickActivity`, `QuickRuntime`, `DesktopFiles`, `HostNetwork`, `HostBluetooth`, `HostLocation`, `HostCamera`, `HostVideos`, `DisplaySettingsActivity` |
 | **Native Bridge & Compositor** | `android/native-probe/quick/*.cpp`, `*.c` | `quick` (session supervisor & Wayland compositor), `libsfoscomp.so`, `libsfosshm.so`, `libsfosdata.so`, `libsfosfs.so`, `libsfosroot.so`, `libsfoscamera.so`, `libsfoscontacts.so`, `sfos-sshd`, `sfos-sh`, `sfos-su`, `sfos-cli`, `python3wrap`, `rpm`, `rpmdec`, `invoker`, `xdg-open` |
 | **Sailfish OS Userspace** | Prepared from Sailfish OS 5.2.0.22 ARM64 | Termux glibc 2.44, Qt 5.6.3, Python 3.11 + PyOtherSide, Lipstick, Silica, Gecko 115, ANGLE + Turnip Vulkan / Mesa llvmpipe, official Sailfish apps & fonts |
 | **APK Builder** | `android/build-probe.py`, `android/native_payload.py` | Direct `javac` + `d8` + `aapt2` + `zipalign` (16 KiB aligned) + `apksigner` pipeline (no Gradle or NDK required) |
@@ -109,10 +110,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` automatically reads `android:versionName` from [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) and outputs signed, 16 KiB-aligned APKs into `android/.probe-build/` using a unified naming format:
 
-| Build Mode | Command Flag | Output Filename Format | Example (`0.8.8`) |
+| Build Mode | Command Flag | Output Filename Format | Example (`0.8.9`) |
 | --- | --- | --- | --- |
-| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.8.8_release.apk` |
-| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.8.8_debug.apk` |
+| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.8.9_release.apk` |
+| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.8.9_debug.apk` |
 
 - `--release` compiles Java with `-g:none`, runs D8 with `--release`, and sets `android:debuggable="false"`.
 - Custom signing keystore is supported via `--keystore <path> --ks-pass <pass> --ks-alias <alias>`. Without `--keystore`, the script reuses `android/.probe-build/debug.jks` so incremental upgrades can install in place with `adb install -r`.
@@ -120,7 +121,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### Install & Launch
 
 ```bash
-adb install -r android/.probe-build/凤尾鱼_0.8.8_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.8.9_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```

@@ -1708,6 +1708,10 @@ void Session::launch(QProcess &process, const QString &binary) {
         target.insert("LD_LIBRARY_PATH", dir.absolutePath());
         target.insert("LIBGL_ALWAYS_SOFTWARE", "1");
         target.insert("mesa_glthread", "true");
+        // Software llvmpipe must run on Qt's basic render loop; leaving threaded inherited from Lipstick
+        // without QSG_FIXED_ANIMATION_STEP causes QSGAnimationDriver to flip between VSyncMode (8.3ms/frame
+        // slow-motion at 20-30 FPS) and TimerMode, producing intermittent slow animations in Browser/WebView.
+        target.insert("QSG_RENDER_LOOP", "basic");
     };
     if (keyboard.state() == QProcess::NotRunning) {
         auto input = env;
@@ -1743,18 +1747,25 @@ void Session::launch(QProcess &process, const QString &binary) {
                     || reqs.contains("libqt5embedwidget") || reqs.contains("libxul")
                     || reqs.contains("qtmozembed")) return true;
         }
+        // Only treat an app as WebView-primary if its entry QML pages directly instantiate WebView
+        // (avoid downgrading native Silica GPU apps like harbour-sailfishclub that only keep an optional WebViewLogin component).
         const QString qmlDir = dir.absoluteFilePath("usr/share/" + app + "/qml");
+        auto fileUsesWebView = [](const QString &path) -> bool {
+            QFile qf(path);
+            if (!qf.open(QIODevice::ReadOnly)) return false;
+            const QByteArray head = qf.read(4096);
+            return head.contains("Sailfish.WebView") || head.contains("Qt5Mozilla")
+                    || head.contains("Sailfish.WebEngine") || head.contains("WebView {");
+        };
         if (QDir(qmlDir).exists()) {
-            QDirIterator it(qmlDir, {"*.qml"}, QDir::Files, QDirIterator::Subdirectories);
-            int scanned = 0;
-            while (it.hasNext() && scanned++ < 64) {
-                QFile qf(it.next());
-                if (qf.open(QIODevice::ReadOnly)) {
-                    const QByteArray head = qf.read(4096);
-                    if (head.contains("Sailfish.WebView") || head.contains("Qt5Mozilla")
-                            || head.contains("Sailfish.WebEngine") || head.contains("WebView {"))
-                        return true;
-                }
+            const QStringList entryCandidates = {
+                qmlDir + "/" + app + ".qml",
+                qmlDir + "/pages/FirstPage.qml",
+                qmlDir + "/pages/MainPage.qml",
+                qmlDir + "/pages/StartPage.qml"
+            };
+            for (const QString &cand : entryCandidates) {
+                if (fileUsesWebView(cand)) return true;
             }
         }
         return false;
@@ -1788,13 +1799,16 @@ void Session::launch(QProcess &process, const QString &binary) {
     if (binary == "organicmaps" && dir.exists("usr/share/organicmaps/data"))
         env.insert("MWM_RESOURCES_DIR", dir.absoluteFilePath("usr/share/organicmaps/data"));
     // Allow Sailfish GPU apps to run QML + Turnip Vulkan rendering in parallel on threaded render loop
-    // (keep basic for software llvmpipe apps like sailfish-browser/WebView/maliit-server).
+    // (explicitly force basic for software llvmpipe apps like sailfish-browser/WebView/maliit-server,
+    // since env inherits QSG_RENDER_LOOP=threaded from Lipstick).
+    // Always keep QSG_FIXED_ANIMATION_STEP=1 so if any QtQuick window uses QSGAnimationDriver it stays
+    // permanently in wall-clock TimerMode (libsfosdata.so clears consistentTiming on both GUI & render threads).
     if (env.value("SFOS_GPU") == "1" && !webApp) {
         env.insert("QSG_RENDER_LOOP", "threaded");
-        env.insert("QSG_FIXED_ANIMATION_STEP", "1");
     } else {
-        env.remove("QSG_FIXED_ANIMATION_STEP");
+        env.insert("QSG_RENDER_LOOP", "basic");
     }
+    env.insert("QSG_FIXED_ANIMATION_STEP", "1");
     env.insert("QT_IM_MODULE", "Maliit");
     env.insert("MALIIT_SERVER_ADDRESS", address);
     process.setProcessEnvironment(env);

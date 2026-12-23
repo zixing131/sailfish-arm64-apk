@@ -926,7 +926,7 @@ struct PathMap {
                 || path == "/etc/unique-id" || path == "/etc/signond.conf" || path == "/etc/locale.conf"
                 || path == "/var/lib/dbus/machine-id" || path.startsWith("/etc/ssu/")
                 || path.startsWith("/etc/zypp/") || path.startsWith("/etc/dbus-1/")
-                || path.startsWith("/var/cache/ssu/"))
+                || path.startsWith("/etc/location/") || path.startsWith("/var/cache/ssu/"))
             return root + path;
         if (!argShare.isEmpty() && path.startsWith(argShare))
             return root + "/usr/share/" + path.mid(argShare.size());
@@ -1059,13 +1059,14 @@ public:
     explicit Resources(const PathMap &map) : paths(map), root(map.root) {
         // Request higher scheduling priority (best-effort) to favor big cores on big.LITTLE SoCs.
         setpriority(PRIO_PROCESS, 0, -4);
-        // Qt 5.6 defaults QUnifiedTimer to 16 ms (62.5 FPS). Unlock for basic-loop clients,
-        // and keep real wall-clock timing (consistentTiming=false) so animations never slow down.
+        // Qt 5.6 defaults QUnifiedTimer to 16 ms (62.5 FPS). Unlock only for non-threaded loops;
+        // always keep real wall-clock timing (consistentTiming=false) so animations never slow down.
         const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
         const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 144000) : 120000;
         const int animIntervalMs = qBound(4, (1000000 / refreshMhz) - 1, 8);
         if (auto *ut = QUnifiedTimer::instance(true)) {
-            ut->setTimingInterval(animIntervalMs);
+            if (qgetenv("QSG_RENDER_LOOP") != "threaded")
+                ut->setTimingInterval(animIntervalMs);
             ut->setConsistentTiming(false);
         }
         if (qgetenv("WAYLAND_DISPLAY") != "sfos-desktop") {
@@ -1183,11 +1184,25 @@ public:
             }, Qt::QueuedConnection);
             auto *fpsOverlay = new FramerateOverlay(window, true);
             new DirectScanoutController(window, fpsOverlay);
-            // QSGAnimationDriver sets consistentTiming=true when QSG_FIXED_ANIMATION_STEP=1; clear it
-            // immediately after show so QUnifiedTimer uses QSGAnimationDriver's real wall-clock timer mode.
-            QTimer::singleShot(0, window, [] {
+            // QSGAnimationDriver sets consistentTiming=true when QSG_FIXED_ANIMATION_STEP=1 on BOTH
+            // the GUI thread and QSGRenderThread (and whenever a new window/render thread starts).
+            // Clear it on both threads so QUnifiedTimer always advances by real wall-clock time.
+            auto enforceWallClock = [window] {
                 if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
-            });
+                QTimer::singleShot(0, window, [] {
+                    if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+                });
+                connect(window, &QQuickWindow::afterAnimating, window, [] {
+                    if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+                }, Qt::DirectConnection);
+                connect(window, &QQuickWindow::sceneGraphInitialized, window, [] {
+                    if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+                }, Qt::DirectConnection);
+                connect(window, &QQuickWindow::beforeSynchronizing, window, [] {
+                    if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+                }, Qt::DirectConnection);
+            };
+            enforceWallClock();
             fprintf(stderr, "SFOS_COMPOSITOR_PIPELINE=threaded-120 refresh=%d\n", refreshMhz);
             return false;
         }
@@ -1198,9 +1213,19 @@ public:
         // Sailfish Silica apps render transparent over Lipstick's Ambience ApplicationBackground/CoverBackground.
         if (browser || window->color() == QColor(Qt::white)) window->setColor(Qt::transparent);
         new FramerateOverlay(window, false);
+        if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
         QTimer::singleShot(0, window, [] {
             if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
         });
+        connect(window, &QQuickWindow::afterAnimating, window, [] {
+            if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+        }, Qt::DirectConnection);
+        connect(window, &QQuickWindow::sceneGraphInitialized, window, [] {
+            if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+        }, Qt::DirectConnection);
+        connect(window, &QQuickWindow::beforeSynchronizing, window, [] {
+            if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+        }, Qt::DirectConnection);
         connect(window, &QQuickWindow::frameSwapped, window, [display] {
             int n = wl_display_flush(display);
             static int reports = 0;

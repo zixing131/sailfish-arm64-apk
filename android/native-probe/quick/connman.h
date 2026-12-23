@@ -32,6 +32,7 @@ class Connman final : public QDBusVirtualObject {
     QFileSystemWatcher watcher;
     QVariantMap manager;
     Entries technologies, services;
+    bool gpsPowered = true;
     const QString root = "net.connman.Manager", technology = "net.connman.Technology", service = "net.connman.Service";
 
     static QVariant entries(const Entries &items) {
@@ -80,6 +81,7 @@ class Connman final : public QDBusVirtualObject {
             tech["/net/connman/technology/cellular"] = {{"Type", "cellular"}, {"Name", "Mobile data"}, {"Connected", true}, {"Powered", true}};
         if (type == "ethernet")
             tech["/net/connman/technology/" + type] = {{"Type", type}, {"Name", names[kind]}, {"Connected", true}, {"Powered", true}};
+        tech["/net/connman/technology/gps"] = {{"Type", "gps"}, {"Name", "GPS"}, {"Powered", gpsPowered}, {"Connected", false}};
         if (kind) {
             routes[path] = {{"Type", type}, {"Name", QString("Android %1").arg(names[kind])}, {"State", state},
                             {"Available", true}, {"Immutable", true}};
@@ -124,6 +126,15 @@ public:
         if (!watcher.addPath("connectivity")) return false;
         update();
         return !manager.isEmpty() && bus.registerVirtualObject("/", this, QDBusConnection::SubPath) && bus.registerService("net.connman");
+    }
+    void setGpsPowered(bool on) {
+        if (gpsPowered == on) return;
+        gpsPowered = on;
+        const QString gpsPath = QStringLiteral("/net/connman/technology/gps");
+        const QVariantMap old = technologies.value(gpsPath);
+        QVariantMap now{{"Type", "gps"}, {"Name", "GPS"}, {"Powered", gpsPowered}, {"Connected", false}};
+        technologies.insert(gpsPath, now);
+        if (!old.isEmpty()) changed(gpsPath, technology, old, now);
     }
     QString introspect(const QString &) const override { return {}; }
     bool handleMessage(const QDBusMessage &msg, const QDBusConnection &connection) override {

@@ -47,11 +47,12 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private volatile HostVideos videos;
     private volatile HostNetwork network;
     private volatile HostBluetooth bluetooth;
+    private volatile HostLocation location;
     private volatile long lastRelease;
     private long nextMove;
     private volatile boolean resumed;
     private boolean askedCamera, pairedRequested, pendingSoftware;
-    private long lastBtPermAsk;
+    private long lastBtPermAsk, lastLocPermAsk;
     private volatile boolean focused;
     private volatile boolean closing;
     private volatile boolean vsyncPosted;
@@ -259,6 +260,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (audio != null) audio.setResumed(resumed);
         if (network != null) network.refreshRadios();
         if (bluetooth != null) bluetooth.sendAdapterState();
+        if (location != null) location.refreshState();
         if ((!desktop || keyguard == 1) && session.getState() == Thread.State.NEW) session.start();
         if (pendingSoftware && videoForeground()) {
             pendingSoftware = false;
@@ -327,6 +329,19 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         });
     }
 
+    void requestLocationPermissions() {
+        runOnUiThread(() -> {
+            if (!videoForeground() || deviceChecks || testPackage) return;
+            long now = SystemClock.uptimeMillis();
+            if (now - lastLocPermAsk < 10_000) return;
+            lastLocPermAsk = now;
+            requestPermissions(new String[]{
+                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION
+            }, 5);
+        });
+    }
+
     private void openRadio(int message) {
         if (!resumed || !focused || keyguard != 1 || closing || lastRelease == 0
                 || SystemClock.uptimeMillis() - lastRelease > 1500) return;
@@ -363,6 +378,15 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (request == 3) {
             android.widget.Toast.makeText(this, allowed ? "已授权麦克风，请重新按下录像键" : "未授权麦克风，没有开始录像",
                     android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (request == 5) {
+            boolean anyLoc = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    || checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (location != null) location.onPermissionResult(anyLoc);
+            if (!anyLoc) android.widget.Toast.makeText(this, "未授权位置信息，GPS 定位不可用", android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
         if (request == 2 || request == 4) {
@@ -616,6 +640,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 if (!deviceChecks) {
                     try { bluetooth = new HostBluetooth(this, work); }
                     catch (IOException | RuntimeException e) { Log.w(TAG, "蓝牙桥接不可用", e); }
+                    try { location = new HostLocation(this, work); }
+                    catch (IOException | RuntimeException e) { Log.w(TAG, "GPS 定位桥接不可用", e); }
                 }
                 try { power = new HostPower(this, work, network.handler); }
                 catch (IOException | SecurityException e) { Log.w(TAG, "电池状态不可用", e); }
@@ -750,6 +776,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             if (videos != null) videos.close();
             if (audio != null) audio.close();
             if (power != null) power.close();
+            if (location != null) location.close();
             if (bluetooth != null) bluetooth.close();
             if (network != null) network.close();
             sessionWork = null;

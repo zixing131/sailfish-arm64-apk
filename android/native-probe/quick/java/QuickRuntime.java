@@ -536,6 +536,10 @@ final class QuickRuntime {
                 Os.chmod(imeiFile.toString(), 0600);
             }
             Files.createDirectories(root.resolve("etc"));
+            var locDir = Files.createDirectories(root.resolve("etc/location"));
+            Files.write(locDir.resolve("location.conf"),
+                    ("[location]\nenabled=true\ngps\\enabled=true\ngps\\flight_mode=false\ncustom_mode=false\n")
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
             Files.createDirectories(root.resolve("var/lib/dbus"));
             Files.createDirectories(root.resolve("var/cache/ssu"));
             // D-Bus uses the 32-hex machine-id; SSU deviceUid reads etc/unique-id (15-digit IMEI) when etc/machine-id is absent.

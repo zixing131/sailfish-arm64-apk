@@ -1,5 +1,6 @@
 #include "session.h"
 #include "connman.h"
+#include "geoclue.h"
 #include "packages.h"
 #include <QtCore/qdir.h>
 #include <QtCore/qeventloop.h>
@@ -330,6 +331,9 @@ bool SessionBus::start() {
         auto network = QDBusConnection::connectToBus(QString::fromUtf8(qgetenv("DBUS_SYSTEM_BUS_ADDRESS")), "sfos-network");
         auto connman = new Connman(network, &system);
         if (!connman->start()) fprintf(stderr, "SFOS_CONNMAN=unavailable\n");
+        auto geoclue = new Geoclue(&system);
+        geoclue->setStateCallback([connman](bool enabled) { connman->setGpsPowered(enabled); });
+        if (!geoclue->start()) fprintf(stderr, "SFOS_GEOCLUE=unavailable\n");
         auto display = new Display(device, &system);
         QObject::connect(&keyguard, &AndroidKeyguard::stateChanged, display, [display](uint state) {
             display->setVisible(state == 0);
@@ -502,7 +506,9 @@ void SessionBus::syncInstalledDbusServices(bool reloadDaemons) {
             }
             if (svcName.isEmpty() || execLine.isEmpty()) continue;
             if (svcName == "org.nemomobile.FileOperations"
-                    || svcName == "com.google.code.AccountsSSO.SingleSignOn") continue;
+                    || svcName == "com.google.code.AccountsSSO.SingleSignOn"
+                    || svcName == "org.freedesktop.Geoclue.Master"
+                    || svcName.startsWith("org.freedesktop.Geoclue.Providers.")) continue;
             const QStringList parts = execLine.split(QRegularExpression("\\s+"), QString::SkipEmptyParts);
             if (parts.isEmpty()) continue;
             QString exe = parts.first();

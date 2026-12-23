@@ -120,6 +120,7 @@ static const char *map_path(const char *path, char *buf, size_t sz) {
         if (strncmp(path, "/etc/ssu/", 9) != 0
                 && strncmp(path, "/etc/zypp/", 10) != 0
                 && strncmp(path, "/etc/dbus-1/", 12) != 0
+                && strncmp(path, "/etc/location/", 14) != 0
                 && strcmp(path, "/etc/locale.conf") != 0
                 && strcmp(path, "/etc/hw-release") != 0
                 && strcmp(path, "/etc/os-release") != 0) {
