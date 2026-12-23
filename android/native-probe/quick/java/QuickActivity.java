@@ -71,7 +71,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (retry != null) retry.setVisibility(locked ? android.view.View.GONE : android.view.View.VISIBLE);
         if (locked) {
             screen.setVisibility(android.view.View.INVISIBLE);
-            status.setText("请先在 Android 设置并解锁安全锁屏，再启动风味旗鱼");
+            status.setText("请先在 Android 设置并解锁安全锁屏，再启动凤尾鱼");
             status.setVisibility(android.view.View.VISIBLE);
         } else if (retry != null) {
             status.setVisibility(android.view.View.GONE);
@@ -153,7 +153,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         status.setGravity(Gravity.CENTER);
         status.setTextColor(Color.WHITE);
         status.setTextSize(16);
-        status.setText("正在启动风味旗鱼…");
+        status.setText("正在启动凤尾鱼…");
         var title = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         title.topMargin = Math.round(24 * getResources().getDisplayMetrics().density);
         layout.addView(status, title);
@@ -380,19 +380,15 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         float margin = (100 - pct) / 200f;
         int yStart = Math.round(h * margin);
         int yEnd = Math.round(h * (1f - margin));
-        int xStart = Math.round(w * margin);
-        int xEnd = Math.round(w * (1f - margin));
         int edge = Math.min(Math.min(w, h) / 4, Math.round(48 * getResources().getDisplayMetrics().density));
+        // Android only permits system gesture exclusion on the left/right edges (top/bottom are mandatorySystemGestures).
         var rects = java.util.Arrays.asList(
                 new android.graphics.Rect(0, yStart, edge, yEnd),
-                new android.graphics.Rect(w - edge, yStart, w, yEnd),
-                new android.graphics.Rect(xStart, 0, xEnd, edge),
-                new android.graphics.Rect(xStart, h - edge, xEnd, h)
+                new android.graphics.Rect(w - edge, yStart, w, yEnd)
         );
         decor.setSystemGestureExclusionRects(rects);
         Log.i(TAG, "SFOS_GESTURE_EXCLUSION=on pct=" + pct + " edge=" + edge
-                + " y=" + yStart + ".." + yEnd + "/" + h
-                + " x=" + xStart + ".." + xEnd + "/" + w);
+                + " y=" + yStart + ".." + yEnd + "/" + h);
     }
 
     private void applyBars() {

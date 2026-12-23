@@ -134,31 +134,28 @@ public final class DisplaySettingsActivity extends Activity {
             float xEnd = left + pw * (1f - marginFrac);
 
             if (enabled) {
-                // Reserved corner bands (system gesture zones)
+                // Top/bottom are Android mandatory system gesture zones (cannot be overridden by non-root apps)
+                canvas.drawRect(left + corner * 0.4f, top, left + pw - corner * 0.4f, top + band * 0.85f, reservePaint);
+                canvas.drawRect(left + corner * 0.4f, top + ph - band * 0.85f, left + pw - corner * 0.4f, top + ph, reservePaint);
+                // Left/right reserved corner bands (Android back gesture zones)
                 if (marginFrac > 0.001f) {
                     canvas.drawRect(left, top + corner * 0.4f, left + band, yStart, reservePaint);
                     canvas.drawRect(left, yEnd, left + band, top + ph - corner * 0.4f, reservePaint);
                     canvas.drawRect(left + pw - band, top + corner * 0.4f, left + pw, yStart, reservePaint);
                     canvas.drawRect(left + pw - band, yEnd, left + pw, top + ph - corner * 0.4f, reservePaint);
-                    canvas.drawRect(left + corner * 0.4f, top, xStart, top + band, reservePaint);
-                    canvas.drawRect(xEnd, top, left + pw - corner * 0.4f, top + band, reservePaint);
-                    canvas.drawRect(left + corner * 0.4f, top + ph - band, xStart, top + ph, reservePaint);
-                    canvas.drawRect(xEnd, top + ph - band, left + pw - corner * 0.4f, top + ph, reservePaint);
                 }
-                // Intercepted middle N% bands on all 4 edges (Sailfish gesture zones)
+                // Intercepted middle N% bands on left & right edges (Sailfish gesture zones)
                 canvas.drawRect(left, yStart, left + band, yEnd, interceptPaint);
                 canvas.drawRect(left + pw - band, yStart, left + pw, yEnd, interceptPaint);
-                canvas.drawRect(xStart, top, xEnd, top + band, interceptPaint);
-                canvas.drawRect(xStart, top + ph - band, xEnd, top + ph, interceptPaint);
 
                 int sideEach = (100 - percent) / 2;
-                canvas.drawText("四边中间 " + percent + "%", phoneRect.centerX(), phoneRect.centerY() - 8f * d, labelPaint);
-                canvas.drawText("拦截系统手势", phoneRect.centerX(), phoneRect.centerY() + 12f * d, subLabelPaint);
-                canvas.drawText(sideEach > 0 ? ("两端各留 " + sideEach + "%") : "全边拦截",
+                canvas.drawText("左右中间 " + percent + "%", phoneRect.centerX(), phoneRect.centerY() - 8f * d, labelPaint);
+                canvas.drawText("拦截侧滑返回手势", phoneRect.centerX(), phoneRect.centerY() + 12f * d, subLabelPaint);
+                canvas.drawText(sideEach > 0 ? ("上下各留 " + sideEach + "%") : "左右全高拦截",
                         phoneRect.centerX(), phoneRect.centerY() + 30f * d, subLabelPaint);
             } else {
-                canvas.drawText("已关闭手势拦截", phoneRect.centerX(), phoneRect.centerY(), labelPaint);
-                canvas.drawText("四边均使用系统手势", phoneRect.centerX(), phoneRect.centerY() + 20f * d, subLabelPaint);
+                canvas.drawText("已关闭侧滑拦截", phoneRect.centerX(), phoneRect.centerY(), labelPaint);
+                canvas.drawText("左右边缘均使用系统返回", phoneRect.centerX(), phoneRect.centerY() + 20f * d, subLabelPaint);
             }
             canvas.drawRoundRect(phoneRect, corner, corner, frameStroke);
         }
@@ -168,7 +165,7 @@ public final class DisplaySettingsActivity extends Activity {
         setTheme(android.R.style.Theme_DeviceDefault_DayNight);
         super.onCreate(state);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
-        setTitle("风味旗鱼显示设置");
+        setTitle("凤尾鱼显示设置");
         if (Build.VERSION.SDK_INT < 35) getWindow().setDecorFitsSystemWindows(false);
         var attrs = getWindow().getAttributes();
         attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
@@ -205,7 +202,7 @@ public final class DisplaySettingsActivity extends Activity {
         fullscreen = addSwitch(content, "全屏显示", initial.fullscreen);
         avoidTop = addSwitch(content, "避开顶部状态栏和摄像头挖孔", initial.avoidTop);
         avoidBottom = addSwitch(content, "避开底部手势导航区", initial.avoidBottom);
-        blockBackGesture = addSwitch(content, "拦截四边中间区域系统手势（上下左右）", initial.blockBackGesture);
+        blockBackGesture = addSwitch(content, "拦截左右边缘中间区域系统返回手势", initial.blockBackGesture);
 
         gestureLabel = new TextView(this);
         gestureLabel.setTextSize(15);
@@ -239,7 +236,7 @@ public final class DisplaySettingsActivity extends Activity {
         content.addView(gesturePreview, previewParams);
 
         var legend = new TextView(this);
-        legend.setText("■ 青色：旗鱼手势拦截区（可拖动滑块或上下拖动图示调节）   ■ 琥珀色：保留给安卓系统的边缘区域\n关闭「避开顶部状态栏和摄像头挖孔」时，将自动启用旗鱼原生刘海与圆角适配。");
+        legend.setText("■ 青色：旗鱼侧滑手势拦截区（可拖动滑块或上下拖动图示调节）   ■ 琥珀色：安卓系统手势区\n注：顶部下拉通知栏与底部导航条属于安卓系统强制保留手势（mandatorySystemGestures），非 Root 应用无法彻底拦截。\n关闭「避开顶部状态栏和摄像头挖孔」时，将自动启用旗鱼原生刘海与圆角适配。");
         legend.setTextSize(13);
         legend.setPadding(0, dp(4), 0, dp(12));
         content.addView(legend);
@@ -297,8 +294,8 @@ public final class DisplaySettingsActivity extends Activity {
         gestureBar.setEnabled(policy.blockBackGesture);
         int side = (100 - policy.gestureInterceptPercent) / 2;
         String labelText = policy.blockBackGesture
-                ? ("边缘拦截比例：中间 " + policy.gestureInterceptPercent + "%（两端各留 " + side + "% 系统手势）")
-                : "边缘拦截比例：已关闭（四边均使用安卓系统手势）";
+                ? ("左右拦截比例：中间 " + policy.gestureInterceptPercent + "%（上下两端各留 " + side + "% 系统返回）")
+                : "左右拦截比例：已关闭（左右边缘均使用安卓系统返回）";
         if (!labelText.contentEquals(gestureLabel.getText())) gestureLabel.setText(labelText);
         Rect area = policy.viewport(getWindowManager().getCurrentWindowMetrics());
         var bounds = getWindowManager().getCurrentWindowMetrics().getBounds();

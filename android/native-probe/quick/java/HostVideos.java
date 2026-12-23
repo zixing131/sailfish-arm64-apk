@@ -56,6 +56,20 @@ final class HostVideos implements AutoCloseable {
                 client.setSoTimeout(3000);
                 var in = new DataInputStream(client.getInputStream());
                 int op = in.readUnsignedByte();
+                if (op == 'A') {
+                    int len = in.readUnsignedShort();
+                    if (len < 1 || len > 1024) continue;
+                    byte[] pbytes = new byte[len];
+                    in.readFully(pbytes);
+                    Path audioFile = resolveAudioFile(new String(pbytes, StandardCharsets.UTF_8));
+                    if (audioFile == null || closed || !activity.videoForeground()) continue;
+                    pause();
+                    var connection = client;
+                    playback.set(connection);
+                    new Thread(() -> playAudio(connection, audioFile), "SailfishAudioPreview").start();
+                    client = null;
+                    continue;
+                }
                 byte[] bytes = new byte[23];
                 in.readFully(bytes);
                 String name = new String(bytes, StandardCharsets.US_ASCII);
@@ -208,6 +222,84 @@ final class HostVideos implements AutoCloseable {
             player.release();
             if (focused) manager.abandonAudioFocusRequest(focus);
         }
+    }
+
+    private Path resolveAudioFile(String raw) {
+        if (raw == null || raw.isEmpty() || raw.contains("..")) return null;
+        String lower = raw.toLowerCase(java.util.Locale.ROOT);
+        if (!(lower.endsWith(".ogg") || lower.endsWith(".oga") || lower.endsWith(".wav")
+                || lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".flac")
+                || lower.endsWith(".opus") || lower.endsWith(".aac"))) return null;
+        try {
+            Path candidate;
+            if (raw.startsWith("/usr/share/sounds/") || raw.startsWith("/usr/share/ambience/")) {
+                candidate = work.resolve(raw.substring(1));
+            } else {
+                candidate = Path.of(raw);
+            }
+            if (!Files.exists(candidate)) return null;
+            Path real = candidate.toRealPath();
+            if (!Files.isRegularFile(real)) return null;
+            Path homeReal = home.toRealPath();
+            Path cacheReal = activity.getCacheDir().toPath().toRealPath();
+            if (real.startsWith(homeReal) || real.startsWith(cacheReal)) return real;
+        } catch (IOException | RuntimeException ignored) { }
+        return null;
+    }
+
+    private void playAudio(LocalSocket socket, Path file) {
+        try (socket) {
+            var fd = Os.open(file.toString(), OsConstants.O_RDONLY, 0);
+            var player = new MediaPlayer();
+            var manager = activity.getSystemService(AudioManager.class);
+            var attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
+            var focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(change -> { if (change < 0 && playback.get() == socket) pause(); }).build();
+            boolean focused = false;
+            try {
+                var done = new AtomicBoolean();
+                player.setAudioAttributes(attrs);
+                player.setOnCompletionListener(p -> done.set(true));
+                player.setOnErrorListener((p, w, e) -> { done.set(true); return true; });
+                player.setDataSource(fd);
+                player.prepare();
+                int duration = Math.max(0, player.getDuration());
+                var out = new DataOutputStream(socket.getOutputStream());
+                out.writeInt(duration);
+                out.flush();
+                focused = manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+                player.start();
+                var pfd = new android.system.StructPollfd();
+                pfd.fd = socket.getFileDescriptor();
+                pfd.events = (short) OsConstants.POLLIN;
+                var pfds = new android.system.StructPollfd[]{pfd};
+                var in = socket.getInputStream();
+                while (!closed && playback.get() == socket && activity.videoForeground() && !done.get()) {
+                    pfd.revents = 0;
+                    int ready = Os.poll(pfds, 120);
+                    if (ready > 0) {
+                        if ((pfd.revents & (OsConstants.POLLHUP | OsConstants.POLLERR)) != 0) break;
+                        if ((pfd.revents & OsConstants.POLLIN) != 0) {
+                            int b = in.read();
+                            if (b == -1 || b == 0) break;
+                        }
+                    }
+                }
+                if (done.get()) {
+                    out.writeInt(-1);
+                    out.flush();
+                }
+            } finally {
+                player.release();
+                if (focused) manager.abandonAudioFocusRequest(focus);
+                Os.close(fd);
+            }
+        } catch (IOException | ErrnoException | RuntimeException e) {
+            if (playback.get() == socket) Log.w(QuickActivity.TAG, "音频预览中断: " + e.getClass().getSimpleName());
+        } finally { playback.compareAndSet(socket, null); }
     }
 
     void pause() {

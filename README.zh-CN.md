@@ -1,8 +1,8 @@
-# 风味旗鱼（Sailfish Native ARM64 for Android）
+# 凤尾鱼（Sailfish Native ARM64 for Android）
 
 [English](README.md) | 简体中文
 
-**风味旗鱼** 是一款能在**未 Root 的 ARM64 Android 手机**上以单个 APK 原生运行正版 **Sailfish OS 5.2.0.22（Finlayson）** 桌面系统的项目——**无需 Android Root、无需 QEMU 虚拟机、无需刷机或修改内核，全程保持 SELinux `Enforcing`**。
+**凤尾鱼** 是一款能在**未 Root 的 ARM64 Android 手机**上以单个 APK 原生运行正版 **Sailfish OS 5.2.0.22（Finlayson）** 桌面系统的项目——**无需 Android Root、无需 QEMU 虚拟机、无需刷机或修改内核，全程保持 SELinux `Enforcing`**。
 
 项目通过兼容层与 Termux glibc 2.44 运行时，在 Android 宿主 ARM64 内核上直接执行官方 Sailfish OS ARM64 ELF 二进制文件（Qt 5.6.3、Lipstick Wayland 合成器、Silica UI 框架、Gecko 115 浏览器及核心系统守护进程），并自研高帧率合成桥接与 Android 硬件适配层，在现代安卓旗舰与主流 ARM64 机型上提供原汁原味且流畅的旗鱼系统体验。
 
@@ -26,18 +26,18 @@
 
 ### 3. 应用生态、商店与本地 RPM 安装
 - **Jolla 账号与官方商店**：支持注册和登录 Jolla 账号，直连 Jolla 官方商店浏览、下载和安装应用。
-- **内置社区仓库与系统应用**：内置 **旗鱼俱乐部仓库（`harbour-sailfishclub-repo`）** 及全套原版系统应用（设置、原生 Gecko 115 浏览器、图库、相机、时钟、联系人、电话/消息界面、计算器 MeeCalc、教程、Silica 组件库等）。
+- **内置社区仓库与系统应用**：内置 **旗鱼俱乐部仓库（`harbour-sailfishclub-repo`）** 及全套原版系统应用（设置、原生 Gecko 115 浏览器——支持手机/桌面模式切换与 FFmpeg 5.1 H.264/AAC HTML5 音视频解码、图库、相机、时钟、联系人、电话/消息界面、计算器 MeeCalc、教程、Silica 组件库等）。
 - **本地 `.rpm` 安装与缺失依赖自动补齐**：内置原生 `rpm` / `rpmdec` 兼容工具链，支持商店在线安装与本地 `.rpm` 软件包安装/卸载，遇到缺少的共享库时自动下载补齐，并完整支持 `xdg-open` 与 `invoker` 跨应用拉起。
 - **完整简体中文与第三方输入法**：内置全套简体中文系统翻译，结合 `libsfosfs.so` POSIX 路径重定向库，支持安装和启用搜鸟输入法等第三方中文输入法。
 
 ### 4. 免登录开发者模式、内置 SSH 与虚拟 Rootfs 环境
 - **免登录开发者工具**：进入 **设置 → 系统 → 开发者工具**，无需登录 Jolla 账号即可直接开启开发者模式、远程 SSH 连接以及官方原生帧速率（FPS）实时浮窗。
 - **内置 Dropbear SSH 服务**：集成静态 ARM64 Dropbear SSH 服务（`sfos-sshd`，默认端口 `2222`），可在开发者工具页直接自定义监听端口，并实时读取显示手机当前 WLAN IP 与 USB 地址。
-- **虚拟 `/` 根目录与内部 `root` / `devel-su`**：集成官方 5.2 动态 `busybox` 与自研 `libsfosroot.so` / `sfos-sh` / `sfos-su`，呈现完整的 Sailfish OS 虚拟根目录视图（`/bin`、`/etc`、`/usr`、`/home/defaultuser`、`/root`、`/opt`、`/var`、`/tmp`、`/sdcard`），同时支持 `defaultuser` 登录后 `devel-su` / `su` 提权，以及直接使用 `root@` SSH 登录。
+- **虚拟 `/` 根目录、常用旗鱼 CLI 与内部 `root` / `devel-su`**：集成官方 5.2 动态 `busybox`、自研 `libsfosroot.so` / `sfos-sh` / `sfos-su` 及常用旗鱼命令行工具（`ssu`、`pkcon`/`pk`、`zypper`、`systemctl`、`mcetool`、`timedclient-qt5`、`dbus-send`、`curl`、`wget`、`dconf`、`rpm`、`sailfish-qml`、`journalctl`），呈现完整的 Sailfish OS 虚拟根目录视图（`/bin`、`/etc`、`/usr`、`/home/defaultuser`、`/root`、`/opt`、`/var`、`/tmp`、`/sdcard`），同时支持 `defaultuser` 登录后 `devel-su` / `su` 提权，以及直接使用 `root@` SSH 登录。
 
 ### 5. Android 硬件与系统能力桥接
 - **网络与证书**：`HostNetwork` 实时同步 Android Wi-Fi / 蜂窝 / VPN 状态到 ConnMan，主机名解析委托 Android 当前网络并采用 Android 信任证书校验 HTTPS。
-- **音频输出**：通过私有 PulseAudio FIFO 管线向 Android `AudioTrack` 输出 48 kHz 双声道 PCM16 音频。
+- **音频输出与系统铃声**：通过私有 PulseAudio FIFO 管线向 Android `AudioTrack` 输出 48 kHz 双声道 PCM16 音频，并内置官方 Sailfish OS 5.2 默认系统铃声（`jolla-ringtones`）、系统氛围音效（`jolla-ambient`）与标准 freedesktop 音效包。
 - **相机与私有图库**：基于 Android Camera2 实现前后摄取景、触摸对焦、JPEG 拍照及 720p H.264/AAC 录像（保存至 APK 私有存储）；内置 TinySPARQL 内存图库索引与 Android `MediaPlayer` 视频硬解回放。
 - **电池、亮度与蓝牙**：通过 MCE 同步宿主电量、充电状态、省电模式与屏幕亮度，支持在设置中查看 Android 已配对蓝牙设备并一键跳转系统设置管理。
 
@@ -108,10 +108,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` 会自动读取 [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) 中的 `android:versionName`，并在 `android/.probe-build/` 下按统一格式输出完成 16 KiB 对齐与签名的 APK：
 
-| 构建模式 | 命令行参数 | 输出文件名格式 | 当前版本示例（`0.7.7`） |
+| 构建模式 | 命令行参数 | 输出文件名格式 | 当前版本示例（`0.8.0`） |
 | --- | --- | --- | --- |
-| **Release 发布版** | `--release` | `风味旗鱼_<版本号>_release.apk` | `风味旗鱼_0.7.7_release.apk` |
-| **Debug 调试版** | *（默认）* | `风味旗鱼_<版本号>_debug.apk` | `风味旗鱼_0.7.7_debug.apk` |
+| **Release 发布版** | `--release` | `凤尾鱼_<版本号>_release.apk` | `凤尾鱼_0.8.0_release.apk` |
+| **Debug 调试版** | *（默认）* | `凤尾鱼_<版本号>_debug.apk` | `凤尾鱼_0.8.0_debug.apk` |
 
 - `--release` 模式会关闭 Java 调试符号（`javac -g:none`）、启用 `D8 --release` 优化，并在清单中写入 `android:debuggable="false"`。
 - 如需使用自有正式签名密钥，可追加 `--keystore <密钥路径> --ks-pass <密码参数> --ks-alias <别名>`；默认复用 `android/.probe-build/debug.jks`，方便日常使用 `adb install -r` 保留数据覆盖安装。
@@ -119,7 +119,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### 安装与启动
 
 ```bash
-adb install -r android/.probe-build/风味旗鱼_0.7.7_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.8.0_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```
@@ -129,7 +129,7 @@ adb logcat -s SailfishQuick
 ## 使用说明
 
 ### 显示设置与手势操作
-- 在安卓桌面长按 **风味旗鱼** 图标进入 **显示设置**，可切换全屏显示，或分别设置避开顶部状态栏/挖孔区与底部手势导航栏。
+- 在安卓桌面长按 **凤尾鱼** 图标进入 **显示设置**，可切换全屏显示、图形化调节左右边缘中间区域系统返回手势拦截比例（默认中间 80%），或分别设置避开顶部状态栏/挖孔区与底部手势导航栏。
 - 屏幕左右边缘向内滑动为旗鱼返回/切卡片手势；按 Android **Home** 键退至后台保持会话，按 **Back** 键唤出退出确认。
 
 ### 开发者模式与 SSH 连接

@@ -1,8 +1,8 @@
-# Sailfish Native ARM64 for Android (风味旗鱼)
+# Sailfish Native ARM64 for Android (凤尾鱼)
 
 English | [简体中文](README.zh-CN.md)
 
-**风味旗鱼 (Sailfish Native ARM64)** runs genuine **Sailfish OS 5.2.0.22 (Finlayson)** ARM64 natively inside a standard Android APK — **no Android root required, no QEMU virtualization, no kernel patching, and SELinux remains `Enforcing`**.
+**凤尾鱼 (Sailfish Native ARM64)** runs genuine **Sailfish OS 5.2.0.22 (Finlayson)** ARM64 natively inside a standard Android APK — **no Android root required, no QEMU virtualization, no kernel patching, and SELinux remains `Enforcing`**.
 
 By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Wayland compositor, Silica UI framework, Gecko 115 browser, and core system daemons) directly on the Android ARM64 kernel through a compatible glibc 2.44 userspace and custom Wayland/D-Bus/hardware bridges, this project delivers a fast, authentic Sailfish OS experience on modern ARM64 Android phones.
 
@@ -26,18 +26,18 @@ By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Way
 
 ### 3. App Ecosystem, Stores & Local RPM Support
 - **Jolla Account & Jolla Store**: Supports registering and signing in with a Jolla account, browsing, and downloading apps from the official Jolla Store.
-- **Built-in Sailfish Club Repository**: Pre-integrated **Sailfish Club Repo (`harbour-sailfishclub-repo`)** alongside core native Sailfish apps (Settings, Sailfish Browser / Gecko 115, Gallery, Camera, Clock, People/Contacts, Phone/Messages UI, MeeCalc, Tutorial, Silica Component Gallery).
+- **Built-in Sailfish Club Repository**: Pre-integrated **Sailfish Club Repo (`harbour-sailfishclub-repo`)** alongside core native Sailfish apps (Settings, Sailfish Browser / Gecko 115 with mobile/desktop UA toggle and FFmpeg 5.1 H.264/AAC HTML5 video support, Gallery, Camera, Clock, People/Contacts, Phone/Messages UI, MeeCalc, Tutorial, Silica Component Gallery).
 - **Local `.rpm` Installer & Auto Dependency Repair**: Built-in `rpm` / `rpmdec` compatibility layer installs both store and local ARM64 `.rpm` packages, automatically fetches missing shared libraries when needed, and supports `xdg-open` and `invoker` cross-app launching.
 - **Localization & Third-Party Input Methods**: Full Simplified Chinese system translations and POSIX path redirection (`libsfosfs.so`) enabling third-party keyboards (e.g., Souniao Chinese IME).
 
 ### 4. Built-in SSH, Developer Tools & Virtual Sailfish Rootfs
 - **Login-Free Developer Mode**: Open **Settings → System → Developer tools** without needing a Jolla account to toggle Developer Mode, SSH remote access, and the official Silica FPS overlay.
 - **Built-in Dropbear SSH Server**: Static ARM64 Dropbear SSH server (`sfos-sshd`, default port `2222`) with customizable port directly inside Developer Tools and live Android WLAN IP / USB address reporting.
-- **Virtual `/` Rootfs & Internal `root` / `devel-su`**: Ships an official Sailfish 5.2 dynamic `busybox` shell environment (`sfos-sh`, `sfos-su`, `libsfosroot.so`) presenting a complete virtual Sailfish `/` hierarchy (`/bin`, `/etc`, `/usr`, `/home/defaultuser`, `/root`, `/opt`, `/var`, `/tmp`, `/sdcard`). Supports both `defaultuser` + `devel-su`/`su` escalation and direct `root@` SSH login inside the Sailfish sandbox.
+- **Virtual `/` Rootfs, Sailfish CLI Tools & Internal `root` / `devel-su`**: Ships an official Sailfish 5.2 dynamic `busybox` shell environment (`sfos-sh`, `sfos-su`, `libsfosroot.so`) plus common Sailfish CLI tools (`ssu`, `pkcon`/`pk`, `zypper`, `systemctl`, `mcetool`, `timedclient-qt5`, `dbus-send`, `curl`, `wget`, `dconf`, `rpm`, `sailfish-qml`, `journalctl`) presenting a complete virtual Sailfish `/` hierarchy (`/bin`, `/etc`, `/usr`, `/home/defaultuser`, `/root`, `/opt`, `/var`, `/tmp`, `/sdcard`). Supports both `defaultuser` + `devel-su`/`su` escalation and direct `root@` SSH login inside the Sailfish sandbox.
 
 ### 5. Android Hardware & System Bridges
 - **Networking**: `HostNetwork` monitors Android Wi-Fi/cellular/VPN state for ConnMan, forwards DNS resolution through Android's active network, and uses Android's trusted CA certificates for TLS validation.
-- **Audio**: Private PulseAudio FIFO bridge streaming 48 kHz stereo PCM16 directly to Android `AudioTrack`.
+- **Audio & System Sounds**: Private PulseAudio FIFO bridge streaming 48 kHz stereo PCM16 directly to Android `AudioTrack`, bundled with official Sailfish OS 5.2 default ringtones (`jolla-ringtones`), ambient UI sounds (`jolla-ambient`), and freedesktop sound themes.
 - **Camera & Private Gallery**: Camera2 bridge supporting front/rear preview, tap-to-focus, JPEG capture, and up to 720p H.264/AAC recording into APK-private storage; TinySPARQL in-memory gallery indexer + Android `MediaPlayer` video playback.
 - **Power, Display & Bluetooth**: Synchronizes Android battery level/charging/power-save state and screen brightness via MCE, and displays Android paired Bluetooth devices with quick handoff to Android system settings.
 
@@ -108,10 +108,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` automatically reads `android:versionName` from [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) and outputs signed, 16 KiB-aligned APKs into `android/.probe-build/` using a unified naming format:
 
-| Build Mode | Command Flag | Output Filename Format | Example (`0.7.7`) |
+| Build Mode | Command Flag | Output Filename Format | Example (`0.8.0`) |
 | --- | --- | --- | --- |
-| **Release** | `--release` | `风味旗鱼_<version>_release.apk` | `风味旗鱼_0.7.7_release.apk` |
-| **Debug** | *(default)* | `风味旗鱼_<version>_debug.apk` | `风味旗鱼_0.7.7_debug.apk` |
+| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.8.0_release.apk` |
+| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.8.0_debug.apk` |
 
 - `--release` compiles Java with `-g:none`, runs D8 with `--release`, and sets `android:debuggable="false"`.
 - Custom signing keystore is supported via `--keystore <path> --ks-pass <pass> --ks-alias <alias>`. Without `--keystore`, the script reuses `android/.probe-build/debug.jks` so incremental upgrades can install in place with `adb install -r`.
@@ -119,7 +119,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### Install & Launch
 
 ```bash
-adb install -r android/.probe-build/风味旗鱼_0.7.7_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.8.0_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```
@@ -129,7 +129,7 @@ adb logcat -s SailfishQuick
 ## Usage Tips
 
 ### Display & Cutout Settings
-- Long-press the **风味旗鱼** icon on your Android home screen and open **Display Settings** (`显示设置`) to toggle fullscreen mode or independently avoid the top status bar/camera cutout and bottom navigation bar.
+- Long-press the **凤尾鱼** icon on your Android home screen and open **Display Settings** (`显示设置`) to toggle fullscreen mode, configure left/right edge back-gesture interception ratio graphically (default middle 80%), or independently avoid the top status bar/camera cutout and bottom navigation bar.
 - Swipe inward from the side edges for Sailfish gestures; use Android **Home** to background the session cleanly, and **Back** to access the exit prompt.
 
 ### Developer Mode & SSH Access

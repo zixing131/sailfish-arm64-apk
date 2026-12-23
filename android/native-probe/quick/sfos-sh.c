@@ -16,8 +16,15 @@ int main(int argc, char **argv) {
     }
 
     char ld[PATH_MAX], bb[PATH_MAX], preload[PATH_MAX], vroot[PATH_MAX];
+    char ld_real[PATH_MAX], bb_real[PATH_MAX];
+    const char *env_ld = getenv("SFOS_LD_LINUX");
+    const char *env_bb = getenv("SFOS_BUSYBOX");
     snprintf(ld, sizeof(ld), "%s/ld-linux-aarch64.so.1", rt);
     snprintf(bb, sizeof(bb), "%s/busybox", rt);
+    if (realpath(ld, ld_real)) snprintf(ld, sizeof(ld), "%s", ld_real);
+    else if (env_ld && env_ld[0]) snprintf(ld, sizeof(ld), "%s", env_ld);
+    if (realpath(bb, bb_real)) snprintf(bb, sizeof(bb), "%s", bb_real);
+    else if (env_bb && env_bb[0]) snprintf(bb, sizeof(bb), "%s", env_bb);
     snprintf(preload, sizeof(preload), "%s/libsfosroot.so", rt);
     snprintf(vroot, sizeof(vroot), "%s/rootfs", rt);
 
@@ -82,6 +89,9 @@ int main(int argc, char **argv) {
     nargv[argc + 4] = NULL;
 
     execv(ld, nargv);
-    fprintf(stderr, "sfos-sh: exec %s failed: %s\n", ld, strerror(errno));
+    fprintf(stderr, "sfos-sh: exec %s failed: %s (falling back to /system/bin/sh)\n", ld, strerror(errno));
+    unsetenv("LD_PRELOAD");
+    unsetenv("LD_LIBRARY_PATH");
+    execv("/system/bin/sh", argv);
     return 126;
 }

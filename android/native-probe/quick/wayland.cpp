@@ -209,16 +209,28 @@ public:
 
     void syncSshd() {
         stopSshd();
+        const QString state = devStateDir();
+        const QString pidPath = state + "/sshd.pid";
+        // Terminate any orphaned sshd left behind by a previous crashed/restarted session
+        // whose ephemeral cache/quick-* symlinks were pruned.
+        const qint64 stalePid = readSmallFile(pidPath).toLongLong();
+        if (stalePid > 1 && stalePid != getpid()) {
+            if (::kill(static_cast<pid_t>(stalePid), SIGTERM) == 0) {
+                usleep(120000);
+                ::kill(static_cast<pid_t>(stalePid), SIGKILL);
+                fprintf(stderr, "SFOS_SSHD=cleaned-stale-pid pid=%lld\n", (long long)stalePid);
+            }
+            QFile::remove(pidPath);
+        }
         if (!devModeEnabled || !sshEnabled) return;
         const auto dir = QDir::current();
-        const QString bin = dir.absoluteFilePath("sfos-sshd");
+        const QFileInfo binInfo(dir.absoluteFilePath("sfos-sshd"));
+        const QString bin = binInfo.canonicalFilePath().isEmpty() ? binInfo.absoluteFilePath() : binInfo.canonicalFilePath();
         if (!QFileInfo(bin).isFile()) {
             fprintf(stderr, "SFOS_SSHD=missing-binary\n");
             return;
         }
-        const QString state = devStateDir();
         const QString passPath = state + "/ssh-password";
-        const QString pidPath = state + "/sshd.pid";
         auto env = QProcessEnvironment::systemEnvironment();
         env.insert("HOME", QDir::homePath());
         env.insert("SFOS_REAL_HOME", QDir::homePath());
@@ -227,8 +239,13 @@ public:
         env.insert("SFOS_SSH_HOSTKEY_DIR", state);
         env.insert("SFOS_RUNTIME", dir.absolutePath());
         env.insert("SFOS_ROOT", dir.absoluteFilePath("rootfs"));
-        const QString sfosSh = dir.absoluteFilePath("sfos-sh");
-        env.insert("SFOS_SSH_SHELL", QFileInfo(sfosSh).exists() ? sfosSh : QStringLiteral("/system/bin/sh"));
+        const QFileInfo sfosShInfo(dir.absoluteFilePath("sfos-sh"));
+        const QString sfosSh = sfosShInfo.canonicalFilePath().isEmpty() ? sfosShInfo.absoluteFilePath() : sfosShInfo.canonicalFilePath();
+        env.insert("SFOS_SSH_SHELL", QFileInfo(sfosSh).isFile() ? sfosSh : QStringLiteral("/system/bin/sh"));
+        const QFileInfo ldInfo(dir.absoluteFilePath("ld-linux-aarch64.so.1"));
+        if (!ldInfo.canonicalFilePath().isEmpty()) env.insert("SFOS_LD_LINUX", ldInfo.canonicalFilePath());
+        const QFileInfo bbInfo(dir.absoluteFilePath("busybox"));
+        if (!bbInfo.canonicalFilePath().isEmpty()) env.insert("SFOS_BUSYBOX", bbInfo.canonicalFilePath());
         env.insert("PATH", QStringLiteral("/bin:/sbin:/usr/bin:/usr/sbin:/system/bin:/vendor/bin"));
         env.insert("PS1", "[defaultuser@SailfishOS \\w]$ ");
         env.insert("TERM", "xterm-256color");

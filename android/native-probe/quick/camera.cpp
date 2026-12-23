@@ -22,7 +22,8 @@
 namespace {
 struct Lens {
     QCamera::Position face = QCamera::UnspecifiedPosition;
-    int orientation = 0;
+    int orientation = 0;     // Qt QCameraInfo::orientation() (CCW degrees to natural display)
+    int rawOrientation = 0;  // Android Camera2 SENSOR_ORIENTATION (CW degrees)
     QSize preview, photo, video;
     quint8 focus = 0;
     QString description() const {
@@ -49,7 +50,8 @@ QList<Lens> readLenses() {
         if (data.status() != QDataStream::Ok || (face != 1 && face != 2) || angle >= 360 || angle % 90
                 || !w || !h || ((w | h) & 1) || uint(w) * h > 640 * 480 || !pw || !ph || uint(pw) * ph > 13000000) return {};
         if ((vw || vh) && (vw < 640 || vw > 1280 || ((vw | vh) & 1) || vw * 9 != vh * 16)) return {};
-        result.append(Lens{face == 1 ? QCamera::BackFace : QCamera::FrontFace, angle, {w, h}, {pw, ph}, {vw, vh}, focus});
+        int qtAngle = (360 - angle) % 360;
+        result.append(Lens{face == 1 ? QCamera::BackFace : QCamera::FrontFace, qtAngle, angle, {w, h}, {pw, ph}, {vw, vh}, focus});
     }
     fprintf(stderr, "SFOS_CAMERA_DEVICES=%d\n", result.size());
     return result;
@@ -130,6 +132,26 @@ public:
 
 class Renderer final : public QVideoRendererControl {
     QPointer<QAbstractVideoSurface> target;
+    QByteArray scratch;
+    static void transformPlane(const uchar *src, int sw, int sh, uchar *dst, int rotCw, bool mirrorX) {
+        const bool swap = (rotCw == 90 || rotCw == 270);
+        const int dw = swap ? sh : sw;
+        const int dh = swap ? sw : sh;
+        for (int y = 0; y < dh; ++y) {
+            uchar *row = dst + y * dw;
+            for (int x = 0; x < dw; ++x) {
+                const int mx = mirrorX ? (dw - 1 - x) : x;
+                int sx, sy;
+                switch (rotCw) {
+                case 90:  sx = y;          sy = sh - 1 - mx; break;
+                case 180: sx = sw - 1 - mx; sy = sh - 1 - y;  break;
+                case 270: sx = sw - 1 - y; sy = mx;          break;
+                default:  sx = mx;         sy = y;           break;
+                }
+                row[x] = src[sy * sw + sx];
+            }
+        }
+    }
 public:
     QAbstractVideoSurface *surface() const override { return target; }
     void setSurface(QAbstractVideoSurface *s) override {
@@ -137,13 +159,34 @@ public:
         target = s;
     }
     void stop() { if (target && target->isActive()) target->stop(); }
-    bool present(QLocalSocket &socket, QSize size, int length, QVideoFrame::PixelFormat format = QVideoFrame::Format_YUV420P) {
-        QVideoFrame frame(length, size, size.width() * (format == QVideoFrame::Format_RGB32 ? 4 : 1), format);
+    bool present(QLocalSocket &socket, QSize size, int length, QVideoFrame::PixelFormat format = QVideoFrame::Format_YUV420P,
+                 int rotCw = 0, bool mirrored = false) {
+        if (format != QVideoFrame::Format_YUV420P || (rotCw == 0 && !mirrored)) {
+            QVideoFrame frame(length, size, size.width() * (format == QVideoFrame::Format_RGB32 ? 4 : 1), format);
+            if (!frame.map(QAbstractVideoBuffer::WriteOnly)) return false;
+            bool read = frame.mappedBytes() == length && socket.read(reinterpret_cast<char *>(frame.bits()), length) == length;
+            frame.unmap();
+            if (!read || !target) return false;
+            if (!target->isActive() && !target->start(QVideoSurfaceFormat(size, frame.pixelFormat()))) return false;
+            return target->present(frame);
+        }
+        scratch.resize(length);
+        if (socket.read(scratch.data(), length) != length || !target) return false;
+        const bool swap = (rotCw == 90 || rotCw == 270);
+        const QSize dstSize(swap ? size.height() : size.width(), swap ? size.width() : size.height());
+        QVideoFrame frame(length, dstSize, dstSize.width(), format);
         if (!frame.map(QAbstractVideoBuffer::WriteOnly)) return false;
-        bool read = frame.mappedBytes() == length && socket.read(reinterpret_cast<char *>(frame.bits()), length) == length;
+        if (frame.mappedBytes() != length) { frame.unmap(); return false; }
+        const uchar *src = reinterpret_cast<const uchar *>(scratch.constData());
+        uchar *dst = frame.bits();
+        const int sw = size.width(), sh = size.height();
+        const int yBytes = sw * sh;
+        const int uvBytes = (sw / 2) * (sh / 2);
+        transformPlane(src, sw, sh, dst, rotCw, mirrored);
+        transformPlane(src + yBytes, sw / 2, sh / 2, dst + yBytes, rotCw, mirrored);
+        transformPlane(src + yBytes + uvBytes, sw / 2, sh / 2, dst + yBytes + uvBytes, rotCw, mirrored);
         frame.unmap();
-        if (!read || !target) return false;
-        if (!target->isActive() && !target->start(QVideoSurfaceFormat(size, frame.pixelFormat()))) return false;
+        if (!target->isActive() && !target->start(QVideoSurfaceFormat(dstSize, format))) return false;
         return target->present(frame);
     }
 };
@@ -328,7 +371,9 @@ class CameraService final : public QMediaService {
         } else if (still) {
             if (!capture.saved(socket.read(length), still)) return failed();
         } else {
-            if (!renderer.present(socket, size, length)) return failed();
+            const auto &lens = selector.current();
+            const bool mirrored = (lens.face == QCamera::FrontFace);
+            if (!renderer.present(socket, size, length, QVideoFrame::Format_YUV420P, lens.rawOrientation, mirrored)) return failed();
             locks.result(focusResult);
             if (control.status() != QCamera::ActiveStatus) {
                 fprintf(stderr, "SFOS_CAMERA_PREVIEW=%dx%d\n", size.width(), size.height());
@@ -383,6 +428,119 @@ public:
 
 #include "player.h"
 
+namespace {
+class AudioPreviewControl final : public QMediaPlayerControl {
+    using Player = QMediaPlayer;
+    QLocalSocket socket;
+    QMediaContent content;
+    Player::State current = Player::StoppedState;
+    Player::MediaStatus status = Player::NoMedia;
+    qint64 length = 0;
+    int level = 100;
+    bool silent = false;
+    bool headerRead = false;
+
+    void setStatus(Player::MediaStatus v) { if (status != v) { status = v; emit mediaStatusChanged(status); } }
+    void setState(Player::State v) { if (current != v) { current = v; emit stateChanged(current); } }
+    void resetSocket() {
+        headerRead = false;
+        if (socket.state() != QLocalSocket::UnconnectedState) socket.abort();
+    }
+    QString localPath() const {
+        const QUrl u = content.canonicalUrl();
+        if (u.isLocalFile()) return u.toLocalFile();
+        const QString s = u.toString();
+        return s.startsWith('/') ? s : QString();
+    }
+public:
+    AudioPreviewControl() {
+        connect(&socket, &QLocalSocket::connected, this, [this] {
+            const QByteArray path = localPath().toUtf8();
+            if (path.isEmpty() || path.size() > 1024) { stop(); return; }
+            QByteArray pkt;
+            QDataStream ds(&pkt, QIODevice::WriteOnly);
+            ds << quint8('A') << quint16(path.size());
+            pkt.append(path);
+            if (socket.write(pkt) != pkt.size()) stop();
+        });
+        connect(&socket, &QLocalSocket::readyRead, this, [this] {
+            while (socket.bytesAvailable() >= 4) {
+                qint32 v = 0;
+                QDataStream(&socket) >> v;
+                if (!headerRead) {
+                    headerRead = true;
+                    length = qMax<qint64>(0, v);
+                    emit durationChanged(length);
+                    emit audioAvailableChanged(true);
+                    setStatus(Player::LoadedMedia);
+                } else if (v < 0) {
+                    resetSocket();
+                    setState(Player::StoppedState);
+                    setStatus(Player::EndOfMedia);
+                    break;
+                }
+            }
+        });
+        connect(&socket, &QLocalSocket::disconnected, this, [this] {
+            if (current == Player::PlayingState) {
+                setState(Player::StoppedState);
+                setStatus(Player::EndOfMedia);
+            }
+        });
+    }
+    ~AudioPreviewControl() override { resetSocket(); }
+    Player::State state() const override { return current; }
+    Player::MediaStatus mediaStatus() const override { return status; }
+    qint64 duration() const override { return length; }
+    qint64 position() const override { return 0; }
+    void setPosition(qint64) override {}
+    int volume() const override { return level; }
+    void setVolume(int v) override { level = qBound(0, v, 100); emit volumeChanged(level); }
+    bool isMuted() const override { return silent; }
+    void setMuted(bool v) override { silent = v; emit mutedChanged(silent); }
+    int bufferStatus() const override { return 100; }
+    bool isAudioAvailable() const override { return !localPath().isEmpty(); }
+    bool isVideoAvailable() const override { return false; }
+    bool isSeekable() const override { return false; }
+    QMediaTimeRange availablePlaybackRanges() const override { return QMediaTimeRange(0, length); }
+    qreal playbackRate() const override { return 1; }
+    void setPlaybackRate(qreal) override {}
+    QMediaContent media() const override { return content; }
+    const QIODevice *mediaStream() const override { return nullptr; }
+    void setMedia(const QMediaContent &value, QIODevice *) override {
+        resetSocket();
+        content = value;
+        length = 0;
+        setState(Player::StoppedState);
+        emit mediaChanged(value);
+        setStatus(localPath().isEmpty() ? Player::NoMedia : Player::LoadedMedia);
+    }
+    void play() override {
+        if (localPath().isEmpty()) return;
+        resetSocket();
+        setStatus(Player::LoadingMedia);
+        setState(Player::PlayingState);
+        socket.connectToServer(QDir::current().absoluteFilePath("video"));
+    }
+    void pause() override { stop(); }
+    void stop() override {
+        resetSocket();
+        setState(Player::StoppedState);
+        if (!localPath().isEmpty()) setStatus(Player::LoadedMedia);
+    }
+};
+
+class AudioPreviewService final : public QMediaService {
+    AudioPreviewControl player;
+public:
+    AudioPreviewService() : QMediaService(nullptr) {}
+    QMediaControl *requestControl(const char *id) override {
+        return !qstrcmp(id, QMediaPlayerControl_iid) ? &player : nullptr;
+    }
+    void releaseControl(QMediaControl *) override {}
+};
+}
+
 class CameraPlugin final : public QMediaServiceProviderPlugin, public QMediaServiceSupportedDevicesInterface,
         public QMediaServiceDefaultDeviceInterface, public QMediaServiceCameraInfoInterface {
     Q_OBJECT
@@ -391,8 +549,11 @@ class CameraPlugin final : public QMediaServiceProviderPlugin, public QMediaServ
     const QList<Lens> lenses = readLenses();
 public:
     QMediaService *create(const QString &key) override {
-        if (key == Q_MEDIASERVICE_MEDIAPLAYER && QFileInfo(QCoreApplication::arguments().first()).fileName() == "jolla-gallery")
-            return new PlayerService;
+        if (key == Q_MEDIASERVICE_MEDIAPLAYER) {
+            if (QFileInfo(QCoreApplication::arguments().first()).fileName() == "jolla-gallery")
+                return new PlayerService;
+            return new AudioPreviewService;
+        }
         return key == Q_MEDIASERVICE_CAMERA && !lenses.isEmpty() ? new CameraService(lenses) : nullptr;
     }
     void release(QMediaService *service) override { delete service; }

@@ -24,6 +24,13 @@ final class DesktopFiles {
             if (!txt.contains("general.useragent.override")) {
                 txt += "\nuser_pref(\"general.useragent.override\", \"Mozilla/5.0 (Android 13; Mobile; rv:115.0) Gecko/115.0 Firefox/115.0\");\n";
             }
+            if (!txt.contains("media.ffmpeg.enabled")) {
+                txt += "user_pref(\"media.ffmpeg.enabled\", true);\n"
+                        + "user_pref(\"media.mp4.enabled\", true);\n"
+                        + "user_pref(\"media.mediasource.enabled\", true);\n"
+                        + "user_pref(\"media.mediasource.mp4.enabled\", true);\n"
+                        + "user_pref(\"media.rdd-process.enabled\", false);\n";
+            }
             return txt;
         }
         txt = txt.replace(
@@ -50,7 +57,7 @@ final class DesktopFiles {
     }
 
     private static void extract(InputStream stream, Path root, Path libraries, String appId) throws IOException {
-        long budget = appId == null ? 200L << 20 : 1L << 20;
+        long budget = appId == null ? 300L << 20 : 1L << 20;
         byte[] chunk = new byte[65536];
         try (var zip = new ZipInputStream(new BufferedInputStream(stream))) {
             for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
@@ -491,6 +498,7 @@ final class DesktopFiles {
                 || name.startsWith("usr/share/sailfish-tutorial/")
                 || name.startsWith("usr/share/zoneinfo/")
                 || name.startsWith("usr/share/sounds/")
+                || name.startsWith("usr/share/ngfd/")
                 || name.startsWith("usr/share/themes/")
                 || name.startsWith("usr/lib64/mozembedlite/")
                 || name.startsWith("usr/lib64/xulrunner-qt5-115.40.0/")
@@ -513,7 +521,7 @@ final class DesktopFiles {
         // Direct directory symlinks for completely immutable asset subtrees.
         for (String rel : new String[]{
                 "usr/share/ambience", "usr/share/fonts", "usr/share/sailfish-tutorial", "usr/share/sounds",
-                "usr/lib64/mozembedlite", "etc/dconf/db",
+                "usr/share/ngfd", "usr/lib64/mozembedlite", "etc/dconf/db",
                 "usr/share/themes/sailfish-default/meegotouch"}) {
             Path src = staticRoot.resolve(rel);
             if (!Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
@@ -588,7 +596,7 @@ final class DesktopFiles {
         if (Files.exists(assetCache)) QuickRuntime.clean(assetCache.toFile());
         Files.createDirectories(staticRoot);
         Path tmpDyn = assetCache.resolve("dynamic.zip.tmp");
-        long budget = 220L << 20;
+        long budget = 320L << 20;
         byte[] chunk = new byte[65536];
         try (var zin = new ZipInputStream(new BufferedInputStream(stream));
              var zout = new ZipOutputStream(new java.io.BufferedOutputStream(Files.newOutputStream(tmpDyn)))) {
