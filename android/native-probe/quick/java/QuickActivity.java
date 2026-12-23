@@ -58,7 +58,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     Button retry;
     private boolean desktop, testPackage;
     private DisplayPolicy displayPolicy;
-    private int gestureInset, preferredRefreshMhz = 90000;
+    private int gestureInset, preferredRefreshMhz = 120000;
     private float lastBackTouchY = -1f, lastTouchDownY = -1f;
     private long lastTouchDownTime;
     private String sfosCutouts = "", sfosRoundedCorners = "";
@@ -146,6 +146,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     + " cutouts=" + sfosCutouts + " corners=" + sfosRoundedCorners);
         }
         screen = new QuickSurface(this, desktop ? bounds.width() : 360, desktop ? bounds.height() : 720, testPackage && !deviceChecks);
+        screen.setTargetRefreshHz(preferredRefreshMhz / 1000f);
         touch = new NativeTouch(screen.canvasWidth, screen.canvasHeight);
         screen.setOnTouchListener((v, event) -> touch(event));
         layout.addView(screen, new FrameLayout.LayoutParams(-1, -1));
@@ -165,26 +166,28 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             getWindow().getDecorView().post(this::applyGestureExclusion);
         }
         applyBars();
-        // Prefer 90 Hz when available; otherwise request the highest rate up to 120 Hz (e.g. 120 Hz on 8 Gen 2 LTPO panels).
+        // Request the highest supported refresh rate (120/144 Hz) and lock displayModeId for LTPO panels.
         var display = getDisplay();
         if (desktop && display != null) {
             var current = display.getMode();
-            float chosen = 0f;
+            android.view.Display.Mode bestMode = current;
+            float chosen = current.getRefreshRate();
             for (var mode : display.getSupportedModes()) {
                 if (mode.getPhysicalWidth() != current.getPhysicalWidth()
                         || mode.getPhysicalHeight() != current.getPhysicalHeight()) continue;
                 float hz = mode.getRefreshRate();
-                if (Math.abs(hz - 90f) < 0.5f) {
+                if (hz <= 144.5f && hz > chosen + 0.5f) {
                     chosen = hz;
-                    break;
+                    bestMode = mode;
                 }
-                if (hz <= 120.5f && hz > chosen) chosen = hz;
             }
             if (chosen > 0f) {
                 preferredRefreshMhz = Math.round(chosen * 1000f);
                 var attrs = getWindow().getAttributes();
+                attrs.preferredDisplayModeId = bestMode.getModeId();
                 attrs.preferredRefreshRate = chosen;
                 getWindow().setAttributes(attrs);
+                Log.i(TAG, "SFOS_DISPLAY_MODE id=" + bestMode.getModeId() + " hz=" + chosen);
             } else {
                 preferredRefreshMhz = Math.round(current.getRefreshRate() * 1000f);
             }
@@ -489,9 +492,9 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             lastRelease = e.getEventTime();
             if (testPackage && !deviceChecks) Log.i(TAG, "SFOS_UP=" + e.getEventTime() * 1000000L);
         }
-        // Wake immediately for edges and the first motion. Coalesce faster moves until the next tick.
+        // Wake immediately for edges and the first motion. Coalesce faster moves only below 3 ms for 120+ Hz fluidity.
         if (down || up || e.getEventTime() >= nextMove) {
-            if (!down && !up) nextMove = e.getEventTime() + 8;
+            if (!down && !up) nextMove = e.getEventTime() + 3;
             touch.signal(false);
         }
         wakeVsync();

@@ -4,6 +4,7 @@
 #include <QtCore/qfile.h>
 #include <QtCore/qobject.h>
 #include <QtCore/private/qfsfileengine_p.h>
+#include <QtCore/private/qabstractanimation_p.h>
 #include <QtGui/qgenericplugin.h>
 #include <QtGui/qguiapplication.h>
 #include <QtGui/qstylehints.h>
@@ -122,6 +123,13 @@ class Resources final : public QObject, public QAbstractFileEngineHandler {
     bool compositorMode = false;
 public:
     explicit Resources(const PathMap &map) : paths(map), root(map.root) {
+        // Qt 5.6 defaults QUnifiedTimer to 16 ms (62.5 FPS). Unlock to match 120/144 Hz host displays.
+        const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
+        const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 144000) : 120000;
+        const int animIntervalMs = qBound(4, (1000000 / refreshMhz) - 1, 8);
+        if (auto *ut = QUnifiedTimer::instance(true)) {
+            ut->setTimingInterval(animIntervalMs);
+        }
         if (qgetenv("WAYLAND_DISPLAY") != "sfos-desktop") {
             compositorMode = true;
             qApp->installEventFilter(this);
@@ -208,20 +216,21 @@ public:
             if (!comp) return false;
             window->setProperty("sfosFlushing", true);
             const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
-            const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 120000) : 90000;
+            const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 144000) : 120000;
             if (auto *out = comp->primaryOutput()) {
                 const auto cur = out->mode();
                 if (cur.size.isValid() && cur.refreshRate != refreshMhz)
                     out->setMode({cur.size, refreshMhz});
             }
-            // Release client wl_surface_frame callbacks right as Lipstick begins compositing,
-            // letting apps render frame K+1 in parallel with Lipstick's composite & readback of frame K.
+            // Release client wl_surface_frame callbacks right as Lipstick begins compositing.
+            // QueuedConnection ensures wl_display calls always execute on Lipstick's GUI/Wayland thread
+            // even when QSG_RENDER_LOOP=threaded runs rendering on a separate thread.
             connect(window, &QQuickWindow::beforeRendering, window, [comp] {
                 comp->frameStarted();
                 comp->sendFrameCallbacks(comp->surfaces());
                 if (auto *dpy = comp->waylandDisplay()) wl_display_flush_clients(dpy);
-            }, Qt::DirectConnection);
-            fprintf(stderr, "SFOS_COMPOSITOR_PIPELINE=parallel refresh=%d\n", refreshMhz);
+            }, Qt::QueuedConnection);
+            fprintf(stderr, "SFOS_COMPOSITOR_PIPELINE=threaded-120 refresh=%d\n", refreshMhz);
             return false;
         }
         auto *iface = QGuiApplication::platformNativeInterface();

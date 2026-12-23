@@ -22,6 +22,7 @@ public:
     void surfaceCreated(QWaylandSurface *surface) override;
     QImage pending;
     bool changed = false;
+    bool missedVsync = false;
 private:
     QWaylandOutput output;
     Child client, wizard, keyboard;

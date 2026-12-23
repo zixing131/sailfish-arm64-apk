@@ -19,8 +19,9 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     private final ByteBuffer layer = ByteBuffer.allocateDirect(QuickFrame.LAYER_WIDTH * QuickFrame.LAYER_HEIGHT * 4);
     private boolean visible, upload;
     private ByteBuffer desktop;
-    private final int[] pbos = new int[2];
+    private final int[] pbos = new int[3];
     private int pboIndex, pboCapacity;
+    private volatile float targetRefreshHz = 120f;
     private int textureHeight, packing, uploadType, skipTop, skipBottom;
     private final long[] intervals = new long[600];
     private long last, draws, queued;
@@ -44,6 +45,36 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
         setContentDescription(width == 360 && height == 720 ? "Qt Quick 图形测试，拖动青色圆环，观察黄色圆点移动" : "Sailfish 桌面");
+    }
+
+    void setTargetRefreshHz(float hz) {
+        if (hz >= 60f) targetRefreshHz = hz;
+    }
+
+    private void applySurfaceFrameRate() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        var holder = getHolder();
+        if (holder == null) return;
+        var surface = holder.getSurface();
+        if (surface == null || !surface.isValid()) return;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                surface.setFrameRate(targetRefreshHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                        android.view.Surface.CHANGE_FRAME_RATE_ALWAYS);
+            } else {
+                surface.setFrameRate(targetRefreshHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    @Override public void surfaceCreated(android.view.SurfaceHolder holder) {
+        super.surfaceCreated(holder);
+        applySurfaceFrameRate();
+    }
+
+    @Override public void surfaceChanged(android.view.SurfaceHolder holder, int format, int w, int h) {
+        super.surfaceChanged(holder, format, w, h);
+        applySurfaceFrameRate();
     }
 
     void publish(QuickFrame frame) {
@@ -141,7 +172,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glGenBuffers(2, pbos, 0);
+        glGenBuffers(3, pbos, 0);
         pboIndex = pboCapacity = 0;
         textureHeight = 0;
         synchronized (current) { upload = visible; }
@@ -227,14 +258,14 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                         int uploadBytes = rows * stride;
                         int byteOffset = skipTop * stride;
                         if (pboCapacity < fullBytes) {
-                            for (int b = 0; b < 2; ++b) {
+                            for (int b = 0; b < 3; ++b) {
                                 glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbos[b]);
                                 glBufferData(GL_PIXEL_UNPACK_BUFFER, fullBytes, null, GL_STREAM_DRAW);
                             }
                             pboCapacity = fullBytes;
                         }
                         int pbo = pbos[pboIndex];
-                        pboIndex ^= 1;
+                        pboIndex = (pboIndex + 1) % 3;
                         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
                         var mapped = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, uploadBytes,
                                 GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT);

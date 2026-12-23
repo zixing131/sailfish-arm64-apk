@@ -503,9 +503,9 @@ final class QuickRuntime {
                 env.put("ANGLE_DEFAULT_PLATFORM", "vulkan");
                 env.put("XDG_SESSION_TYPE", "wayland");
                 // Lipstick and the outer compositor advertise wl_shm, not linux-dmabuf.
-                // QtWaylandClient already paces via wl_surface_frame; avoid duplicate FIFO blocking in Turnip WSI.
+                // MAILBOX allocates 4 swapchain images with zero FIFO wait so apps never block on buffer release.
                 env.put("MESA_VK_WSI_DEBUG", "sw");
-                env.put("MESA_VK_WSI_PRESENT_MODE", "immediate");
+                env.put("MESA_VK_WSI_PRESENT_MODE", "mailbox");
                 env.put("SFOS_GPU", "1");
             } else env.put("mesa_glthread", "true");
             // NativeTouch already coalesces moves before Wayland delivery.

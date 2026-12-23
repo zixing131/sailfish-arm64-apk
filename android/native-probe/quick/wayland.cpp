@@ -1,4 +1,5 @@
 #include "wayland.h"
+#include <wayland-server.h>
 #include <QtCompositor/qwaylandbufferref.h>
 #include <QtCompositor/qwaylandsurface.h>
 #include <QtCompositor/qwaylandinput.h>
@@ -1438,7 +1439,7 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
     frameBytes(desktopSize.width() * desktopSize.height() * 4) {
     addDefaultShell();
     const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
-    const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 120000) : 90000;
+    const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 144000) : 120000;
     output.setMode({window->size(), refreshMhz});
     output.setPhysicalSize({68, window->height() * 68 / window->width()});
     setPrimaryOutput(&output);
@@ -1455,7 +1456,7 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
     env.insert("LIBGL_DRIVERS_PATH", QDir::currentPath());
     const int cores = qMax(2, QThread::idealThreadCount());
     env.insert("LP_NUM_THREADS", QByteArray::number(desktop ? qBound(4, cores - 2, 6) : qBound(2, cores / 2, 4)));
-    env.insert("QSG_RENDER_LOOP", "basic");
+    env.insert("QSG_RENDER_LOOP", (desktop && env.value("SFOS_GPU") == "1") ? "threaded" : "basic");
     if (desktop) env.insert("QT_QPA_UPDATE_IDLE_TIME", "0");
 #else
     env.insert("QT_QPA_PLATFORM", "wayland");
@@ -1570,6 +1571,11 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
     if (binary == "harbour-musicfox" && dir.exists("usr/libexec/musicfox-daemon"))
         env.insert("MUSICFOX_DAEMON", dir.absoluteFilePath("usr/libexec/musicfox-daemon"));
+    // Allow Sailfish GPU apps to run QML + Turnip Vulkan rendering in parallel on threaded render loop
+    // (keep basic for software llvmpipe apps like sailfish-browser/maliit-server).
+    if (env.value("SFOS_GPU") == "1" && binary != "sailfish-browser") {
+        env.insert("QSG_RENDER_LOOP", "threaded");
+    }
     env.insert("QT_IM_MODULE", "Maliit");
     env.insert("MALIIT_SERVER_ADDRESS", address);
     process.setProcessEnvironment(env);
@@ -1700,6 +1706,15 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
                         source.height(), packing == publishedPacking);
     // A presentation-only request consumes a ready buffer without issuing another animation callback.
     if (changed && !pending) fputs("SFOS_FRAME_READY\n", stderr);
+    // If Lipstick finished slightly after the previous VSync, immediately release its next frame callback
+    // instead of stalling an entire 8.3 ms VSync cycle (eliminates the 120 -> 60 FPS cliff drop).
+    if (missedVsync) {
+        missedVsync = false;
+        frameStarted();
+        sendFrameCallbacks(surfaces());
+        if (auto *dpy = waylandDisplay()) wl_display_flush_clients(dpy);
+        cleanupGraphicsResources();
+    }
 }
 
 int Session::tick(unsigned op, const quint32 *points) {

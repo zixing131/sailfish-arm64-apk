@@ -124,6 +124,8 @@ int main(int argc, char **argv) {
     size_t used = 0;
     bool down = false;
     QElapsedTimer frameCallbackTimer;
+    const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
+    const qint64 minMoveCallbackNs = envRefresh >= 60000 ? (500000000000LL / envRefresh) : 4000000LL;
     QObject::connect(&input, &QSocketNotifier::activated, [&](int) {
         auto n = read(STDIN_FILENO, reinterpret_cast<char *>(request) + used, sizeof(request) - used);
         if (n < 0 && errno == EINTR) return;
@@ -148,13 +150,15 @@ int main(int argc, char **argv) {
                     || (word != 0 && (word >> 30) == 0)) return app.exit(3);
         }
         if (session.desktop) {
-            // Avoid firing duplicate off-VSync frame callbacks on rapid touch-move packets while still delivering coordinates immediately.
-            const bool fireCallback = !poll && (op != 2 || !frameCallbackTimer.isValid() || frameCallbackTimer.nsecsElapsed() >= 7000000LL);
+            // Avoid firing duplicate off-VSync frame callbacks on rapid touch-move packets while keeping 120+ Hz VSync ticks unthrottled.
+            const bool fireCallback = !poll && (op != 2 || !frameCallbackTimer.isValid() || frameCallbackTimer.nsecsElapsed() >= minMoveCallbackNs);
+            const bool hadFrame = session.changed;
             if (fireCallback) session.frameStarted();
             const auto slot = qToBigEndian<qint32>(session.tick(op, request + 1));
             if (!sendBytes(&slot, sizeof(slot))) return app.exit(4);
             if (!fireCallback) return; // Publish ready buffer / touch move without triggering redundant renders.
             frameCallbackTimer.restart();
+            session.missedVsync = !hadFrame;
             session.sendFrameCallbacks(session.surfaces());
             session.cleanupGraphicsResources();
             return;
