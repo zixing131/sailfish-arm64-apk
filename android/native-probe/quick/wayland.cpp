@@ -27,6 +27,7 @@
 #include <QtCore/qregularexpression.h>
 #include <QtCore/qdiriterator.h>
 #include <QtCore/qdatetime.h>
+#include <QtCore/qthread.h>
 #include <cstdio>
 #include <thread>
 #include <sys/statvfs.h>
@@ -894,7 +895,8 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
         env.insert("LD_LIBRARY_PATH", QDir::current().absoluteFilePath("gpu") + ":" + QDir::currentPath());
     else env.insert("LIBGL_ALWAYS_SOFTWARE", "1");
     env.insert("LIBGL_DRIVERS_PATH", QDir::currentPath());
-    env.insert("LP_NUM_THREADS", desktop ? "4" : "2");
+    const int cores = qMax(2, QThread::idealThreadCount());
+    env.insert("LP_NUM_THREADS", QByteArray::number(desktop ? qBound(4, cores - 2, 6) : qBound(2, cores / 2, 4)));
     env.insert("QSG_RENDER_LOOP", "basic");
     if (desktop) env.insert("QT_QPA_UPDATE_IDLE_TIME", "0");
 #else
@@ -1129,7 +1131,8 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
     QImage source = image;
     packing = 0;
     if (image.format() == QImage::Format_RGB16) packing = 2;
-    else if (image.format() == QImage::Format_RGB32 || image.format() == QImage::Format_ARGB32) packing = 1;
+    else if (image.format() == QImage::Format_RGB32 || image.format() == QImage::Format_ARGB32
+             || image.format() == QImage::Format_ARGB32_Premultiplied) packing = 1;
     else if (image.format() != QImage::Format_RGBA8888) source = image.convertToFormat(QImage::Format_RGBA8888);
     const int stride = desktopSize.width() * (packing == 2 ? 2 : 4);
     if (source.bytesPerLine() < stride) qFatal("Invalid desktop stride");

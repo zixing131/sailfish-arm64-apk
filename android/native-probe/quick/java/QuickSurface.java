@@ -183,6 +183,9 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         long published = 0, sample = 0, submit = 0;
         int snapshotFormat = -1;
         if (measured != null) measured.join();
+        boolean drawQuad = false, pboUpload = false, isDesktopQuad = false;
+        int quadH = 0, quadPacking = 0, uSkipTop = 0, uRows = 0, uFormat = 0, uType = 0;
+        long uBegin = 0;
         synchronized (current) {
             if (size == 0 && desktop == null) return;
             for (int i = 0; i < size; i += 6) {
@@ -193,31 +196,34 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             }
             if (visible) {
-                int h = desktop == null ? QuickFrame.LAYER_HEIGHT : canvasHeight;
+                drawQuad = true;
+                isDesktopQuad = desktop != null;
+                quadH = isDesktopQuad ? canvasHeight : QuickFrame.LAYER_HEIGHT;
+                quadPacking = packing;
                 if (upload) {
                     boolean rgb565 = packing == 2;
                     int format = rgb565 ? GL_RGB : GL_RGBA;
                     int type = rgb565 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
-                    if (textureHeight != h || uploadType != type) {
-                        glTexImage2D(GL_TEXTURE_2D, 0, rgb565 ? GL_RGB565 : GL_RGBA8, canvasWidth, h, 0, format, type, null);
-                        textureHeight = h;
+                    if (textureHeight != quadH || uploadType != type) {
+                        glTexImage2D(GL_TEXTURE_2D, 0, rgb565 ? GL_RGB565 : GL_RGBA8, canvasWidth, quadH, 0, format, type, null);
+                        textureHeight = quadH;
                         uploadType = type;
                         skipTop = skipBottom = 0;
-                        Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD format=" + packing + " size=" + canvasWidth + "x" + h
-                                + " bytes=" + canvasWidth * h * (rgb565 ? 2 : 4));
+                        Log.i(QuickActivity.TAG, "SFOS_WAYLAND_UPLOAD format=" + packing + " size=" + canvasWidth + "x" + quadH
+                                + " bytes=" + canvasWidth * quadH * (rgb565 ? 2 : 4));
                     }
                     if (trace != null && desktop != null) {
                         published = queued;
                         sample = System.nanoTime();
                         snapshotFormat = packing;
-                        snapshot.clear().put(desktop.duplicate().limit(canvasWidth * h * (rgb565 ? 2 : 4))).flip();
+                        snapshot.clear().put(desktop.duplicate().limit(canvasWidth * quadH * (rgb565 ? 2 : 4))).flip();
                         submit = System.nanoTime();
                     }
                     long begin = measureUploads ? System.nanoTime() : 0;
-                    int rows = h - skipTop - skipBottom;
+                    int rows = quadH - skipTop - skipBottom;
                     if (desktop != null && rows > 0 && pbos[0] != 0) {
                         int stride = canvasWidth * (rgb565 ? 2 : 4);
-                        int fullBytes = canvasWidth * h * (rgb565 ? 2 : 4);
+                        int fullBytes = canvasWidth * quadH * (rgb565 ? 2 : 4);
                         int uploadBytes = rows * stride;
                         int byteOffset = skipTop * stride;
                         if (pboCapacity < fullBytes) {
@@ -237,27 +243,40 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                             src.position(byteOffset).limit(byteOffset + uploadBytes);
                             ((ByteBuffer) mapped).put(src);
                             glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
-                            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-                            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, skipTop, canvasWidth, rows, format, type, null);
-                            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                            // Release the shared frame slot lock before submitting glTexSubImage2D & draw.
+                            pboUpload = true;
+                            uSkipTop = skipTop;
+                            uRows = rows;
+                            uFormat = format;
+                            uType = type;
+                            uBegin = begin;
                         } else {
                             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
                             glPixelStorei(GL_UNPACK_SKIP_ROWS, skipTop);
                             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, skipTop, canvasWidth, rows, format, type, desktop);
+                            if (begin != 0) Log.i(QuickActivity.TAG, "SFOS_UPLOAD_NS=" + (System.nanoTime() - begin) + " rows=" + rows);
                         }
                     } else {
                         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
                         glPixelStorei(GL_UNPACK_SKIP_ROWS, skipTop);
                         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, skipTop, canvasWidth, rows, format, type, desktop == null ? layer : desktop);
+                        if (begin != 0) Log.i(QuickActivity.TAG, "SFOS_UPLOAD_NS=" + (System.nanoTime() - begin) + " rows=" + rows);
                     }
-                    if (begin != 0) Log.i(QuickActivity.TAG, "SFOS_UPLOAD_NS=" + (System.nanoTime() - begin) + " rows=" + rows);
                     upload = false;
                 }
-                glUniform1i(raster, packing == 1 ? 2 : 1);
-                glUniform4f(box, 0, desktop == null ? 628 : 0, canvasWidth, h);
-                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-                glUniform1i(raster, 0);
             }
+        }
+        if (pboUpload) {
+            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, uSkipTop, canvasWidth, uRows, uFormat, uType, null);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            if (uBegin != 0) Log.i(QuickActivity.TAG, "SFOS_UPLOAD_NS=" + (System.nanoTime() - uBegin) + " rows=" + uRows);
+        }
+        if (drawQuad) {
+            glUniform1i(raster, quadPacking == 1 ? 2 : 1);
+            glUniform4f(box, 0, isDesktopQuad ? 0 : 628, canvasWidth, quadH);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            glUniform1i(raster, 0);
         }
         long now = System.nanoTime();
         if (trace != null) measureDraw(now, snapshotFormat, published, sample, submit);

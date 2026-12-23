@@ -127,18 +127,25 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         layout.addView(status, title);
         setContentView(layout);
         applyBars();
-        // Request the measured 90 Hz cadence for this window only. Android retains power and thermal control.
+        // Prefer 90 Hz when available; otherwise request the highest rate up to 120 Hz (e.g. 120 Hz on 8 Gen 2 LTPO panels).
         var display = getDisplay();
         if (desktop && display != null) {
             var current = display.getMode();
+            float chosen = 0f;
             for (var mode : display.getSupportedModes()) {
-                if (mode.getPhysicalWidth() == current.getPhysicalWidth() && mode.getPhysicalHeight() == current.getPhysicalHeight()
-                        && Math.abs(mode.getRefreshRate() - 90) < 0.5f) {
-                    var attrs = getWindow().getAttributes();
-                    attrs.preferredRefreshRate = mode.getRefreshRate();
-                    getWindow().setAttributes(attrs);
+                if (mode.getPhysicalWidth() != current.getPhysicalWidth()
+                        || mode.getPhysicalHeight() != current.getPhysicalHeight()) continue;
+                float hz = mode.getRefreshRate();
+                if (Math.abs(hz - 90f) < 0.5f) {
+                    chosen = hz;
                     break;
                 }
+                if (hz <= 120.5f && hz > chosen) chosen = hz;
+            }
+            if (chosen > 0f) {
+                var attrs = getWindow().getAttributes();
+                attrs.preferredRefreshRate = chosen;
+                getWindow().setAttributes(attrs);
             }
         }
         if (android.os.Build.VERSION.SDK_INT >= 33)

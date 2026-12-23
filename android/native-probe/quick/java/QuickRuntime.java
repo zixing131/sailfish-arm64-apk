@@ -56,6 +56,99 @@ final class QuickRuntime {
         t.start();
     }
 
+    private static boolean probeTurnipGpu(Context context, File work, java.nio.file.Path manifest) {
+        if (android.os.Build.VERSION.SDK_INT < 28) return false;
+        if (!new File(work, "libangle-wayland.so").isFile() || !new File(work, "libvulkan_freedreno.so").isFile())
+            return false;
+        String soc = android.os.Build.VERSION.SDK_INT >= 31 && android.os.Build.SOC_MODEL != null
+                ? android.os.Build.SOC_MODEL.trim() : "";
+        String mfr = android.os.Build.VERSION.SDK_INT >= 31 && android.os.Build.SOC_MANUFACTURER != null
+                ? android.os.Build.SOC_MANUFACTURER.trim() : "";
+        String socUp = soc.toUpperCase(java.util.Locale.ROOT);
+        String mfrUp = mfr.toUpperCase(java.util.Locale.ROOT);
+        boolean kgsl = new File("/dev/kgsl-3d0").exists();
+        boolean adrenoCandidate = kgsl || mfrUp.contains("QTI") || mfrUp.contains("QUALCOMM")
+                || socUp.startsWith("SM") || socUp.startsWith("QCS")
+                || socUp.startsWith("SDM") || socUp.startsWith("MSM");
+        if (!adrenoCandidate) {
+            Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=software soc=" + soc + " reason=non-adreno");
+            return false;
+        }
+        long updated = 0;
+        try {
+            updated = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+        } catch (Throwable ignored) {}
+        String cacheKey = updated + "|" + soc + "|" + android.os.Build.FINGERPRINT;
+        var prefs = context.getSharedPreferences("sfos_gpu_probe", Context.MODE_PRIVATE);
+        if (!QuickActivity.deviceChecks && cacheKey.equals(prefs.getString("key", null))) {
+            boolean ok = prefs.getBoolean("ok", false);
+            String dev = prefs.getString("device", "");
+            Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=" + (ok ? "turnip" : "software")
+                    + " soc=" + soc + " cached=1 device=" + dev);
+            return ok;
+        }
+        File gpucheck = new File(work, "gpucheck");
+        if (!gpucheck.isFile()) {
+            boolean fallback = "SM8750".equals(socUp);
+            Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=" + (fallback ? "turnip" : "software")
+                    + " soc=" + soc + " reason=no-gpucheck");
+            return fallback;
+        }
+        boolean ok = false;
+        String deviceName = "";
+        String reason = "probe-failed";
+        Process p = null;
+        try {
+            var pb = new ProcessBuilder(new File(work, "ld-linux-aarch64.so.1").getPath(),
+                    "--inhibit-cache", gpucheck.getPath()).directory(work).redirectErrorStream(true);
+            var penv = pb.environment();
+            penv.clear();
+            penv.put("LD_LIBRARY_PATH", work.getPath());
+            penv.put("TMPDIR", work.getPath());
+            penv.put("XDG_RUNTIME_DIR", work.getPath());
+            penv.put("VK_DRIVER_FILES", manifest.toString());
+            penv.put("SFOS_GPU_PROBE", "1");
+            p = pb.start();
+            var sb = new StringBuilder();
+            var reader = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
+            Thread drain = new Thread(() -> {
+                try {
+                    for (String line; (line = reader.readLine()) != null;) sb.append(line).append('\n');
+                } catch (IOException ignored) {}
+            }, "GpuProbe");
+            drain.start();
+            if (p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)) {
+                drain.join(500);
+                String out = sb.toString();
+                for (String line : out.split("\n")) {
+                    int idx = line.indexOf("deviceName=");
+                    if (idx >= 0) {
+                        int end = line.indexOf(" type=", idx);
+                        deviceName = end > idx ? line.substring(idx + 11, end).trim() : line.substring(idx + 11).trim();
+                    }
+                }
+                if (p.exitValue() == 0 && out.contains("SFOS_GPU_CHECK=clear-readback")) {
+                    ok = true;
+                    reason = "ok";
+                } else {
+                    reason = "exit-" + p.exitValue();
+                }
+            } else {
+                p.destroyForcibly();
+                reason = "timeout";
+            }
+        } catch (Throwable t) {
+            if (p != null) p.destroyForcibly();
+            reason = t.getClass().getSimpleName();
+        }
+        if (!QuickActivity.deviceChecks) {
+            prefs.edit().putString("key", cacheKey).putBoolean("ok", ok).putString("device", deviceName).apply();
+        }
+        Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=" + (ok ? "turnip" : "software")
+                + " soc=" + soc + " cached=0 device=" + deviceName + " reason=" + reason);
+        return ok;
+    }
+
     static ProcessBuilder prepare(Context context, File work, boolean desktop) throws IOException, ErrnoException {
         File libraryDirectory = new File(context.getApplicationInfo().nativeLibraryDir);
         if (desktop) {
@@ -287,9 +380,15 @@ final class QuickRuntime {
         env.put("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "sfos-shm");
         if (desktop) {
             env.put("SFOS_DESKTOP", "1");
-            if (android.os.Build.VERSION.SDK_INT >= 31 && "SM8750".equals(android.os.Build.SOC_MODEL)
-                    && new File(work, "libangle-wayland.so").isFile()) {
-                var root = work.toPath();
+            var root = work.toPath();
+            var manifest = root.resolve("freedreno.json");
+            boolean gpuEnabled = false;
+            if (new File(work, "libangle-wayland.so").isFile() && new File(work, "libvulkan_freedreno.so").isFile()) {
+                Files.write(manifest, ("{\"file_format_version\":\"1.0.1\",\"ICD\":{\"library_path\":\"./libvulkan_freedreno.so\","
+                        + "\"api_version\":\"1.4.368\"}}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                gpuEnabled = probeTurnipGpu(context, work, manifest);
+            }
+            if (gpuEnabled) {
                 var gpu = Files.createDirectory(root.resolve("gpu"));
                 // Qt links versioned libraries. ANGLE itself opens the unversioned companions.
                 Files.createSymbolicLink(gpu.resolve("libGLESv2.so.2"), root.resolve("libangle-gles.so"));
@@ -297,9 +396,6 @@ final class QuickRuntime {
                 Files.createSymbolicLink(gpu.resolve("libEGL.so.1"), root.resolve("libangle-wayland.so"));
                 Files.createSymbolicLink(gpu.resolve("libEGL.so"), root.resolve("libangle-egl.so"));
                 Files.createSymbolicLink(gpu.resolve("libvulkan.so.1"), root.resolve("libvulkan.so.1"));
-                var manifest = root.resolve("freedreno.json");
-                Files.write(manifest, ("{\"file_format_version\":\"1.0.1\",\"ICD\":{\"library_path\":\"./libvulkan_freedreno.so\","
-                        + "\"api_version\":\"1.4.368\"}}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 env.put("VK_DRIVER_FILES", manifest.toString());
                 env.put("ANGLE_DEFAULT_PLATFORM", "vulkan");
                 env.put("XDG_SESSION_TYPE", "wayland");

@@ -227,7 +227,7 @@ def main():
     if args.boot_test:
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.sailfishos.nativeboot" android:versionCode="7" android:versionName="0.7-test">
+    package="org.sailfishos.nativeboot" android:versionCode="8" android:versionName="0.7.1-test">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
@@ -252,7 +252,7 @@ def main():
                           '    <uses-feature android:name="android.hardware.microphone" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>\n    <application')
-        xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.7"')
+        xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.7.1"')
         if args.release:
             xml = xml.replace('<application ', '<application android:debuggable="false" ')
         xml = xml.replace('</activity>', '<meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>'
@@ -297,10 +297,12 @@ def main():
                                 'pool/stable/g/glibc/glibc_2.44_aarch64.deb',
                                 '5392d254e84c436e96783bcb6ffffe429d6b24c7ad00490f23f06f66c4769fb6')
             add_native(apk, args.vince, src, verify_elf, deb_payload(runtime) if runtime else None, args.quick)
+            if desktop and (args.quick / 'lib/libangle-wayland.so').is_file() and (args.quick / 'tools/gpucheck').is_file():
+                binary = (args.quick / 'tools/gpucheck').read_bytes()
+                verify_elf(binary, 'gpucheck')
+                apk.writestr('lib/arm64-v8a/libsf_gpucheck.so', binary, zipfile.ZIP_DEFLATED)
             if args.device_tests or args.boot_test:
                 checks = ('networkcheck', 'alarmcheck') if args.boot_test else ('networkcheck', 'cameracheck', 'gallerycheck', 'contactscheck', 'audiocheck')
-                if args.boot_test and (args.quick / 'lib/libangle-wayland.so').is_file():
-                    checks += ('gpucheck',)
                 for check in checks:
                     binary = (args.quick / 'tools' / check).read_bytes()
                     verify_elf(binary, check)

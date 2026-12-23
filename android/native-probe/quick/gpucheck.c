@@ -47,7 +47,8 @@ static VkResult allocate(VkDevice device, const VkPhysicalDeviceMemoryProperties
 
 int main(void) {
     const char *enabled = getenv("SFOS_DEVICE_TESTS");
-    if (!enabled || strcmp(enabled, "1")) return 1;
+    const char *probe = getenv("SFOS_GPU_PROBE");
+    if ((!enabled || strcmp(enabled, "1")) && (!probe || strcmp(probe, "1"))) return 1;
     struct sigaction action = {.sa_handler = timeout};
     sigemptyset(&action.sa_mask);
     sigset_t alarms;

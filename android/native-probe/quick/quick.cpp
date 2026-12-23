@@ -12,6 +12,7 @@
 #include <QtQuick/qquickrendercontrol.h>
 #include <QtQuick/qquickwindow.h>
 #include <QtCore/qsocketnotifier.h>
+#include <QtCore/qelapsedtimer.h>
 #include <QtCore/qendian.h>
 #include <cerrno>
 #include <cstdio>
@@ -122,6 +123,7 @@ int main(int argc, char **argv) {
     quint32 request[1 + Session::contacts];
     size_t used = 0;
     bool down = false;
+    QElapsedTimer frameCallbackTimer;
     QObject::connect(&input, &QSocketNotifier::activated, [&](int) {
         auto n = read(STDIN_FILENO, reinterpret_cast<char *>(request) + used, sizeof(request) - used);
         if (n < 0 && errno == EINTR) return;
@@ -146,10 +148,13 @@ int main(int argc, char **argv) {
                     || (word != 0 && (word >> 30) == 0)) return app.exit(3);
         }
         if (session.desktop) {
-            if (!poll) session.frameStarted();
+            // Avoid firing duplicate off-VSync frame callbacks on rapid touch-move packets while still delivering coordinates immediately.
+            const bool fireCallback = !poll && (op != 2 || !frameCallbackTimer.isValid() || frameCallbackTimer.nsecsElapsed() >= 7000000LL);
+            if (fireCallback) session.frameStarted();
             const auto slot = qToBigEndian<qint32>(session.tick(op, request + 1));
             if (!sendBytes(&slot, sizeof(slot))) return app.exit(4);
-            if (poll) return; // Publish an already committed image without advancing animations twice.
+            if (!fireCallback) return; // Publish ready buffer / touch move without triggering redundant renders.
+            frameCallbackTimer.restart();
             session.sendFrameCallbacks(session.surfaces());
             session.cleanupGraphicsResources();
             return;
