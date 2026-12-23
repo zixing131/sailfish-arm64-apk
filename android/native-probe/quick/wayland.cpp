@@ -30,7 +30,11 @@
 #include <QtCore/qthread.h>
 #include <cstdio>
 #include <thread>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <ifaddrs.h>
+#include <arpa/inet.h>
+#include <net/if.h>
 #include <unistd.h>
 
 namespace {
@@ -102,7 +106,21 @@ const struct { const char *binary; const char *original; } optionalApps[] = {
 #ifdef SFOS_SESSION
 class Launcher final : public QDBusVirtualObject {
 public:
-    explicit Launcher(QObject *parent) : QDBusVirtualObject(parent) {}
+    explicit Launcher(QObject *parent) : QDBusVirtualObject(parent) {
+        sshd.setProcessChannelMode(QProcess::MergedChannels);
+        QObject::connect(&sshd, &QProcess::readyReadStandardOutput, this, [this] {
+            const auto lines = sshd.readAllStandardOutput().split('\n');
+            for (const auto &line : lines) {
+                if (!line.trimmed().isEmpty())
+                    fprintf(stderr, "SFOS_SSHD_LOG=%s\n", line.constData());
+            }
+        });
+        QObject::connect(&sshd, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
+            this, [](int code, QProcess::ExitStatus status) {
+                fprintf(stderr, "SFOS_SSHD=exited code=%d crash=%d\n", code, int(status == QProcess::CrashExit));
+            });
+    }
+    ~Launcher() override { stopSshd(); }
     struct StorageReplyEvent : QEvent {
         static constexpr Type EventType = static_cast<Type>(QEvent::User + 17);
         QDBusMessage reply;
@@ -120,10 +138,157 @@ public:
     }
     std::function<bool(const QString &)> open;
     std::function<bool(uint, int)> radio;
+    QProcess sshd;
+    bool devModeEnabled = false;
+    bool sshEnabled = false;
+    int sshPort = 2222;
+
+    static QString devStateDir() {
+        const QString d = QDir::homePath() + "/.local/share/sailfish-native";
+        QDir().mkpath(d);
+        return d;
+    }
+
+    static QString readSmallFile(const QString &path) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return {};
+        return QString::fromUtf8(f.read(256)).trimmed();
+    }
+
+    static void writeSmallFile(const QString &path, const QByteArray &data, bool secret = false) {
+        QFile f(path);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(data);
+            f.flush();
+            f.close();
+            if (secret) ::chmod(QFile::encodeName(path).constData(), 0600);
+        }
+    }
+
+    static QString detectWlanIp() {
+        const QString hostIp = readSmallFile(QDir::current().absoluteFilePath("connectivity/wlan-ip"));
+        if (!hostIp.isEmpty()) return hostIp;
+        struct ifaddrs *ifaddr = nullptr;
+        if (getifaddrs(&ifaddr) != 0 || !ifaddr) return {};
+        QString bestWlan, bestLan, bestAny;
+        for (auto *ifa = ifaddr; ifa; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+            if (!(ifa->ifa_flags & IFF_UP) || (ifa->ifa_flags & IFF_LOOPBACK)) continue;
+            char buf[INET_ADDRSTRLEN] = {};
+            auto *sin = reinterpret_cast<struct sockaddr_in *>(ifa->ifa_addr);
+            if (!inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) continue;
+            const QString ip = QString::fromLatin1(buf);
+            const QString name = QString::fromLatin1(ifa->ifa_name);
+            if (name.startsWith("wlan") || name.startsWith("swlan") || name.startsWith("ap") || name.startsWith("eth")) {
+                if (bestWlan.isEmpty()) bestWlan = ip;
+            } else if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                if (bestLan.isEmpty()) bestLan = ip;
+            } else if (bestAny.isEmpty()) {
+                bestAny = ip;
+            }
+        }
+        freeifaddrs(ifaddr);
+        if (!bestWlan.isEmpty()) return bestWlan;
+        if (!bestLan.isEmpty()) return bestLan;
+        return bestAny;
+    }
+
+    static bool hasSshPassword() {
+        return !readSmallFile(devStateDir() + "/ssh-password").isEmpty();
+    }
+
+    void stopSshd() {
+        if (sshd.state() == QProcess::NotRunning) return;
+        sshd.terminate();
+        if (!sshd.waitForFinished(400)) {
+            sshd.kill();
+            sshd.waitForFinished(300);
+        }
+        fprintf(stderr, "SFOS_SSHD=stopped\n");
+    }
+
+    void syncSshd() {
+        stopSshd();
+        if (!devModeEnabled || !sshEnabled) return;
+        const auto dir = QDir::current();
+        const QString bin = dir.absoluteFilePath("sfos-sshd");
+        if (!QFileInfo(bin).isFile()) {
+            fprintf(stderr, "SFOS_SSHD=missing-binary\n");
+            return;
+        }
+        const QString state = devStateDir();
+        const QString passPath = state + "/ssh-password";
+        const QString pidPath = state + "/sshd.pid";
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("HOME", QDir::homePath());
+        env.insert("WAYLAND_DISPLAY", "sfos-desktop");
+        env.insert("SFOS_SSH_PASSFILE", passPath);
+        env.insert("SFOS_SSH_HOSTKEY_DIR", state);
+        env.insert("SFOS_SSH_SHELL", QStringLiteral("/system/bin/sh"));
+        env.insert("PATH", QStringLiteral("/system/bin:/vendor/bin:") + dir.absoluteFilePath("bin"));
+        env.insert("PS1", "[defaultuser@SailfishNative \\W]$ ");
+        env.insert("TERM", "xterm-256color");
+        sshd.setProcessEnvironment(env);
+        sshd.start(bin, {"-F", "-e", "-R", "-p", QString::number(sshPort), "-P", pidPath});
+        if (sshd.waitForStarted(1500)) {
+            fprintf(stderr, "SFOS_SSHD=started port=%d pid=%lld\n", sshPort, (long long)sshd.processId());
+        } else {
+            fprintf(stderr, "SFOS_SSHD=start-failed port=%d\n", sshPort);
+        }
+    }
+
+    void initDevMode() {
+        const QString state = devStateDir();
+        devModeEnabled = readSmallFile(state + "/devmode-enabled") == "1";
+        sshEnabled = readSmallFile(state + "/ssh-enabled") == "1";
+        const int p = readSmallFile(state + "/ssh-port").toInt();
+        sshPort = (p >= 1025 && p <= 65535) ? p : 2222;
+        if (devModeEnabled && sshEnabled) syncSshd();
+    }
+
+    QVariantMap devModeInfo(const QString &generatedPassword = {}) const {
+        const QString ip = detectWlanIp();
+        const QString host = ip.isEmpty() ? QStringLiteral("127.0.0.1") : ip;
+        const QString portStr = QString::number(sshPort);
+        QVariantMap m;
+        m.insert("devModeEnabled", devModeEnabled);
+        m.insert("sshEnabled", sshEnabled);
+        m.insert("sshRunning", sshd.state() == QProcess::Running);
+        m.insert("sshPort", sshPort);
+        m.insert("hasPassword", hasSshPassword());
+        m.insert("username", QStringLiteral("defaultuser"));
+        m.insert("wlanIp", ip);
+        m.insert("sshAddress", host + ":" + portStr);
+        m.insert("sshCommand", QStringLiteral("ssh -p %1 defaultuser@%2").arg(portStr, host));
+        m.insert("usbAddress", QStringLiteral("127.0.0.1:%1").arg(portStr));
+        m.insert("usbForward", QStringLiteral("adb forward tcp:%1 tcp:%1").arg(portStr));
+        if (!generatedPassword.isEmpty()) m.insert("generatedPassword", generatedPassword);
+        return m;
+    }
+
+    static QString generateRandomPassword() {
+        static const char alphabet[] = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        QFile urandom("/dev/urandom");
+        unsigned char bytes[12] = {};
+        if (urandom.open(QIODevice::ReadOnly)) urandom.read(reinterpret_cast<char *>(bytes), sizeof(bytes));
+        QString out;
+        out.reserve(12);
+        for (unsigned char b : bytes) out.append(QLatin1Char(alphabet[b % (sizeof(alphabet) - 1)]));
+        return out;
+    }
+
     QString introspect(const QString &) const override {
         return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"Open\">"
                               "<arg type=\"s\" direction=\"in\"/></method><method name=\"SetLocale\">"
                               "<arg type=\"s\" direction=\"in\"/></method><method name=\"GetStorage\">"
+                              "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"GetDevMode\">"
+                              "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"SetDevMode\">"
+                              "<arg type=\"b\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"out\"/></method>"
+                              "<method name=\"SetSshEnabled\"><arg type=\"b\" direction=\"in\"/>"
+                              "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"SetSshPort\">"
+                              "<arg type=\"i\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"out\"/></method>"
+                              "<method name=\"SetSshPassword\"><arg type=\"s\" direction=\"in\"/>"
+                              "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"GenerateSshPassword\">"
                               "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"Wifi\"/>"
                               "<method name=\"Bluetooth\"/><method name=\"ManageBluetooth\"/><method name=\"PairedDevices\"/>"
                               "<method name=\"Internet\"/></interface>");
@@ -172,6 +337,41 @@ public:
                 }
             }).detach();
             return true;
+        } else if (method == "GetDevMode" && message.arguments().isEmpty()) {
+            return bus.send(message.createReply(QVariant::fromValue(devModeInfo())));
+        } else if (method == "SetDevMode" && message.signature() == "b") {
+            devModeEnabled = message.arguments().first().toBool();
+            writeSmallFile(devStateDir() + "/devmode-enabled", devModeEnabled ? "1\n" : "0\n");
+            if (!devModeEnabled) {
+                sshEnabled = false;
+                writeSmallFile(devStateDir() + "/ssh-enabled", "0\n");
+            }
+            syncSshd();
+            fprintf(stderr, "SFOS_DEVMODE=%d\n", int(devModeEnabled));
+            return bus.send(message.createReply(QVariant::fromValue(devModeInfo())));
+        } else if (method == "SetSshEnabled" && message.signature() == "b") {
+            sshEnabled = devModeEnabled && message.arguments().first().toBool();
+            writeSmallFile(devStateDir() + "/ssh-enabled", sshEnabled ? "1\n" : "0\n");
+            syncSshd();
+            return bus.send(message.createReply(QVariant::fromValue(devModeInfo())));
+        } else if (method == "SetSshPort" && message.signature() == "i") {
+            const int port = message.arguments().first().toInt();
+            if (port >= 1025 && port <= 65535) {
+                sshPort = port;
+                writeSmallFile(devStateDir() + "/ssh-port", QByteArray::number(sshPort) + "\n");
+                if (devModeEnabled && sshEnabled) syncSshd();
+            }
+            return bus.send(message.createReply(QVariant::fromValue(devModeInfo())));
+        } else if (method == "SetSshPassword" && message.signature() == "s") {
+            const QString pw = message.arguments().first().toString();
+            const QString path = devStateDir() + "/ssh-password";
+            if (pw.isEmpty()) QFile::remove(path);
+            else writeSmallFile(path, pw.toUtf8() + "\n", true);
+            return bus.send(message.createReply(QVariant::fromValue(devModeInfo())));
+        } else if (method == "GenerateSshPassword" && message.arguments().isEmpty()) {
+            const QString pw = generateRandomPassword();
+            writeSmallFile(devStateDir() + "/ssh-password", pw.toUtf8() + "\n", true);
+            return bus.send(message.createReply(QVariant::fromValue(devModeInfo(pw))));
         } else if (method == "SetLocale" && message.signature() == "s") {
             const QString loc = message.arguments().first().toString().trimmed();
             static const QRegularExpression locRe("\\A[A-Za-z0-9_@.-]{2,32}\\z");
@@ -488,8 +688,350 @@ void configureCommands() {
     replace("usr/share/jolla-settings/pages/MainPage.qml", "id: mainPage", "id: mainPage\n"
             "    readonly property var mobileType: Qt.createComponent('" + pages + "mobile/mainpage.qml', Component.Asynchronous)\n"
             "    readonly property var bluetoothType: Qt.createComponent('" + pages + "bluetooth/bluetoothSettings.qml', Component.Asynchronous)");
-    // Expose Sailfish Developer tools (including the built-in Silica framerate display toggle) without Linux group sailfish-system.
+    // Expose Sailfish Developer tools (including direct Developer mode, SSH server with custom port & converted address, and FPS display).
     replace("usr/share/jolla-settings/entries/developermode.json", "    \"required_group\": \"sailfish-system\",\n", "");
+    {
+        QFile df("usr/share/jolla-settings/pages/developermode/developermode.qml");
+        const QByteArray devModeQml = R"qml(import QtQuick 2.6
+import Sailfish.Silica 1.0
+import Nemo.DBus 2.0
+import Nemo.Configuration 1.0
+
+Page {
+    id: root
+
+    property bool devModeEnabled: false
+    property bool sshEnabled: false
+    property bool sshRunning: false
+    property int sshPort: 2222
+    property bool hasPassword: false
+    property string username: "defaultuser"
+    property string wlanIp: ""
+    property string sshAddress: "127.0.0.1:2222"
+    property string sshCommand: "ssh -p 2222 defaultuser@127.0.0.1"
+    property string usbAddress: "127.0.0.1:2222"
+    property string usbForward: "adb forward tcp:2222 tcp:2222"
+    property string copyHint: ""
+
+    DBusInterface {
+        id: devBackend
+        service: "org.sailfishos.NativeQuick"
+        path: "/apps"
+        iface: "org.sailfishos.NativeQuick"
+    }
+
+    ConfigurationValue {
+        id: devModeDconf
+        key: "/sailfish/developermode/enabled"
+        defaultValue: false
+    }
+
+    function applyState(res) {
+        if (!res) return
+        devModeEnabled = !!res.devModeEnabled
+        sshEnabled = !!res.sshEnabled
+        sshRunning = !!res.sshRunning
+        sshPort = Number(res.sshPort || 2222)
+        hasPassword = !!res.hasPassword
+        username = String(res.username || "defaultuser")
+        wlanIp = String(res.wlanIp || "")
+        sshAddress = String(res.sshAddress || ("127.0.0.1:" + sshPort))
+        sshCommand = String(res.sshCommand || ("ssh -p " + sshPort + " " + username + "@127.0.0.1"))
+        usbAddress = String(res.usbAddress || ("127.0.0.1:" + sshPort))
+        usbForward = String(res.usbForward || ("adb forward tcp:" + sshPort + " tcp:" + sshPort))
+        if (!portField.activeFocus) portField.text = String(sshPort)
+        if (res.generatedPassword !== undefined && String(res.generatedPassword).length > 0) {
+            passwordField.text = String(res.generatedPassword)
+            passwordField.storedByManager = true
+            passwordField._usePasswordEchoMode = false
+        } else if (!passwordField.activeFocus && hasPassword) {
+            passwordField.storedByManager = true
+        }
+        devModeDconf.value = devModeEnabled
+    }
+
+    function refresh() {
+        devBackend.typedCall("GetDevMode", [], function(res) { applyState(res) })
+    }
+
+    function savePort() {
+        var p = parseInt(portField.text, 10)
+        if (isNaN(p) || p < 1025 || p > 65535) {
+            portField.text = String(sshPort)
+            return
+        }
+        if (p !== sshPort) {
+            devBackend.typedCall("SetSshPort", [{ "type": "i", "value": p }], function(res) { applyState(res) })
+        }
+    }
+
+    function savePassword() {
+        var pw = passwordField.text
+        devBackend.typedCall("SetSshPassword", [{ "type": "s", "value": pw }], function(res) {
+            passwordField.text = ""
+            passwordField.storedByManager = pw.length > 0
+            passwordField.focus = false
+            applyState(res)
+        })
+    }
+
+    function clearPassword() {
+        devBackend.typedCall("SetSshPassword", [{ "type": "s", "value": "" }], function(res) {
+            passwordField.text = ""
+            passwordField.storedByManager = false
+            passwordField.focus = false
+            applyState(res)
+        })
+    }
+
+    Component.onCompleted: refresh()
+    onStatusChanged: if (status === PageStatus.Active) refresh()
+
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: column.height + Theme.paddingLarge
+
+        PullDownMenu {
+            MenuItem {
+                text: "刷新网络地址"
+                onClicked: root.refresh()
+            }
+        }
+
+        Column {
+            id: column
+            width: parent.width
+            bottomPadding: Theme.paddingLarge
+
+            PageHeader {
+                title: qsTrId("settings_developermode-he-developer_tools")
+            }
+
+            TextSwitch {
+                id: devModeSwitch
+                automaticCheck: false
+                checked: root.devModeEnabled
+                text: qsTrId("settings_developermode-bu-enable_developer_mode")
+                description: root.devModeEnabled ? "已开启开发者模式（无需登录 Jolla 账户）" : "无需登录 Jolla 账户即可直接开启开发者模式与 SSH"
+                onClicked: {
+                    devBackend.typedCall("SetDevMode", [{ "type": "b", "value": !root.devModeEnabled }], function(res) {
+                        applyState(res)
+                    })
+                }
+            }
+
+            Column {
+                width: parent.width
+                visible: root.devModeEnabled
+
+                TextSwitch {
+                    id: remoteLoginSwitch
+                    automaticCheck: false
+                    checked: root.sshEnabled
+                    text: qsTrId("settings_developermode-bu-enable_remote_connection")
+                    description: root.sshRunning
+                        ? qsTrId("settings_developermode-la-allow_login_via_ssh_username").arg(root.username) + "（运行中 · 端口 " + root.sshPort + "）"
+                        : (root.hasPassword
+                            ? qsTrId("settings_developermode-la-allow_login_via_ssh_username").arg(root.username)
+                            : qsTrId("settings_developermode-la-allow_login_via_ssh_username").arg(root.username) + "（请先设置或生成密码）")
+                    onClicked: {
+                        devBackend.typedCall("SetSshEnabled", [{ "type": "b", "value": !root.sshEnabled }], function(res) {
+                            applyState(res)
+                        })
+                    }
+                }
+
+                PasswordField {
+                    id: passwordField
+                    property bool storedByManager: false
+                    readonly property bool usePlaceholderPassword: root.hasPassword && !activeFocus && text.length === 0
+                    width: parent.width
+                    placeholderText: usePlaceholderPassword ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" : qsTrId("settings_developermode-ph-enter_password")
+                    label: qsTrId("settings_developermode-la-password")
+                    onTextChanged: if (activeFocus) storedByManager = false
+                    EnterKey.iconSource: "image://theme/icon-m-enter-accept"
+                    EnterKey.onClicked: root.savePassword()
+                }
+
+                ButtonLayout {
+                    Button {
+                        text: qsTrId("settings_developermode-bu-generate_password")
+                        onClicked: {
+                            devBackend.typedCall("GenerateSshPassword", [], function(res) {
+                                applyState(res)
+                            })
+                        }
+                    }
+
+                    Button {
+                        readonly property bool clear: root.hasPassword && passwordField.text.length === 0
+                        enabled: clear || passwordField.text.length > 0
+                        text: clear ? qsTrId("settings_developermode-bu-clear_password") : qsTrId("settings_developermode-bu-set_password")
+                        onClicked: clear ? root.clearPassword() : root.savePassword()
+                    }
+                }
+
+                SectionHeader {
+                    text: qsTrId("settings_developermode-la-network")
+                }
+
+                BackgroundItem {
+                    width: parent.width
+                    height: Math.max(Theme.itemSizeMedium, wlanCol.height + Theme.paddingMedium * 2)
+                    onClicked: {
+                        Clipboard.text = root.sshCommand
+                        root.copyHint = "已复制: " + root.sshCommand
+                    }
+                    Row {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.paddingMedium
+                        Image {
+                            source: "image://theme/icon-m-wlan"
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Column {
+                            id: wlanCol
+                            width: parent.width - Theme.iconSizeMedium - Theme.paddingMedium
+                            Label {
+                                width: parent.width
+                                text: root.wlanIp.length > 0 ? root.sshAddress : "未连接 WLAN"
+                                color: Theme.primaryColor
+                                truncationMode: TruncationMode.Fade
+                            }
+                            Label {
+                                width: parent.width
+                                text: root.wlanIp.length > 0
+                                    ? ("WLAN SSH 地址 · 点击复制: " + root.sshCommand)
+                                    : qsTrId("settings_developermode-la-wlan_ip_address")
+                                color: Theme.secondaryHighlightColor
+                                font.pixelSize: Theme.fontSizeExtraSmall
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+
+                BackgroundItem {
+                    width: parent.width
+                    height: Math.max(Theme.itemSizeMedium, usbCol.height + Theme.paddingMedium * 2)
+                    onClicked: {
+                        Clipboard.text = root.usbForward + " && ssh -p " + root.sshPort + " " + root.username + "@127.0.0.1"
+                        root.copyHint = "已复制 USB 转发与连接命令"
+                    }
+                    Row {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.paddingMedium
+                        Image {
+                            source: "image://theme/icon-m-usb"
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Column {
+                            id: usbCol
+                            width: parent.width - Theme.iconSizeMedium - Theme.paddingMedium
+                            Label {
+                                width: parent.width
+                                text: root.usbAddress
+                                color: Theme.primaryColor
+                            }
+                            Label {
+                                width: parent.width
+                                text: "USB 本机地址 · 先执行 " + root.usbForward
+                                color: Theme.secondaryHighlightColor
+                                font.pixelSize: Theme.fontSizeExtraSmall
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+
+                TextField {
+                    id: portField
+                    width: parent.width
+                    text: String(root.sshPort)
+                    label: "SSH 端口（1025–65535，默认 2222）"
+                    placeholderText: "2222"
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    EnterKey.iconSource: "image://theme/icon-m-enter-accept"
+                    EnterKey.onClicked: {
+                        root.savePort()
+                        focus = false
+                    }
+                    onActiveFocusChanged: if (!activeFocus) root.savePort()
+                }
+
+                Label {
+                    x: Theme.horizontalPageMargin
+                    width: parent.width - 2 * x
+                    visible: root.copyHint.length > 0
+                    text: root.copyHint
+                    color: Theme.highlightColor
+                    font.pixelSize: Theme.fontSizeExtraSmall
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            SectionHeader {
+                text: qsTrId("settings_developermode-he-tools")
+            }
+
+            ComboBox {
+                id: frameRateCombo
+                readonly property var values: [
+                    "",
+                    "simple",
+                    "detailed",
+                    "simple-compositor",
+                    "detailed-compositor",
+                    "simple-application",
+                    "detailed-application"
+                ]
+                label: qsTrId("settings_developermode-cb-framerate_display")
+                menu: ContextMenu {
+                    MenuItem { text: qsTrId("settings_developermode-va-off") }
+                    MenuItem { text: qsTrId("settings_developermode-va-simple") }
+                    MenuItem { text: qsTrId("settings_developermode-va-detailed") }
+                    MenuItem { text: qsTrId("settings_developermode-va-simple_compositor") }
+                    MenuItem { text: qsTrId("settings_developermode-va-detailed_compositor") }
+                    MenuItem { text: qsTrId("settings_developermode-va-simple_application") }
+                    MenuItem { text: qsTrId("settings_developermode-va-detailed_capplication") }
+                }
+                onCurrentIndexChanged: frameRateConfig.value = values[currentIndex] || ""
+                ConfigurationValue {
+                    id: frameRateConfig
+                    key: "/desktop/jolla/silica_framerate"
+                    onValueChanged: syncValue()
+                    Component.onCompleted: syncValue()
+                    function syncValue() {
+                        frameRateCombo.currentIndex = Math.max(0, frameRateCombo.values.indexOf(value))
+                    }
+                }
+            }
+
+            TextSwitch {
+                text: qsTrId("settings_developermode-bu-show_reboot_action")
+                automaticCheck: false
+                checked: rebootActionConfig.value
+                onClicked: rebootActionConfig.value = !rebootActionConfig.value
+                ConfigurationValue {
+                    id: rebootActionConfig
+                    key: "/desktop/jolla/reboot_action_enabled"
+                    defaultValue: false
+                }
+            }
+        }
+        VerticalScrollDecorator {}
+    }
+}
+)qml";
+        if (df.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            df.write(devModeQml);
+            df.flush();
+        }
+    }
     const auto wallpaper = QUrl::fromLocalFile(dir.absoluteFilePath("usr/share/ambience/sailfish5-2/images/ambience_sailfish5-2.jpg")).toEncoded();
     replace(home + "backgrounds/HomeWallpaperLoader.qml", "return Lipstick.compositor.wallpaper.ambience.wallpaperUrl",
             "return String(Lipstick.compositor.wallpaper.ambience.wallpaperUrl) || '" + wallpaper + "'");
@@ -922,6 +1464,7 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
             radioRequest = action;
             return true;
         };
+        launcher->initDevMode();
         if (!QDBusConnection::sessionBus().registerVirtualObject("/apps", launcher)) qFatal("Could not register launcher");
 #endif
         // Android already paces the outer compositor and dispatches Wayland callbacks on each display tick.

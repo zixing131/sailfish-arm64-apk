@@ -10,6 +10,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
@@ -50,6 +52,7 @@ final class HostNetwork implements AutoCloseable {
     private Network active;
     private NetworkCapabilities capabilities;
     private byte[] published;
+    private String publishedIp;
     private final BluetoothProfiles.Foreground paired;
     private BluetoothProfiles profiles;
     private volatile LocalSocket pairedSocket;
@@ -58,6 +61,10 @@ final class HostNetwork implements AutoCloseable {
             active = network;
             capabilities = caps;
             publish();
+        }
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties lp) {
+            active = network;
+            publishWlanIp();
         }
         @Override public void onLost(Network network) {
             if (!network.equals(active)) return;
@@ -312,6 +319,7 @@ final class HostNetwork implements AutoCloseable {
         if (Settings.Global.getInt(context.getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0) != 0) flags |= 8;
         if (!java.util.Collections.disjoint(mobile, unblocked)) flags |= 16;
         byte[] next = {(byte)type, (byte)flags, (byte)strength, (byte)bluetooth(context)};
+        publishWlanIp();
         if (Arrays.equals(next, published)) return;
         try {
             var pending = state.resolveSibling("pending");
@@ -319,6 +327,57 @@ final class HostNetwork implements AutoCloseable {
             Files.move(pending, state, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             published = next;
         } catch (IOException e) { if (!closing) Log.w(QuickActivity.TAG, "无法同步网络状态", e); }
+    }
+
+    private String pickIpv4(Network net) {
+        if (net == null) return "";
+        LinkProperties lp;
+        try { lp = manager.getLinkProperties(net); } catch (RuntimeException e) { return ""; }
+        if (lp == null) return "";
+        for (LinkAddress la : lp.getLinkAddresses()) {
+            var addr = la.getAddress();
+            if (addr instanceof java.net.Inet4Address && !addr.isLoopbackAddress() && !addr.isLinkLocalAddress()) {
+                String host = addr.getHostAddress();
+                if (host != null && !host.isEmpty()) return host;
+            }
+        }
+        return "";
+    }
+
+    private void publishWlanIp() {
+        if (closing) return;
+        String wifiIp = "", ethIp = "", activeIp = "";
+        try {
+            if (active != null) {
+                var caps = capabilities != null ? capabilities : manager.getNetworkCapabilities(active);
+                String ip = pickIpv4(active);
+                if (!ip.isEmpty()) {
+                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) wifiIp = ip;
+                    else if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) ethIp = ip;
+                    else activeIp = ip;
+                }
+            }
+            if (wifiIp.isEmpty()) {
+                for (Network net : manager.getAllNetworks()) {
+                    var caps = manager.getNetworkCapabilities(net);
+                    if (caps == null) continue;
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        String ip = pickIpv4(net);
+                        if (!ip.isEmpty()) { wifiIp = ip; break; }
+                    } else if (ethIp.isEmpty() && caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                        ethIp = pickIpv4(net);
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) { }
+        String chosen = !wifiIp.isEmpty() ? wifiIp : !ethIp.isEmpty() ? ethIp : activeIp;
+        if (chosen.equals(publishedIp)) return;
+        try {
+            var tmp = state.resolveSibling("wlan-ip.tmp");
+            Files.write(tmp, (chosen + "\n").getBytes(StandardCharsets.US_ASCII));
+            Files.move(tmp, state.resolveSibling("wlan-ip"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            publishedIp = chosen;
+        } catch (IOException ignored) { }
     }
 
     private void serve() {
