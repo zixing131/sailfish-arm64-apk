@@ -48,7 +48,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
-/** Private Camera2 channel: preview (0), JPEG (1), record (2), stop (3), silent record (4), focus (5), unlock (6). */
+/** Private Camera2 channel: preview (0), JPEG (1), record (2), stop (3), silent record (4), focus (5), unlock (6), torch on (7), torch off (8). */
 final class HostCamera implements AutoCloseable {
     private static final int PHOTO_PIXELS = 13_000_000;
     private static final DateTimeFormatter CAPTURE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS", Locale.ROOT);
@@ -58,7 +58,7 @@ final class HostCamera implements AutoCloseable {
         int face, rotation;
         Size preview, photo, video;
         Rect sensor;
-        boolean autoFocus, continuous;
+        boolean autoFocus, continuous, flash;
     }
 
     private final QuickActivity activity;
@@ -66,7 +66,8 @@ final class HostCamera implements AutoCloseable {
     private final List<Lens> lenses = new ArrayList<>();
     private final LocalSocket bound = new LocalSocket();
     private final LocalServerSocket server;
-    private final Path pid;
+    private final java.util.concurrent.ExecutorService worker =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "SailfishCameraStream"));
     private final boolean metadataOnly;
     private volatile Stream current;
     private volatile boolean closing;
@@ -74,7 +75,6 @@ final class HostCamera implements AutoCloseable {
     HostCamera(QuickActivity activity, File work) throws IOException {
         this.activity = activity;
         manager = activity.getSystemService(CameraManager.class);
-        pid = work.toPath().resolve("camera.pid");
         metadataOnly = QuickActivity.deviceChecks || new File(work, "cameracheck").isFile();
         try {
             for (String id : manager.getCameraIdList()) {
@@ -90,6 +90,7 @@ final class HostCamera implements AutoCloseable {
                 lens.rotation = rotation;
                 lens.preview = size(map.getOutputSizes(ImageFormat.YUV_420_888), 640 * 480);
                 lens.photo = size(map.getOutputSizes(ImageFormat.JPEG), PHOTO_PIXELS);
+                lens.flash = Boolean.TRUE.equals(c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
                 int[] modes = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
                 if (modes != null) for (int mode : modes) {
                     if (mode == CaptureRequest.CONTROL_AF_MODE_AUTO) lens.autoFocus = true;
@@ -157,11 +158,13 @@ final class HostCamera implements AutoCloseable {
 
     private void serve() {
         while (!closing) {
-            try (var socket = server.accept()) {
+            LocalSocket socket = null;
+            boolean handedOff = false;
+            try {
+                socket = server.accept();
                 socket.setSoTimeout(6000);
                 var peer = socket.getPeerCredentials();
-                if (peer.getUid() != android.os.Process.myUid() || Files.size(pid) > 10
-                        || !Integer.toString(peer.getPid()).equals(new String(Files.readAllBytes(pid), StandardCharsets.US_ASCII))) continue;
+                if (peer.getUid() != android.os.Process.myUid()) continue;
                 int index = socket.getInputStream().read();
                 if (index < 0 || index >= lenses.size() || closing) continue;
                 if (metadataOnly) {
@@ -173,11 +176,31 @@ final class HostCamera implements AutoCloseable {
                     activity.askCameraPermission();
                     continue;
                 }
-                Stream stream = current = new Stream(socket);
-                try { stream.run(lenses.get(index)); }
-                finally { stream.stop(); current = null; }
+                Log.i(QuickActivity.TAG, "SFOS_CAMERA_OPEN pid=" + peer.getPid() + " index=" + index);
+                Stream prev = current;
+                if (prev != null) prev.stop();
+                final LocalSocket clientSocket = socket;
+                final Lens lens = lenses.get(index);
+                final Stream stream = new Stream(clientSocket);
+                current = stream;
+                handedOff = true;
+                worker.execute(() -> {
+                    try (LocalSocket s = clientSocket) {
+                        if (current == stream && !closing) stream.run(lens);
+                    } catch (Exception e) {
+                        if (!closing && !stream.stopped && activity.cameraForeground())
+                            Log.w(QuickActivity.TAG, "相机会话已中断: " + e.getClass().getSimpleName());
+                    } finally {
+                        stream.stop();
+                        if (current == stream) current = null;
+                    }
+                });
             } catch (Exception e) {
                 if (!closing && activity.cameraForeground()) Log.w(QuickActivity.TAG, "相机会话已中断: " + e.getClass().getSimpleName());
+            } finally {
+                if (socket != null && !handedOff) {
+                    try { socket.close(); } catch (IOException ignored) {}
+                }
             }
         }
     }
@@ -290,6 +313,7 @@ final class HostCamera implements AutoCloseable {
                             if (clip != null) repeating.addTarget(target);
                             if (clip == null && lens.continuous)
                                 repeating.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                            boolean torchOn = false;
                             var normal = repeating.build();
                             Focus focus = null;
                             session.setRepeatingRequest(normal, null, null);
@@ -304,6 +328,21 @@ final class HostCamera implements AutoCloseable {
                                 if (command == 0) {
                                     if (!sendPreview(preview, yuv, out, focus)) return;
                                     if (clip != null) clip.checkMicrophone();
+                                } else if ((command == 7 || command == 8) && clip == null) {
+                                    torchOn = (command == 7) && lens.flash;
+                                    if (lens.flash) {
+                                        repeating.set(CaptureRequest.FLASH_MODE,
+                                                torchOn ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
+                                        if (focus != null) {
+                                            focus.apply(repeating);
+                                            repeating.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                                            session.setRepeatingRequest(repeating.build(), focus, handler);
+                                        } else {
+                                            normal = repeating.build();
+                                            session.setRepeatingRequest(normal, null, null);
+                                        }
+                                    }
+                                    reply(out, torchOn ? "torch" : "off");
                                 } else if ((command == 5 || command == 6) && clip == null && lens.autoFocus) {
                                     if (focus != null) {
                                         repeating.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
@@ -320,6 +359,8 @@ final class HostCamera implements AutoCloseable {
                                     focus = new Focus();
                                     repeating = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                                     repeating.addTarget(preview.getSurface());
+                                    if (lens.flash && torchOn)
+                                        repeating.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
                                     if (custom == 1) {
                                         Rect crop = normal.get(CaptureRequest.SCALER_CROP_REGION);
                                         if (crop == null || crop.isEmpty() || !lens.sensor.contains(crop)) crop = lens.sensor;
@@ -442,6 +483,7 @@ final class HostCamera implements AutoCloseable {
     @Override public void close() {
         closing = true;
         pause();
+        worker.shutdownNow();
         try { android.system.Os.shutdown(bound.getFileDescriptor(), android.system.OsConstants.SHUT_RDWR); }
         catch (android.system.ErrnoException ignored) { }
         try { server.close(); } catch (IOException ignored) { }

@@ -74,8 +74,10 @@ static const char *map_path(const char *path, char *buf, size_t sz) {
         int n = snprintf(buf, sz, "%s/usr/share%s", g_root, path + g_parent_share_len);
         return (n > 0 && (size_t)n < sz) ? buf : path;
     }
-    if (path[1] != 'u' && path[1] != 'e' && path[1] != 'd' && path[1] != 'v') return path;
-    if (path[1] == 'v') {
+    if (path[1] != 'u' && path[1] != 'e' && path[1] != 'd' && path[1] != 'v' && path[1] != 'o') return path;
+    if (path[1] == 'o') {
+        if (strcmp(path, "/opt") != 0 && strncmp(path, "/opt/", 5) != 0) return path;
+    } else if (path[1] == 'v') {
         if (strncmp(path, "/var/cache/ssu/", 15) != 0
                 && strcmp(path, "/var/cache/ssu") != 0
                 && strcmp(path, "/var/lib/dbus/machine-id") != 0) {

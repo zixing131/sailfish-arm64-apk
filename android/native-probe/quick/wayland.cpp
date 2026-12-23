@@ -312,7 +312,8 @@ public:
         return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"Open\">"
                               "<arg type=\"s\" direction=\"in\"/></method><method name=\"OpenUrl\">"
                               "<arg type=\"s\" direction=\"in\"/></method><signal name=\"activatePid\">"
-                              "<arg type=\"i\" name=\"pid\"/></signal><method name=\"SetLocale\">"
+                              "<arg type=\"i\" name=\"pid\"/></signal><signal name=\"goToSwitcher\"/>"
+                              "<method name=\"SetLocale\">"
                               "<arg type=\"s\" direction=\"in\"/></method><method name=\"GetStorage\">"
                               "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"GetDevMode\">"
                               "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"SetDevMode\">"
@@ -582,6 +583,15 @@ void configureCommands() {
                     return
                 }
             }
+        }
+        function goToSwitcher() {
+            if (!Lipstick.compositor) return
+            if (Lipstick.compositor.launcherLayer) Lipstick.compositor.launcherLayer.hide()
+            if (Lipstick.compositor.homeLayer && Lipstick.compositor.homeLayer.switcher) {
+                Lipstick.compositor.homeLayer.lastActiveLayer = Lipstick.compositor.homeLayer.switcher
+                Lipstick.compositor.homeLayer.setCurrentItem(Lipstick.compositor.homeLayer.switcher, false)
+            }
+            Lipstick.compositor.goToSwitcher(true)
         }
     }
     function launch(item, arguments) {
@@ -2073,6 +2083,17 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
         if (auto *dpy = waylandDisplay()) wl_display_flush_clients(dpy);
         cleanupGraphicsResources();
     }
+}
+
+void Session::goToSwitcher() {
+    if (!desktop) return;
+    fprintf(stderr, "SFOS_GO_TO_SWITCHER\n");
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) return;
+    auto sig = QDBusMessage::createSignal(QStringLiteral("/apps"),
+                                          QStringLiteral("org.sailfishos.NativeQuick"),
+                                          QStringLiteral("goToSwitcher"));
+    bus.send(sig);
 }
 
 int Session::tick(unsigned op, const quint32 *points) {

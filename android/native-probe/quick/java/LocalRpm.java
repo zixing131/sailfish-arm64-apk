@@ -47,12 +47,17 @@ final class LocalRpm {
     };
     private static final int[] SIZES = {167, 0, 0, 0, 1328, 224, 0, 24177, 35148, 396, 0};
 
-    private static final int MAX_RPM_BYTES = 192 * 1024 * 1024;
-    private static final int MAX_CPIO_BYTES = 256 * 1024 * 1024;
+    private static final long MAX_RPM_BYTES = 2048L * 1024 * 1024;
+    private static final long MAX_CPIO_BYTES = 4096L * 1024 * 1024;
+    private static final int MAX_HEADER_BYTES = 32 * 1024 * 1024;
     private static final String STORE_DIR = "local-apps";
 
     interface Decompressor {
-        byte[] decompress(String compressor, byte[] payload, int offset, int length) throws IOException;
+        void extract(String compressor, Path rpmFile, long payloadOffset, CpioConsumer consumer) throws IOException;
+    }
+
+    interface CpioConsumer {
+        void accept(InputStream cpioStream) throws IOException;
     }
 
     static final class PackageInfo {
@@ -239,7 +244,7 @@ final class LocalRpm {
     }
 
     static Decompressor nativeDecompressor(Context context) {
-        return (compressor, payload, offset, length) -> {
+        return (compressor, rpmFile, payloadOffset, consumer) -> {
             File libDir = new File(context.getApplicationInfo().nativeLibraryDir);
             File work = new File(context.getCacheDir(), "rpmdec-env");
             if (!work.isDirectory() && !work.mkdirs()) throw new IOException("无法创建解压工作目录");
@@ -260,24 +265,20 @@ final class LocalRpm {
                 }
             }
             var pb = new ProcessBuilder(new File(work, "ld-linux-aarch64.so.1").getPath(),
-                    "--inhibit-cache", new File(work, "rpmdec").getPath(), compressor).directory(work);
+                    "--inhibit-cache", new File(work, "rpmdec").getPath(), compressor,
+                    rpmFile.toAbsolutePath().toString(), Long.toString(payloadOffset)).directory(work);
             pb.environment().clear();
             pb.environment().put("LD_LIBRARY_PATH", work.getPath());
             Process p = pb.start();
-            var writeErr = new IOException[1];
-            var feeder = new Thread(() -> {
-                try (var os = p.getOutputStream()) {
-                    os.write(payload, offset, length);
-                } catch (IOException e) {
-                    writeErr[0] = e;
-                }
-            }, "RpmDecFeed");
-            feeder.start();
-            byte[] out;
-            try (var is = p.getInputStream()) {
-                out = readBounded(is, MAX_CPIO_BYTES, "解压后的 RPM 数据过大");
-            } finally {
-                try { feeder.join(10000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            p.getOutputStream().close();
+            IOException consumeErr = null;
+            try (var is = new java.io.BufferedInputStream(p.getInputStream(), 65536)) {
+                consumer.accept(is);
+                byte[] drain = new byte[8192];
+                while (is.read(drain) != -1) { /* drain trailing padding */ }
+            } catch (IOException e) {
+                consumeErr = e;
+                p.destroyForcibly();
             }
             int code;
             try { code = p.waitFor(); }
@@ -286,6 +287,7 @@ final class LocalRpm {
                 Thread.currentThread().interrupt();
                 throw new IOException("RPM 解压被中断", e);
             }
+            if (consumeErr != null) throw consumeErr;
             if (code != 0) {
                 String errText = "";
                 try (var es = p.getErrorStream()) {
@@ -294,107 +296,122 @@ final class LocalRpm {
                 throw new IOException("RPM " + compressor + " 解压失败 (code=" + code
                         + (errText.isEmpty() ? "" : ": " + errText) + ")");
             }
-            if (writeErr[0] != null) throw writeErr[0];
-            return out;
         };
     }
 
     static PackageInfo installRpm(Path home, InputStream source, Decompressor decompressor) throws IOException {
         if (!Files.isDirectory(home, NOFOLLOW_LINKS)) throw new IOException("无效的应用私有目录");
-        byte[] rpm = readBounded(source, MAX_RPM_BYTES, "RPM 文件超过 192 MB 限制");
-        if (rpm.length < 112) throw new IOException("无效的 RPM 文件");
-        ByteBuffer b = ByteBuffer.wrap(rpm).order(ByteOrder.BIG_ENDIAN);
-        if (b.getInt(0) != 0xedabeedb) throw new IOException("不是有效的 RPM 文件");
-        int sigEnd = parseHeaderEnd(b, 96, null, null);
-        int hdrStart = (sigEnd + 7) & ~7;
-        var tags = new HashMap<Integer, String>();
-        var reqs = new ArrayList<String>();
-        int payload = parseHeaderEnd(b, hdrStart, tags, reqs);
-
-        String pkg = tags.getOrDefault(1000, "");
-        String ver = tags.getOrDefault(1001, "");
-        String rel = tags.getOrDefault(1002, "");
-        String arch = tags.getOrDefault(1022, "");
-        String format = tags.getOrDefault(1124, "cpio");
-        String compressor = tags.getOrDefault(1125, "gzip");
-        if (!validId(pkg) || ver.isEmpty() || rel.isEmpty()) throw new IOException("缺少 RPM 名称或版本信息");
-        if (!arch.equals("aarch64") && !arch.equals("noarch"))
-            throw new IOException("不支持的架构: " + arch + "（仅支持 aarch64 或 noarch）");
-        if (!format.equals("cpio")) throw new IOException("不支持的 RPM 封装格式: " + format);
-
-        byte[] cpio;
-        if (compressor.equals("gzip")) {
-            try (var gz = new GZIPInputStream(new ByteArrayInputStream(rpm, payload, rpm.length - payload))) {
-                cpio = readBounded(gz, MAX_CPIO_BYTES, "解压后的 RPM 数据过大");
-            }
-        } else if (compressor.equals("zstd") || compressor.equals("xz") || compressor.equals("lzma")) {
-            if (decompressor == null) throw new IOException("当前环境不支持 " + compressor + " 解压");
-            cpio = decompressor.decompress(compressor, rpm, payload, rpm.length - payload);
-        } else {
-            throw new IOException("不支持的 RPM 压缩算法: " + compressor);
-        }
-
         Path store = Files.createDirectories(storeDir(home));
-        Path stage = Files.createDirectories(store.resolve(".stage-" + UUID.randomUUID().toString().substring(0, 8)));
-        Path root = Files.createDirectories(stage.resolve("root"));
+        Path tmpRpm = store.resolve(".rpm-in-" + UUID.randomUUID().toString().substring(0, 8) + ".rpm");
         try {
-            var bins = new ArrayList<String>();
-            var desktops = new ArrayList<Path>();
-            extractCpio(cpio, root, bins, desktops);
-            String fullVer = sanitizeTab(ver + "-" + rel);
-            if (desktops.isEmpty()) {
-                // Support component / library / plugin-only RPMs (e.g. input methods, services, QML plugins).
-                String libMeta = String.join("\t", pkg, fullVer, arch) + "\n";
-                Files.write(stage.resolve("libmeta.tsv"), libMeta.getBytes(StandardCharsets.UTF_8),
-                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-                writeReqs(stage.resolve("reqs.txt"), reqs);
-                Path dest = store.resolve(pkg);
-                if (Files.exists(dest, NOFOLLOW_LINKS)) deleteTree(dest);
-                Files.move(stage, dest);
-                return new PackageInfo(pkg, pkg, fullVer, arch, "lib", "", pkg, "");
-            }
-            Path chosenDesktop = desktops.get(0);
-            for (Path d : desktops) {
-                if (d.getFileName().toString().equals(pkg + ".desktop")) { chosenDesktop = d; break; }
-            }
-            String desktopFileName = chosenDesktop.getFileName().toString();
-            String appId = desktopFileName.substring(0, desktopFileName.length() - ".desktop".length());
-            if (!validId(appId)) throw new IOException("非法的桌面入口名: " + appId);
-
-            var desktopProps = parseDesktop(chosenDesktop);
-            String execLine = desktopProps.getOrDefault("Exec", "").trim();
-            String displayName = sanitizeTab(desktopProps.getOrDefault("Name", appId));
-            String iconName = sanitizeTab(desktopProps.getOrDefault("Icon", appId));
-
-            String mode = null;
-            String execTarget = null;
-            String binCandidate = resolveBinaryCandidate(execLine, appId, pkg, bins);
-            if (binCandidate != null) {
-                mode = "elf";
-                execTarget = "usr/bin/" + binCandidate;
-            } else {
-                String qmlCandidate = resolveQmlCandidate(execLine, appId, pkg, root);
-                if (qmlCandidate != null) {
-                    mode = "qml";
-                    execTarget = qmlCandidate;
+            long rpmLen = 0;
+            byte[] copyBuf = new byte[65536];
+            try (var out = Files.newOutputStream(tmpRpm, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                for (int n; (n = source.read(copyBuf)) != -1; ) {
+                    rpmLen += n;
+                    if (rpmLen > MAX_RPM_BYTES) throw new IOException("RPM 文件超过 2 GB 限制");
+                    out.write(copyBuf, 0, n);
                 }
             }
-            if (mode == null) throw new IOException("未在 RPM 中找到可运行的 ARM64 程序或 QML 入口");
+            if (rpmLen < 112) throw new IOException("无效的 RPM 文件");
 
-            var info = new PackageInfo(appId, pkg, fullVer, arch, mode, execTarget, displayName, iconName);
-            String meta = String.join("\t", info.app, info.pkg, info.version, info.arch,
-                    info.mode, info.execTarget, info.displayName, info.iconName) + "\n";
-            Files.write(stage.resolve("meta.tsv"), meta.getBytes(StandardCharsets.UTF_8),
-                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-            writeReqs(stage.resolve("reqs.txt"), reqs);
+            var tags = new HashMap<Integer, String>();
+            var reqs = new ArrayList<String>();
+            long payload;
+            try (var raf = new java.io.RandomAccessFile(tmpRpm.toFile(), "r")) {
+                if (raf.readInt() != 0xedabeedb) throw new IOException("不是有效的 RPM 文件");
+                long sigEnd = parseHeaderEndFromFile(raf, 96, rpmLen, null, null);
+                long hdrStart = (sigEnd + 7L) & ~7L;
+                payload = parseHeaderEndFromFile(raf, hdrStart, rpmLen, tags, reqs);
+            }
 
-            Path dest = store.resolve(appId);
-            if (Files.exists(dest, NOFOLLOW_LINKS)) deleteTree(dest);
-            Files.move(stage, dest);
-            return info;
-        } catch (IOException | RuntimeException e) {
-            try { deleteTree(stage); } catch (IOException suppressed) { e.addSuppressed(suppressed); }
-            throw e;
+            String pkg = tags.getOrDefault(1000, "");
+            String ver = tags.getOrDefault(1001, "");
+            String rel = tags.getOrDefault(1002, "");
+            String arch = tags.getOrDefault(1022, "");
+            String format = tags.getOrDefault(1124, "cpio");
+            String compressor = tags.getOrDefault(1125, "gzip");
+            if (!validId(pkg) || ver.isEmpty() || rel.isEmpty()) throw new IOException("缺少 RPM 名称或版本信息");
+            if (!arch.equals("aarch64") && !arch.equals("noarch"))
+                throw new IOException("不支持的架构: " + arch + "（仅支持 aarch64 或 noarch）");
+            if (!format.equals("cpio")) throw new IOException("不支持的 RPM 封装格式: " + format);
+
+            Path stage = Files.createDirectories(store.resolve(".stage-" + UUID.randomUUID().toString().substring(0, 8)));
+            Path root = Files.createDirectories(stage.resolve("root"));
+            try {
+                var bins = new ArrayList<String>();
+                var desktops = new ArrayList<Path>();
+                if (compressor.equals("gzip")) {
+                    try (var fis = Files.newInputStream(tmpRpm)) {
+                        skipFully(fis, payload);
+                        try (var gz = new GZIPInputStream(new java.io.BufferedInputStream(fis, 65536), 65536)) {
+                            extractCpioStream(gz, root, bins, desktops);
+                        }
+                    }
+                } else if (compressor.equals("zstd") || compressor.equals("xz") || compressor.equals("lzma")) {
+                    if (decompressor == null) throw new IOException("当前环境不支持 " + compressor + " 解压");
+                    decompressor.extract(compressor, tmpRpm, payload, cpioIn -> extractCpioStream(cpioIn, root, bins, desktops));
+                } else {
+                    throw new IOException("不支持的 RPM 压缩算法: " + compressor);
+                }
+
+                String fullVer = sanitizeTab(ver + "-" + rel);
+                if (desktops.isEmpty()) {
+                    // Support component / library / plugin-only RPMs (e.g. input methods, services, QML plugins, /opt runtimes).
+                    String libMeta = String.join("\t", pkg, fullVer, arch) + "\n";
+                    Files.write(stage.resolve("libmeta.tsv"), libMeta.getBytes(StandardCharsets.UTF_8),
+                            StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                    writeReqs(stage.resolve("reqs.txt"), reqs);
+                    Path dest = store.resolve(pkg);
+                    if (Files.exists(dest, NOFOLLOW_LINKS)) deleteTree(dest);
+                    Files.move(stage, dest);
+                    return new PackageInfo(pkg, pkg, fullVer, arch, "lib", "", pkg, "");
+                }
+                Path chosenDesktop = desktops.get(0);
+                for (Path d : desktops) {
+                    if (d.getFileName().toString().equals(pkg + ".desktop")) { chosenDesktop = d; break; }
+                }
+                String desktopFileName = chosenDesktop.getFileName().toString();
+                String appId = desktopFileName.substring(0, desktopFileName.length() - ".desktop".length());
+                if (!validId(appId)) throw new IOException("非法的桌面入口名: " + appId);
+
+                var desktopProps = parseDesktop(chosenDesktop);
+                String execLine = desktopProps.getOrDefault("Exec", "").trim();
+                String displayName = sanitizeTab(desktopProps.getOrDefault("Name", appId));
+                String iconName = sanitizeTab(desktopProps.getOrDefault("Icon", appId));
+
+                String mode = null;
+                String execTarget = null;
+                String binCandidate = resolveBinaryCandidate(execLine, appId, pkg, bins);
+                if (binCandidate != null) {
+                    mode = "elf";
+                    execTarget = "usr/bin/" + binCandidate;
+                } else {
+                    String qmlCandidate = resolveQmlCandidate(execLine, appId, pkg, root);
+                    if (qmlCandidate != null) {
+                        mode = "qml";
+                        execTarget = qmlCandidate;
+                    }
+                }
+                if (mode == null) throw new IOException("未在 RPM 中找到可运行的 ARM64 程序或 QML 入口");
+
+                var info = new PackageInfo(appId, pkg, fullVer, arch, mode, execTarget, displayName, iconName);
+                String meta = String.join("\t", info.app, info.pkg, info.version, info.arch,
+                        info.mode, info.execTarget, info.displayName, info.iconName) + "\n";
+                Files.write(stage.resolve("meta.tsv"), meta.getBytes(StandardCharsets.UTF_8),
+                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                writeReqs(stage.resolve("reqs.txt"), reqs);
+
+                Path dest = store.resolve(appId);
+                if (Files.exists(dest, NOFOLLOW_LINKS)) deleteTree(dest);
+                Files.move(stage, dest);
+                return info;
+            } catch (IOException | RuntimeException e) {
+                try { deleteTree(stage); } catch (IOException suppressed) { e.addSuppressed(suppressed); }
+                throw e;
+            }
+        } finally {
+            try { Files.deleteIfExists(tmpRpm); } catch (IOException ignored) {}
         }
     }
 
@@ -411,32 +428,40 @@ final class LocalRpm {
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
     }
 
-    private static int parseHeaderEnd(ByteBuffer b, int start, Map<Integer, String> tags, List<String> reqs) throws IOException {
-        if (start < 0 || start + 16 > b.limit()) throw new IOException("RPM 页头截断");
-        if (b.getInt(start) != 0x8eade801 || b.getInt(start + 4) != 0) throw new IOException("无效的 RPM 页头魔数");
-        int count = b.getInt(start + 8);
-        int size = b.getInt(start + 12);
-        long store = (long) start + 16 + (long) count * 16;
-        long end = store + size;
-        if (count < 0 || size < 0 || end > b.limit()) throw new IOException("RPM 页头越界");
+    private static long parseHeaderEndFromFile(java.io.RandomAccessFile raf, long start, long fileLen,
+                                               Map<Integer, String> tags, List<String> reqs) throws IOException {
+        if (start < 0 || start + 16 > fileLen) throw new IOException("RPM 页头截断");
+        raf.seek(start);
+        byte[] intro = new byte[16];
+        raf.readFully(intro);
+        ByteBuffer ib = ByteBuffer.wrap(intro).order(ByteOrder.BIG_ENDIAN);
+        if (ib.getInt(0) != 0x8eade801 || ib.getInt(4) != 0) throw new IOException("无效的 RPM 页头魔数");
+        int count = ib.getInt(8);
+        int size = ib.getInt(12);
+        long bodyBytes = (long) count * 16 + size;
+        long end = start + 16 + bodyBytes;
+        if (count < 0 || size < 0 || bodyBytes > MAX_HEADER_BYTES || end > fileLen) throw new IOException("RPM 页头越界");
         if (tags != null || reqs != null) {
-            byte[] raw = b.array();
+            byte[] raw = new byte[(int) bodyBytes];
+            raf.readFully(raw);
+            ByteBuffer b = ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN);
+            int store = count * 16;
             for (int i = 0; i < count; i++) {
-                int entry = start + 16 + i * 16;
+                int entry = i * 16;
                 int tag = b.getInt(entry);
                 int type = b.getInt(entry + 4);
                 int off = b.getInt(entry + 8);
                 int ecnt = b.getInt(entry + 12);
                 if (tags != null && (type == 6 || type == 9) && off >= 0 && off < size) {
-                    int s = (int) store + off;
+                    int s = store + off;
                     int e = s;
-                    while (e < (int) end && raw[e] != 0) e++;
+                    while (e < raw.length && raw[e] != 0) e++;
                     tags.put(tag, new String(raw, s, e - s, StandardCharsets.UTF_8));
                 } else if (reqs != null && (tag == 1049 || tag == 5046) && type == 8 && off >= 0 && off < size) {
-                    int s = (int) store + off;
-                    for (int k = 0; k < ecnt && s < (int) end; k++) {
+                    int s = store + off;
+                    for (int k = 0; k < ecnt && s < raw.length; k++) {
                         int e = s;
-                        while (e < (int) end && raw[e] != 0) e++;
+                        while (e < raw.length && raw[e] != 0) e++;
                         if (e > s) {
                             String req = new String(raw, s, e - s, StandardCharsets.UTF_8);
                             if (!req.startsWith("rpmlib(")) reqs.add(req);
@@ -446,42 +471,101 @@ final class LocalRpm {
                 }
             }
         }
-        return (int) end;
+        return end;
     }
 
-    private static void extractCpio(byte[] cpio, Path root, List<String> bins, List<Path> desktops) throws IOException {
+    private static void skipFully(InputStream in, long bytes) throws IOException {
+        byte[] skipBuf = new byte[8192];
+        long rem = bytes;
+        while (rem > 0) {
+            long s = in.skip(rem);
+            if (s > 0) { rem -= s; continue; }
+            int n = in.read(skipBuf, 0, (int) Math.min(skipBuf.length, rem));
+            if (n < 0) throw new IOException("RPM 数据截断");
+            rem -= n;
+        }
+    }
+
+    private static void readExact(InputStream in, byte[] buf, int off, int len, long[] total) throws IOException {
         int pos = 0;
+        while (pos < len) {
+            int n = in.read(buf, off + pos, len - pos);
+            if (n < 0) throw new IOException("CPIO 数据截断");
+            pos += n;
+            total[0] += n;
+            if (total[0] > MAX_CPIO_BYTES) throw new IOException("解压后的 RPM 数据过大");
+        }
+    }
+
+    private static void skipExact(InputStream in, long len, byte[] scratch, long[] total) throws IOException {
+        long rem = len;
+        while (rem > 0) {
+            int want = (int) Math.min(scratch.length, rem);
+            int n = in.read(scratch, 0, want);
+            if (n < 0) throw new IOException("CPIO 数据截断");
+            rem -= n;
+            total[0] += n;
+            if (total[0] > MAX_CPIO_BYTES) throw new IOException("解压后的 RPM 数据过大");
+        }
+    }
+
+    private static void extractCpioStream(InputStream cpio, Path root, List<String> bins, List<Path> desktops) throws IOException {
+        byte[] hdr = new byte[110];
+        byte[] buf = new byte[65536];
+        long[] total = {0L};
         boolean sawTrailer = false;
-        while (pos + 110 <= cpio.length) {
-            String h = ascii(cpio, pos, 110);
+        while (true) {
+            int first = cpio.read();
+            if (first < 0) break;
+            hdr[0] = (byte) first;
+            total[0] += 1;
+            readExact(cpio, hdr, 1, 109, total);
+            String h = ascii(hdr, 0, 110);
             if (!h.startsWith("070701") && !h.startsWith("070702")) throw new IOException("无效的 CPIO 头部");
             int mode = (int) Long.parseLong(h.substring(14, 22), 16);
-            int size = (int) Long.parseLong(h.substring(54, 62), 16);
+            long size = Long.parseLong(h.substring(54, 62), 16);
             int namesize = (int) Long.parseLong(h.substring(94, 102), 16);
-            if (namesize <= 0 || size < 0 || pos + 110 + namesize > cpio.length) throw new IOException("CPIO 条目越界");
-            String rawName = new String(cpio, pos + 110, namesize - 1, StandardCharsets.UTF_8);
-            int data = (pos + 110 + namesize + 3) & ~3;
-            if ((long) data + size > cpio.length) throw new IOException("CPIO 数据截断");
-            pos = (data + size + 3) & ~3;
-            if (rawName.equals("TRAILER!!!")) { sawTrailer = true; break; }
+            if (namesize <= 0 || namesize > 65536 || size < 0) throw new IOException("CPIO 条目越界");
+            byte[] nameBytes = new byte[namesize];
+            readExact(cpio, nameBytes, 0, namesize, total);
+            int namePad = (4 - ((110 + namesize) & 3)) & 3;
+            if (namePad > 0) skipExact(cpio, namePad, buf, total);
+            String rawName = new String(nameBytes, 0, namesize - 1, StandardCharsets.UTF_8);
+            int dataPad = (int) ((4 - (size & 3)) & 3);
+            if (rawName.equals("TRAILER!!!")) {
+                if (size + dataPad > 0) skipExact(cpio, size + dataPad, buf, total);
+                sawTrailer = true;
+                break;
+            }
 
             String rel = rawName;
             while (rel.startsWith("./")) rel = rel.substring(2);
             while (rel.startsWith("/")) rel = rel.substring(1);
-            if (rel.isEmpty() || rel.equals(".")) continue;
+            if (rel.isEmpty() || rel.equals(".")) {
+                if (size + dataPad > 0) skipExact(cpio, size + dataPad, buf, total);
+                continue;
+            }
             if (rel.contains("..") || rel.contains("\\") || rel.indexOf('\0') >= 0)
                 throw new IOException("非法的 RPM 文件路径: " + rawName);
             int kind = mode & 0170000;
-            if (kind == 0040000) continue; // directory
-            if (!(rel.startsWith("usr/bin/") || rel.startsWith("usr/libexec/") || rel.startsWith("usr/lib64/")
-                    || rel.startsWith("usr/lib/") || rel.startsWith("usr/share/") || rel.startsWith("etc/"))) continue;
+            boolean allowed = rel.startsWith("usr/bin/") || rel.startsWith("usr/libexec/")
+                    || rel.startsWith("usr/lib64/") || rel.startsWith("usr/lib/")
+                    || rel.startsWith("usr/share/") || rel.startsWith("etc/") || rel.startsWith("opt/");
+            if (kind == 0040000 || !allowed) {
+                if (size + dataPad > 0) skipExact(cpio, size + dataPad, buf, total);
+                continue;
+            }
 
             Path target = root.resolve(rel).normalize();
             if (!target.startsWith(root)) throw new IOException("RPM 文件路径越界: " + rawName);
             Files.createDirectories(target.getParent());
 
             if (kind == 0120000) {
-                String linkTarget = new String(cpio, data, size, StandardCharsets.UTF_8);
+                if (size > 65536) throw new IOException("符号链接过长: " + rel);
+                byte[] linkBytes = new byte[(int) size];
+                if (size > 0) readExact(cpio, linkBytes, 0, (int) size, total);
+                if (dataPad > 0) skipExact(cpio, dataPad, buf, total);
+                String linkTarget = new String(linkBytes, StandardCharsets.UTF_8);
                 if (linkTarget.contains("\\") || linkTarget.indexOf('\0') >= 0)
                     throw new IOException("非法符号链接: " + rel);
                 Path resolved = linkTarget.startsWith("/")
@@ -495,21 +579,36 @@ final class LocalRpm {
                 }
                 continue;
             }
-            if (kind != 0100000) continue;
+            if (kind != 0100000) {
+                if (size + dataPad > 0) skipExact(cpio, size + dataPad, buf, total);
+                continue;
+            }
 
             boolean isBin = rel.startsWith("usr/bin/") && rel.indexOf('/', "usr/bin/".length()) < 0;
             boolean isLibexec = rel.startsWith("usr/libexec/");
             boolean isLib = rel.startsWith("usr/lib64/") || rel.startsWith("usr/lib/");
-            boolean isElf = size >= 64 && cpio[data] == 0x7f && cpio[data + 1] == 'E'
-                    && cpio[data + 2] == 'L' && cpio[data + 3] == 'F';
-            if ((isBin || isLibexec || isLib) && isElf) {
-                int machine = (cpio[data + 18] & 0xff) | ((cpio[data + 19] & 0xff) << 8);
-                if (cpio[data + 4] != 2 || cpio[data + 5] != 1 || machine != 183)
-                    throw new IOException("RPM 包含非 ARM64 可执行文件: " + rel);
-            }
+            boolean isElf = false;
             try (var out = Files.newOutputStream(target, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                out.write(cpio, data, size);
+                long rem = size;
+                boolean firstChunk = true;
+                while (rem > 0) {
+                    int want = (int) Math.min(buf.length, rem);
+                    readExact(cpio, buf, 0, want, total);
+                    if (firstChunk) {
+                        firstChunk = false;
+                        isElf = size >= 64 && want >= 20 && buf[0] == 0x7f && buf[1] == 'E'
+                                && buf[2] == 'L' && buf[3] == 'F';
+                        if ((isBin || isLibexec || isLib) && isElf) {
+                            int machine = (buf[18] & 0xff) | ((buf[19] & 0xff) << 8);
+                            if (buf[4] != 2 || buf[5] != 1 || machine != 183)
+                                throw new IOException("RPM 包含非 ARM64 可执行文件: " + rel);
+                        }
+                    }
+                    out.write(buf, 0, want);
+                    rem -= want;
+                }
             }
+            if (dataPad > 0) skipExact(cpio, dataPad, buf, total);
             if (isBin || isLibexec || isLib || (mode & 0111) != 0) target.toFile().setExecutable(true, false);
             if (isBin && isElf) bins.add(rel.substring("usr/bin/".length()));
             if (rel.startsWith("usr/share/applications/") && rel.endsWith(".desktop")

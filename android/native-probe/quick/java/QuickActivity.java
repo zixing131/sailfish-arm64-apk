@@ -51,8 +51,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private volatile long lastRelease;
     private long nextMove;
     private volatile boolean resumed;
-    private boolean askedCamera, pairedRequested, pendingSoftware;
-    private long lastBtPermAsk, lastLocPermAsk;
+    private boolean pairedRequested, pendingSoftware;
+    private long lastCameraPermAsk, lastBtPermAsk, lastLocPermAsk;
     private volatile boolean focused;
     private volatile boolean closing;
     private volatile boolean vsyncPosted;
@@ -293,8 +293,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
 
     void askCameraPermission() {
         runOnUiThread(() -> {
-            if (!cameraForeground() || askedCamera) return;
-            askedCamera = true;
+            if (!cameraForeground()) return;
+            long now = SystemClock.uptimeMillis();
+            if (now - lastCameraPermAsk < 10_000) return;
+            lastCameraPermAsk = now;
             requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 1);
         });
     }
@@ -397,7 +399,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             return;
         }
         if (request != 1) return;
-        android.widget.Toast.makeText(this, allowed ? "已授权，请返回旗鱼相机" : "未授权相机，可在 Android 应用设置中开启",
+        android.widget.Toast.makeText(this, allowed ? "已授权相机权限，请重试" : "未授权相机，可在 Android 应用设置中开启",
                 android.widget.Toast.LENGTH_SHORT).show();
     }
 
@@ -418,14 +420,18 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         float y = backEventY >= 0f ? backEventY
                 : (SystemClock.uptimeMillis() - lastTouchDownTime < 1500 ? lastTouchDownY : -1f);
         int h = getWindow().getDecorView().getHeight();
-        if (desktop && displayPolicy != null && displayPolicy.blockBackGesture && y >= 0f && h > 0) {
+        if (desktop && displayPolicy != null && displayPolicy.blockBackGesture && h > 0) {
             float margin = (100 - displayPolicy.gestureInterceptPercent) / 200f;
             float yStart = h * margin;
             float yEnd = h * (1f - margin);
-            if (y >= yStart && y <= yEnd) {
+            if (displayPolicy.gestureInterceptPercent >= 100 || (y >= 0f && y >= yStart && y <= yEnd)) {
                 Log.i(TAG, "SFOS_BACK_INTERCEPTED y=" + Math.round(y) + " band="
                         + Math.round(yStart) + ".." + Math.round(yEnd) + "/" + h
-                        + " pct=" + displayPolicy.gestureInterceptPercent);
+                        + " pct=" + displayPolicy.gestureInterceptPercent + " action=goToSwitcher");
+                if (touch != null) {
+                    touch.goToSwitcher();
+                    wakeVsync();
+                }
                 return;
             }
         }

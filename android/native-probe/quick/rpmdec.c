@@ -1,4 +1,5 @@
-/* Streaming gzip/zstd/xz decompressor for Sailfish RPM and repodata payloads, bounded to 512 MiB output. */
+/* Streaming gzip/zstd/xz decompressor for Sailfish RPM and repodata payloads, bounded to 4 GiB output. */
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,7 +48,7 @@ extern void *gzdopen(int fd, const char *mode);
 extern int gzread(void *file, void *buf, unsigned len);
 extern int gzclose(void *file);
 
-static const uint64_t MAX_OUTPUT = 512ULL * 1024 * 1024;
+static const uint64_t MAX_OUTPUT = 4096ULL * 1024 * 1024;
 enum { BUF_SIZE = 65536 };
 
 static int write_all(const uint8_t *buf, size_t n, uint64_t *written) {
@@ -136,7 +137,24 @@ static int run_xz(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) return 1;
+    if (argc < 2 || argc > 4) return 1;
+    if (argc >= 3) {
+        int fd = open(argv[2], O_RDONLY);
+        if (fd < 0) {
+            fprintf(stderr, "rpmdec: cannot open %s\n", argv[2]);
+            return 15;
+        }
+        if (argc == 4) {
+            unsigned long long off = strtoull(argv[3], NULL, 10);
+            if (lseek(fd, (off_t)off, SEEK_SET) < 0) {
+                fprintf(stderr, "rpmdec: seek failed %llu\n", off);
+                close(fd);
+                return 16;
+            }
+        }
+        if (dup2(fd, STDIN_FILENO) < 0) { close(fd); return 17; }
+        if (fd != STDIN_FILENO) close(fd);
+    }
     if (strcmp(argv[1], "gzip") == 0) return run_gzip();
     if (strcmp(argv[1], "zstd") == 0) return run_zstd();
     if (strcmp(argv[1], "xz") == 0 || strcmp(argv[1], "lzma") == 0) return run_xz();

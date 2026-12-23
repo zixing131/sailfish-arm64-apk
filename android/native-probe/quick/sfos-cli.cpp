@@ -106,7 +106,7 @@ public:
         }
     }
 
-    bool exec(const QDBusConnection &bus, const QString &method, const QVariantList &args, int timeoutMs = 300000) {
+    bool exec(const QDBusConnection &bus, const QString &method, const QVariantList &args, int timeoutMs = 600000) {
         pkgs.clear();
         repos.clear();
         filesList.clear();
@@ -210,8 +210,8 @@ QString resolveRealPath(const QString &input) {
         return home + p.mid(17);
     if (p == "/root" || p.startsWith("/root/"))
         return home + "/.local/share/sailfish-native/root-home" + p.mid(5);
-    if (p == "/opt" || p.startsWith("/opt/"))
-        return home + "/local-apps" + p.mid(4);
+    if (!rt.isEmpty() && (p == "/opt" || p.startsWith("/opt/")))
+        return rt + p;
     if (p == "/sdcard" || p.startsWith("/sdcard/"))
         return p;
     if (!rt.isEmpty() && (p.startsWith("/etc/") || p.startsWith("/usr/") || p.startsWith("/var/") || p.startsWith("/tmp/")))

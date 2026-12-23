@@ -181,7 +181,7 @@ final class SoftwareDialog {
             try (var out = new java.io.FileOutputStream(tmpRpm)) {
                 for (int n; (n = in.read(buf)) != -1; ) {
                     total += n;
-                    if (total > 256L * 1024 * 1024) throw new IOException("RPM 文件超过 256 MB 限制");
+                    if (total > 2048L * 1024 * 1024) throw new IOException("RPM 文件超过 2 GB 限制");
                     out.write(buf, 0, n);
                 }
             }
@@ -210,7 +210,7 @@ final class SoftwareDialog {
             }
             int code;
             try {
-                if (!p.waitFor(300, java.util.concurrent.TimeUnit.SECONDS)) {
+                if (!p.waitFor(600, java.util.concurrent.TimeUnit.SECONDS)) {
                     p.destroyForcibly();
                     throw new IOException("安装依赖超时，请检查网络连接后重试");
                 }

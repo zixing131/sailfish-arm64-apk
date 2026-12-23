@@ -1,4 +1,4 @@
-"""Add pinned ARM64 ANGLE, Turnip and Vulkan dependencies to a session kit."""
+"""Add pinned ARM64 ANGLE, Turnip, PanVK (Mali/MTK) and Vulkan dependencies to a session kit."""
 import argparse
 from importlib import import_module
 import io
@@ -19,6 +19,9 @@ ANGLE = ('https://github.com/electron/electron/releases/download/v41.0.0/',
 TURNIP = ('https://github.com/lfdevs/mesa-for-android-container/releases/download/mesa-27.0.0-devel-20261129-r1/',
           'mesa-for-android-container_27.0.0-devel-20261129-r1_ubuntu_noble_arm64.tar.gz',
           'f87fed87f5d9ff5e9b47f97016673e35f3e64bf46d53c854618f9dfcd63e40f2')
+PANVK = ('https://github.com/JimVulkan/mali-panvk/releases/download/v1.7.0/',
+         'mali-panvk-glibc-r11.zip',
+         '43870eb5c6ec0ec22627ccb41f77fdce77c1f0ab3d19b0dd2fb87ecf6906ff40')
 DEBIAN = 'https://deb.debian.org/debian/'
 # Trixie arm64: pool path, SHA-256 and regular file (not the SONAME symlink).
 PACKAGES = (
@@ -82,6 +85,10 @@ def dependencies():
     with tarfile.open(fileobj=io.BytesIO(fetch(CACHE, *TURNIP)), mode='r:gz') as tar:
         name = 'libvulkan_freedreno.so'
         yield 'lib/' + name, library(regular(tar, tar.getmember(LIBDIR + name)), name)
+    with zipfile.ZipFile(io.BytesIO(fetch(CACHE, *PANVK))) as archive:
+        name = 'libvulkan_panfrost.so'
+        member = next(m for m in archive.infolist() if m.filename.endswith('/' + name) or m.filename == name)
+        yield 'lib/' + name, library(archive.read(member), name)
     for path, digest, name in PACKAGES:
         with deb_payload(fetch(CACHE, DEBIAN, path, digest)) as tar:
             soname = name.rsplit('.', 2)[0]

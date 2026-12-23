@@ -84,47 +84,30 @@ final class QuickRuntime {
         t.start();
     }
 
-    private static boolean probeTurnipGpu(Context context, File work, java.nio.file.Path manifest) {
-        if (android.os.Build.VERSION.SDK_INT < 28) return false;
-        if (!new File(work, "libangle-wayland.so").isFile() || !new File(work, "libvulkan_freedreno.so").isFile())
-            return false;
-        String soc = android.os.Build.VERSION.SDK_INT >= 31 && android.os.Build.SOC_MODEL != null
-                ? android.os.Build.SOC_MODEL.trim() : "";
-        String mfr = android.os.Build.VERSION.SDK_INT >= 31 && android.os.Build.SOC_MANUFACTURER != null
-                ? android.os.Build.SOC_MANUFACTURER.trim() : "";
-        String socUp = soc.toUpperCase(java.util.Locale.ROOT);
-        String mfrUp = mfr.toUpperCase(java.util.Locale.ROOT);
-        boolean kgsl = new File("/dev/kgsl-3d0").exists();
-        boolean adrenoCandidate = kgsl || mfrUp.contains("QTI") || mfrUp.contains("QUALCOMM")
-                || socUp.startsWith("SM") || socUp.startsWith("QCS")
-                || socUp.startsWith("SDM") || socUp.startsWith("MSM");
-        if (!adrenoCandidate) {
-            Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=software soc=" + soc + " reason=non-adreno");
-            return false;
+    private static final class GpuConfig {
+        final String driver;
+        final java.nio.file.Path manifest;
+        final String deviceName;
+        GpuConfig(String driver, java.nio.file.Path manifest, String deviceName) {
+            this.driver = driver;
+            this.manifest = manifest;
+            this.deviceName = deviceName;
         }
-        long updated = 0;
-        try {
-            updated = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
-        } catch (Throwable ignored) {}
-        String cacheKey = updated + "|" + soc + "|" + android.os.Build.FINGERPRINT;
-        var prefs = context.getSharedPreferences("sfos_gpu_probe", Context.MODE_PRIVATE);
-        if (!QuickActivity.deviceChecks && cacheKey.equals(prefs.getString("key", null))) {
-            boolean ok = prefs.getBoolean("ok", false);
-            String dev = prefs.getString("device", "");
-            Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=" + (ok ? "turnip" : "software")
-                    + " soc=" + soc + " cached=1 device=" + dev);
-            return ok;
-        }
+    }
+
+    private static java.nio.file.Path writeIcdManifest(java.nio.file.Path root, String driver) throws IOException {
+        boolean panvk = "panvk".equals(driver);
+        java.nio.file.Path manifest = root.resolve(panvk ? "panfrost.json" : "freedreno.json");
+        String lib = panvk ? "./libvulkan_panfrost.so" : "./libvulkan_freedreno.so";
+        String api = panvk ? "1.3.370" : "1.4.368";
+        Files.write(manifest, ("{\"file_format_version\":\"1.0.1\",\"ICD\":{\"library_path\":\"" + lib
+                + "\",\"api_version\":\"" + api + "\"}}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return manifest;
+    }
+
+    private static String runGpuCheck(File work, java.nio.file.Path manifest, String[] outDevice) {
         File gpucheck = new File(work, "gpucheck");
-        if (!gpucheck.isFile()) {
-            boolean fallback = "SM8750".equals(socUp);
-            Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=" + (fallback ? "turnip" : "software")
-                    + " soc=" + soc + " reason=no-gpucheck");
-            return fallback;
-        }
-        boolean ok = false;
-        String deviceName = "";
-        String reason = "probe-failed";
+        if (!gpucheck.isFile()) return "no-gpucheck";
         Process p = null;
         try {
             var pb = new ProcessBuilder(new File(work, "ld-linux-aarch64.so.1").getPath(),
@@ -135,6 +118,7 @@ final class QuickRuntime {
             penv.put("TMPDIR", work.getPath());
             penv.put("XDG_RUNTIME_DIR", work.getPath());
             penv.put("VK_DRIVER_FILES", manifest.toString());
+            penv.put("MESA_SHADER_CACHE_DISABLE", "true");
             penv.put("SFOS_GPU_PROBE", "1");
             p = pb.start();
             var sb = new StringBuilder();
@@ -145,36 +129,117 @@ final class QuickRuntime {
                 } catch (IOException ignored) {}
             }, "GpuProbe");
             drain.start();
-            if (p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)) {
+            if (p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
                 drain.join(500);
                 String out = sb.toString();
                 for (String line : out.split("\n")) {
                     int idx = line.indexOf("deviceName=");
                     if (idx >= 0) {
                         int end = line.indexOf(" type=", idx);
-                        deviceName = end > idx ? line.substring(idx + 11, end).trim() : line.substring(idx + 11).trim();
+                        outDevice[0] = end > idx ? line.substring(idx + 11, end).trim() : line.substring(idx + 11).trim();
                     }
                 }
-                if (p.exitValue() == 0 && out.contains("SFOS_GPU_CHECK=clear-readback")) {
-                    ok = true;
-                    reason = "ok";
-                } else {
-                    reason = "exit-" + p.exitValue();
-                }
-            } else {
-                p.destroyForcibly();
-                reason = "timeout";
+                if (p.exitValue() == 0 && out.contains("SFOS_GPU_CHECK=clear-readback")) return "ok";
+                return "exit-" + p.exitValue();
             }
+            p.destroyForcibly();
+            return "timeout";
         } catch (Throwable t) {
             if (p != null) p.destroyForcibly();
-            reason = t.getClass().getSimpleName();
+            return t.getClass().getSimpleName();
+        }
+    }
+
+    private static GpuConfig probeGpu(Context context, File work) {
+        if (android.os.Build.VERSION.SDK_INT < 28) return null;
+        if (!new File(work, "libangle-wayland.so").isFile()) return null;
+        boolean hasTurnip = new File(work, "libvulkan_freedreno.so").isFile();
+        boolean hasPanvk = new File(work, "libvulkan_panfrost.so").isFile();
+        if (!hasTurnip && !hasPanvk) return null;
+        String soc = android.os.Build.VERSION.SDK_INT >= 31 && android.os.Build.SOC_MODEL != null
+                ? android.os.Build.SOC_MODEL.trim() : "";
+        String mfr = android.os.Build.VERSION.SDK_INT >= 31 && android.os.Build.SOC_MANUFACTURER != null
+                ? android.os.Build.SOC_MANUFACTURER.trim() : "";
+        String hw = android.os.Build.HARDWARE != null ? android.os.Build.HARDWARE.trim() : "";
+        String socUp = soc.toUpperCase(java.util.Locale.ROOT);
+        String mfrUp = mfr.toUpperCase(java.util.Locale.ROOT);
+        String hwUp = hw.toUpperCase(java.util.Locale.ROOT);
+        boolean kgsl = new File("/dev/kgsl-3d0").exists();
+        boolean mali = new File("/dev/mali0").exists();
+        boolean adrenoCandidate = hasTurnip && (kgsl || mfrUp.contains("QTI") || mfrUp.contains("QUALCOMM")
+                || socUp.startsWith("SM") || socUp.startsWith("QCS")
+                || socUp.startsWith("SDM") || socUp.startsWith("MSM")
+                || hwUp.contains("QCOM"));
+        boolean maliCandidate = hasPanvk && (mali || mfrUp.contains("MEDIATEK") || mfrUp.contains("MTK")
+                || mfrUp.contains("ARM") || mfrUp.contains("SAMSUNG") || mfrUp.contains("HISILICON")
+                || mfrUp.contains("GOOGLE") || socUp.startsWith("MT") || socUp.contains("DIMENSITY")
+                || socUp.contains("EXYNOS") || socUp.contains("KIRIN") || socUp.contains("TENSOR")
+                || hwUp.startsWith("MT") || hwUp.contains("EXYNOS") || hwUp.contains("KIRIN"));
+        var candidates = new java.util.ArrayList<String>(2);
+        if (adrenoCandidate) candidates.add("turnip");
+        if (maliCandidate) candidates.add("panvk");
+        if (candidates.isEmpty()) {
+            Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=software soc=" + soc + " hw=" + hw + " reason=unsupported-gpu");
+            return null;
+        }
+        long updated = 0;
+        try {
+            updated = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+        } catch (Throwable ignored) {}
+        String cacheKey = "v2|" + updated + "|" + soc + "|" + hw + "|" + android.os.Build.FINGERPRINT;
+        var prefs = context.getSharedPreferences("sfos_gpu_probe", Context.MODE_PRIVATE);
+        if (!QuickActivity.deviceChecks && cacheKey.equals(prefs.getString("key", null))) {
+            boolean ok = prefs.getBoolean("ok", false);
+            String driver = prefs.getString("driver", "");
+            String dev = prefs.getString("device", "");
+            if (ok && (("turnip".equals(driver) && hasTurnip) || ("panvk".equals(driver) && hasPanvk))) {
+                try {
+                    var manifest = writeIcdManifest(work.toPath(), driver);
+                    Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=" + driver
+                            + " soc=" + soc + " hw=" + hw + " cached=1 device=" + dev);
+                    return new GpuConfig(driver, manifest, dev);
+                } catch (IOException e) {
+                    Log.w(QuickActivity.TAG, "写入 Vulkan ICD 配置失败: " + e);
+                }
+            }
+            Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=software soc=" + soc + " hw=" + hw + " cached=1 device=" + dev);
+            return null;
+        }
+        String lastReason = "probe-failed";
+        String lastDevice = "";
+        for (String driver : candidates) {
+            try {
+                var manifest = writeIcdManifest(work.toPath(), driver);
+                String[] devOut = {""};
+                String reason = runGpuCheck(work, manifest, devOut);
+                if ("ok".equals(reason)) {
+                    if (!QuickActivity.deviceChecks) {
+                        prefs.edit().putString("key", cacheKey).putBoolean("ok", true)
+                                .putString("driver", driver).putString("device", devOut[0]).apply();
+                    }
+                    Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=" + driver
+                            + " soc=" + soc + " hw=" + hw + " cached=0 device=" + devOut[0] + " reason=ok");
+                    return new GpuConfig(driver, manifest, devOut[0]);
+                }
+                if ("no-gpucheck".equals(reason) && "turnip".equals(driver) && "SM8750".equals(socUp)) {
+                    Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=turnip soc=" + soc + " reason=no-gpucheck");
+                    return new GpuConfig("turnip", manifest, "");
+                }
+                lastReason = driver + ":" + reason;
+                lastDevice = devOut[0];
+                Log.i(QuickActivity.TAG, "SFOS_GPU_PROBE_FAIL driver=" + driver
+                        + " soc=" + soc + " hw=" + hw + " device=" + devOut[0] + " reason=" + reason);
+            } catch (IOException e) {
+                lastReason = driver + ":" + e.getClass().getSimpleName();
+            }
         }
         if (!QuickActivity.deviceChecks) {
-            prefs.edit().putString("key", cacheKey).putBoolean("ok", ok).putString("device", deviceName).apply();
+            prefs.edit().putString("key", cacheKey).putBoolean("ok", false)
+                    .putString("driver", "").putString("device", lastDevice).apply();
         }
-        Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=" + (ok ? "turnip" : "software")
-                + " soc=" + soc + " cached=0 device=" + deviceName + " reason=" + reason);
-        return ok;
+        Log.i(QuickActivity.TAG, "SFOS_GPU_MODE=software soc=" + soc + " hw=" + hw
+                + " cached=0 device=" + lastDevice + " reason=" + lastReason);
+        return null;
     }
 
     static ProcessBuilder prepare(Context context, File work, boolean desktop) throws IOException, ErrnoException {
@@ -413,7 +478,7 @@ final class QuickRuntime {
                 var rootfs = Files.createDirectories(root.resolve("rootfs"));
                 var homeBase = context.getFilesDir().toPath();
                 var rootHome = Files.createDirectories(homeBase.resolve(".local/share/sailfish-native/root-home"));
-                var localApps = Files.createDirectories(homeBase.resolve("local-apps"));
+                var optDir = Files.createDirectories(root.resolve("opt"));
                 var varDir = Files.createDirectories(root.resolve("var"));
                 Files.createDirectories(varDir.resolve("log"));
                 Files.createDirectories(varDir.resolve("tmp"));
@@ -439,7 +504,7 @@ final class QuickRuntime {
                 var vHome = Files.createDirectories(rootfs.resolve("home"));
                 Files.createSymbolicLink(vHome.resolve("defaultuser"), homeBase);
                 Files.createSymbolicLink(rootfs.resolve("root"), rootHome);
-                Files.createSymbolicLink(rootfs.resolve("opt"), localApps);
+                Files.createSymbolicLink(rootfs.resolve("opt"), optDir);
                 Files.createSymbolicLink(rootfs.resolve("bin"), bin);
                 Files.createSymbolicLink(rootfs.resolve("sbin"), bin);
                 Files.createSymbolicLink(rootfs.resolve("etc"), etcDir);
@@ -598,14 +663,8 @@ final class QuickRuntime {
         if (desktop) {
             env.put("SFOS_DESKTOP", "1");
             var root = work.toPath();
-            var manifest = root.resolve("freedreno.json");
-            boolean gpuEnabled = false;
-            if (new File(work, "libangle-wayland.so").isFile() && new File(work, "libvulkan_freedreno.so").isFile()) {
-                Files.write(manifest, ("{\"file_format_version\":\"1.0.1\",\"ICD\":{\"library_path\":\"./libvulkan_freedreno.so\","
-                        + "\"api_version\":\"1.4.368\"}}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                gpuEnabled = probeTurnipGpu(context, work, manifest);
-            }
-            if (gpuEnabled) {
+            GpuConfig gpuCfg = probeGpu(context, work);
+            if (gpuCfg != null) {
                 var gpu = Files.createDirectory(root.resolve("gpu"));
                 // Qt links versioned libraries. ANGLE itself opens the unversioned companions.
                 Files.createSymbolicLink(gpu.resolve("libGLESv2.so.2"), root.resolve("libangle-gles.so"));
@@ -613,14 +672,14 @@ final class QuickRuntime {
                 Files.createSymbolicLink(gpu.resolve("libEGL.so.1"), root.resolve("libangle-wayland.so"));
                 Files.createSymbolicLink(gpu.resolve("libEGL.so"), root.resolve("libangle-egl.so"));
                 Files.createSymbolicLink(gpu.resolve("libvulkan.so.1"), root.resolve("libvulkan.so.1"));
-                env.put("VK_DRIVER_FILES", manifest.toString());
+                env.put("VK_DRIVER_FILES", gpuCfg.manifest.toString());
                 env.put("ANGLE_DEFAULT_PLATFORM", "vulkan");
                 env.put("XDG_SESSION_TYPE", "wayland");
                 // Lipstick and the outer compositor advertise wl_shm, not linux-dmabuf.
                 // MAILBOX allocates 4 swapchain images with zero FIFO wait so apps never block on buffer release.
                 env.put("MESA_VK_WSI_DEBUG", "sw");
                 env.put("MESA_VK_WSI_PRESENT_MODE", "mailbox");
-                env.put("TU_DEBUG", "hiprio");
+                if ("turnip".equals(gpuCfg.driver)) env.put("TU_DEBUG", "hiprio");
                 var shaderCache = Files.createDirectories(context.getCacheDir().toPath().resolve("mesa-shader-cache"));
                 env.put("MESA_SHADER_CACHE_DIR", shaderCache.toString());
                 env.put("MESA_SHADER_CACHE_MAX_SIZE", "256M");

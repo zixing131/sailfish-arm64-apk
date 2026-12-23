@@ -20,11 +20,20 @@
 #include <QtNetwork/qnetworkaccessmanager.h>
 #include <QtNetwork/qnetworkreply.h>
 #include <QtNetwork/qnetworkrequest.h>
+#include <atomic>
+#include <cerrno>
 #include <cstdio>
+#include <fcntl.h>
 #include <functional>
 #include <memory>
+#include <spawn.h>
+#include <string>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
+
+extern char **environ;
 
 // Minimal org.nemo.ssu D-Bus service for community stores (Sailfish Club, Chum, Storeman).
 class SsuRepoManager final : public QDBusVirtualObject {
@@ -957,6 +966,294 @@ class InstalledApps final : public QDBusVirtualObject {
         (*nextDep)();
     }
 
+    static bool readExactFd(int fd, void *buf, size_t len, qint64 &total) {
+        static constexpr qint64 kMaxCpioBytes = 4096LL * 1024 * 1024;
+        auto *p = static_cast<char *>(buf);
+        size_t got = 0;
+        while (got < len) {
+            const ssize_t n = ::read(fd, p + got, len - got);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return false;
+            got += size_t(n);
+            total += n;
+            if (total > kMaxCpioBytes) return false;
+        }
+        return true;
+    }
+
+    static bool skipExactFd(int fd, qint64 len, char *scratch, size_t scratchLen, qint64 &total) {
+        qint64 rem = len;
+        while (rem > 0) {
+            const size_t want = size_t(qMin<qint64>(rem, qint64(scratchLen)));
+            if (!readExactFd(fd, scratch, want, total)) return false;
+            rem -= qint64(want);
+        }
+        return true;
+    }
+
+    static bool extractCpioFd(int fd, const QString &stageRoot, QStringList &bins, QStringList &desktops, QString &err) {
+        char hdr[110];
+        QByteArray chunk(65536, Qt::Uninitialized);
+        qint64 total = 0;
+        bool trailer = false;
+        while (true) {
+            ssize_t first = 0;
+            do { first = ::read(fd, hdr, 1); } while (first < 0 && errno == EINTR);
+            if (first == 0) break;
+            if (first < 0) { err = "CPIO read failed"; return false; }
+            total += 1;
+            if (!readExactFd(fd, hdr + 1, 109, total)) { err = "Truncated CPIO header"; return false; }
+            const QByteArray h(hdr, 110);
+            if (!h.startsWith("070701") && !h.startsWith("070702")) {
+                err = "Invalid CPIO header";
+                return false;
+            }
+            const quint32 mode = h.mid(14, 8).toUInt(nullptr, 16);
+            const qint64 size = qint64(h.mid(54, 8).toULongLong(nullptr, 16));
+            const qint64 namesize = qint64(h.mid(94, 8).toULongLong(nullptr, 16));
+            if (namesize <= 0 || namesize > 65536 || size < 0) {
+                err = "Truncated CPIO name";
+                return false;
+            }
+            QByteArray nameBytes(int(namesize), Qt::Uninitialized);
+            if (!readExactFd(fd, nameBytes.data(), size_t(namesize), total)) {
+                err = "Truncated CPIO name";
+                return false;
+            }
+            const qint64 namePad = (4 - ((110 + namesize) & 3)) & 3;
+            if (namePad > 0 && !skipExactFd(fd, namePad, chunk.data(), size_t(chunk.size()), total)) {
+                err = "Truncated CPIO padding";
+                return false;
+            }
+            QString rel = QString::fromUtf8(nameBytes.constData(), int(namesize) - 1);
+            const qint64 dataPad = (4 - (size & 3)) & 3;
+            if (rel == "TRAILER!!!") {
+                if (size + dataPad > 0) skipExactFd(fd, size + dataPad, chunk.data(), size_t(chunk.size()), total);
+                trailer = true;
+                break;
+            }
+            while (rel.startsWith("./")) rel = rel.mid(2);
+            while (rel.startsWith('/')) rel = rel.mid(1);
+            const quint32 kind = mode & 0170000;
+            const bool allowed = !rel.isEmpty() && rel != "." && !rel.contains("..") && !rel.contains('\\')
+                && (rel.startsWith("usr/bin/") || rel.startsWith("usr/libexec/") || rel.startsWith("usr/lib64/")
+                    || rel.startsWith("usr/lib/") || rel.startsWith("usr/share/") || rel.startsWith("etc/")
+                    || rel.startsWith("opt/"));
+            if (!allowed || kind == 0040000) {
+                if (size + dataPad > 0 && !skipExactFd(fd, size + dataPad, chunk.data(), size_t(chunk.size()), total)) {
+                    err = "Truncated CPIO data";
+                    return false;
+                }
+                continue;
+            }
+            const QString dstPath = stageRoot + "/" + rel;
+            QDir().mkpath(QFileInfo(dstPath).absolutePath());
+            if (kind == 0120000) {
+                if (size > 65536) {
+                    if (!skipExactFd(fd, size + dataPad, chunk.data(), size_t(chunk.size()), total)) {
+                        err = "Truncated CPIO symlink";
+                        return false;
+                    }
+                    continue;
+                }
+                QByteArray linkBytes(int(size), Qt::Uninitialized);
+                if (size > 0 && !readExactFd(fd, linkBytes.data(), size_t(size), total)) {
+                    err = "Truncated CPIO symlink";
+                    return false;
+                }
+                if (dataPad > 0 && !skipExactFd(fd, dataPad, chunk.data(), size_t(chunk.size()), total)) {
+                    err = "Truncated CPIO padding";
+                    return false;
+                }
+                const QString linkTarget = QString::fromUtf8(linkBytes);
+                if (linkTarget.contains('\\')) continue;
+                QString target = linkTarget;
+                if (target.startsWith('/')) {
+                    const QString abs = stageRoot + target;
+                    target = QDir(QFileInfo(dstPath).absolutePath()).relativeFilePath(abs);
+                }
+                QFile::remove(dstPath);
+                ::symlink(target.toUtf8().constData(), dstPath.toUtf8().constData());
+                continue;
+            }
+            if (kind != 0100000) {
+                if (size + dataPad > 0 && !skipExactFd(fd, size + dataPad, chunk.data(), size_t(chunk.size()), total)) {
+                    err = "Truncated CPIO data";
+                    return false;
+                }
+                continue;
+            }
+            const bool isBin = rel.startsWith("usr/bin/") && rel.indexOf('/', 8) < 0;
+            const bool isLibexec = rel.startsWith("usr/libexec/");
+            const bool isLib = rel.startsWith("usr/lib64/") || rel.startsWith("usr/lib/");
+            bool isElf = false;
+            QFile out(dstPath);
+            if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                err = "Write failed: " + rel;
+                return false;
+            }
+            qint64 rem = size;
+            bool firstChunk = true;
+            while (rem > 0) {
+                const size_t want = size_t(qMin<qint64>(rem, qint64(chunk.size())));
+                if (!readExactFd(fd, chunk.data(), want, total)) { err = "Truncated CPIO read: " + rel; return false; }
+                if (firstChunk) {
+                    firstChunk = false;
+                    const auto *b = reinterpret_cast<const uchar *>(chunk.constData());
+                    isElf = size >= 64 && want >= 20 && b[0] == 0x7f && b[1] == 'E'
+                            && b[2] == 'L' && b[3] == 'F';
+                    if ((isBin || isLibexec || isLib) && isElf) {
+                        const int mach = int(b[18]) | (int(b[19]) << 8);
+                        if (b[4] != 2 || b[5] != 1 || mach != 183) {
+                            err = "Non-ARM64 ELF: " + rel;
+                            return false;
+                        }
+                    }
+                }
+                if (out.write(chunk.constData(), qint64(want)) != qint64(want)) {
+                    err = "Write failed: " + rel;
+                    return false;
+                }
+                rem -= qint64(want);
+            }
+            out.close();
+            if (dataPad > 0 && !skipExactFd(fd, dataPad, chunk.data(), size_t(chunk.size()), total)) {
+                err = "Truncated CPIO padding";
+                return false;
+            }
+            if (isBin || isLibexec || isLib || (mode & 0111)) ::chmod(dstPath.toUtf8().constData(), 0755);
+            if (isBin && isElf) bins.append(rel.mid(8));
+            if (rel.startsWith("usr/share/applications/") && rel.endsWith(".desktop") && rel.indexOf('/', 23) < 0)
+                desktops.append(rel.mid(23, rel.size() - 23 - 8));
+        }
+        if (!trailer) { err = "Missing CPIO trailer"; return false; }
+        return true;
+    }
+
+    static bool readRpmHeaderFromFile(const QString &filePath, QString &pkg, QString &ver, QString &arch,
+                                      QString *compressorOut = nullptr, qint64 *payloadOffOut = nullptr,
+                                      QStringList *reqs = nullptr, QStringList *recommends = nullptr) {
+        QFile f(filePath);
+        if (!f.open(QIODevice::ReadOnly)) return false;
+        const qint64 fileSize = f.size();
+        if (fileSize < 112) return false;
+        const QByteArray lead = f.read(96);
+        if (lead.size() != 96 || readBe32(lead, 0) != 0xedabeedb) return false;
+        auto readHeader = [&](qint64 start, bool parse) -> qint64 {
+            if (start < 0 || start + 16 > fileSize || !f.seek(start)) return -1;
+            const QByteArray intro = f.read(16);
+            if (intro.size() != 16 || readBe32(intro, 0) != 0x8eade801 || readBe32(intro, 4) != 0) return -1;
+            const quint32 count = readBe32(intro, 8), size = readBe32(intro, 12);
+            const qint64 bodyBytes = qint64(count) * 16 + qint64(size);
+            const qint64 end = start + 16 + bodyBytes;
+            if (bodyBytes < 0 || bodyBytes > 32LL * 1024 * 1024 || end > fileSize) return -1;
+            if (parse) {
+                const QByteArray body = f.read(bodyBytes);
+                if (body.size() != bodyBytes) return -1;
+                const int store = int(count) * 16;
+                QString v, r;
+                if (compressorOut) *compressorOut = QStringLiteral("gzip");
+                for (quint32 i = 0; i < count; ++i) {
+                    const int e = int(i) * 16;
+                    const quint32 tag = readBe32(body, e), type = readBe32(body, e + 4);
+                    const int off = int(readBe32(body, e + 8));
+                    const quint32 ecnt = readBe32(body, e + 12);
+                    if ((type == 6 || type == 9) && off >= 0 && off < int(size)) {
+                        const int s = store + off;
+                        const int z = body.indexOf('\0', s);
+                        if (z > s) {
+                            const QString val = QString::fromUtf8(body.mid(s, z - s));
+                            if (tag == 1000) pkg = val;
+                            else if (tag == 1001) v = val;
+                            else if (tag == 1002) r = val;
+                            else if (tag == 1022) arch = val;
+                            else if (tag == 1125 && compressorOut) *compressorOut = val;
+                        }
+                    } else if (((reqs && tag == 1049) || (recommends && tag == 5046)) && type == 8 && off >= 0 && off < int(size)) {
+                        QStringList *dstList = (tag == 1049) ? reqs : recommends;
+                        int s = store + off;
+                        for (quint32 k = 0; k < ecnt && s < body.size(); ++k) {
+                            const int z = body.indexOf('\0', s);
+                            if (z < 0 || z >= body.size()) break;
+                            const QString req = QString::fromUtf8(body.mid(s, z - s));
+                            if (!req.isEmpty() && !req.startsWith("rpmlib(")) dstList->append(req);
+                            s = z + 1;
+                        }
+                    }
+                }
+                if (!v.isEmpty()) ver = r.isEmpty() ? v : (v + "-" + r);
+            }
+            return end;
+        };
+        const qint64 sigEnd = readHeader(96, false);
+        if (sigEnd < 0) return false;
+        const qint64 payload = readHeader((sigEnd + 7) & ~qint64(7), true);
+        if (payload < 0 || !validId(pkg) || ver.isEmpty()) return false;
+        if (payloadOffOut) *payloadOffOut = payload;
+        return true;
+    }
+
+    static bool unpackRpmFileInto(const QString &workDir, const QString &rpmPath, const QString &stageRoot,
+                                  QStringList &bins, QStringList &desktops, QString &err) {
+        QString pkg, ver, arch, compressor;
+        qint64 payloadOff = 0;
+        if (!readRpmHeaderFromFile(rpmPath, pkg, ver, arch, &compressor, &payloadOff)) {
+            err = "Invalid RPM header";
+            return false;
+        }
+        int pipefd[2] = {-1, -1};
+        if (::pipe(pipefd) != 0) {
+            err = "Failed to create decompression pipe";
+            return false;
+        }
+        const std::string ldPath = (workDir + "/ld-linux-aarch64.so.1").toStdString();
+        const std::string rpmdecPath = (workDir + "/rpmdec").toStdString();
+        const std::string compStr = compressor.toStdString();
+        const std::string rpmStr = rpmPath.toStdString();
+        const std::string offStr = QString::number(payloadOff).toStdString();
+        char *argv[] = {
+            const_cast<char *>(ldPath.c_str()),
+            const_cast<char *>("--inhibit-cache"),
+            const_cast<char *>(rpmdecPath.c_str()),
+            const_cast<char *>(compStr.c_str()),
+            const_cast<char *>(rpmStr.c_str()),
+            const_cast<char *>(offStr.c_str()),
+            nullptr
+        };
+        posix_spawn_file_actions_t fa;
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_addclose(&fa, pipefd[0]);
+        posix_spawn_file_actions_adddup2(&fa, pipefd[1], STDOUT_FILENO);
+        posix_spawn_file_actions_addclose(&fa, pipefd[1]);
+        pid_t pid = -1;
+        const int rc = ::posix_spawn(&pid, ldPath.c_str(), &fa, nullptr, argv, environ);
+        posix_spawn_file_actions_destroy(&fa);
+        ::close(pipefd[1]);
+        if (rc != 0 || pid <= 0) {
+            ::close(pipefd[0]);
+            err = "Failed to spawn rpmdec (" + compressor + ")";
+            return false;
+        }
+        const bool extracted = extractCpioFd(pipefd[0], stageRoot, bins, desktops, err);
+        if (extracted) {
+            char drain[4096];
+            while (true) {
+                const ssize_t n = ::read(pipefd[0], drain, sizeof(drain));
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) break;
+            }
+        }
+        ::close(pipefd[0]);
+        int status = 0;
+        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        if (!extracted) return false;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            err = "Failed to decompress RPM (" + compressor + ")";
+            return false;
+        }
+        return true;
+    }
+
     bool unpackRpmInto(const QByteArray &rpm, const QString &stageRoot, QStringList &bins, QStringList &desktops, QString &err) {
         if (rpm.size() < 112 || readBe32(rpm, 0) != 0xedabeedb) { err = "Invalid RPM lead"; return false; }
         auto hdrEnd = [&](int start, QString *comp) -> int {
@@ -997,102 +1294,11 @@ class InstalledApps final : public QDBusVirtualObject {
             err = "Failed to decompress RPM (" + compressor + ")";
             return false;
         }
-        QFile cpioFile(cpioPath);
-        if (!cpioFile.open(QIODevice::ReadOnly)) { err = "Cannot open decompressed CPIO"; return false; }
-        const qint64 cpioSize = cpioFile.size();
-        qint64 pos = 0;
-        bool trailer = false;
-        QByteArray chunk(65536, Qt::Uninitialized);
-        while (pos + 110 <= cpioSize) {
-            if (!cpioFile.seek(pos)) { err = "CPIO seek failed"; return false; }
-            const QByteArray h = cpioFile.read(110);
-            if (h.size() != 110 || (!h.startsWith("070701") && !h.startsWith("070702"))) {
-                err = "Invalid CPIO header";
-                return false;
-            }
-            const quint32 mode = h.mid(14, 8).toUInt(nullptr, 16);
-            const qint64 size = qint64(h.mid(54, 8).toULongLong(nullptr, 16));
-            const qint64 namesize = qint64(h.mid(94, 8).toULongLong(nullptr, 16));
-            if (namesize <= 0 || namesize > 65536 || size < 0 || pos + 110 + namesize > cpioSize) {
-                err = "Truncated CPIO name";
-                return false;
-            }
-            const QByteArray nameBytes = cpioFile.read(namesize);
-            if (nameBytes.size() != namesize) { err = "Truncated CPIO name"; return false; }
-            QString rel = QString::fromUtf8(nameBytes.constData(), int(namesize) - 1);
-            const qint64 dataOff = (pos + 110 + namesize + 3) & ~qint64(3);
-            if (dataOff + size > cpioSize) { err = "Truncated CPIO data"; return false; }
-            const qint64 nextPos = (dataOff + size + 3) & ~qint64(3);
-            pos = nextPos;
-            if (rel == "TRAILER!!!") { trailer = true; break; }
-            while (rel.startsWith("./")) rel = rel.mid(2);
-            while (rel.startsWith('/')) rel = rel.mid(1);
-            if (rel.isEmpty() || rel == "." || rel.contains("..") || rel.contains('\\')) continue;
-            const quint32 kind = mode & 0170000;
-            if (kind == 0040000) continue;
-            if (!(rel.startsWith("usr/bin/") || rel.startsWith("usr/libexec/") || rel.startsWith("usr/lib64/")
-                  || rel.startsWith("usr/lib/") || rel.startsWith("usr/share/") || rel.startsWith("etc/"))) continue;
-
-            if (!cpioFile.seek(dataOff)) { err = "CPIO data seek failed"; return false; }
-            const QString dstPath = stageRoot + "/" + rel;
-            QDir().mkpath(QFileInfo(dstPath).absolutePath());
-            if (kind == 0120000) {
-                if (size > 65536) continue;
-                const QByteArray linkBytes = cpioFile.read(size);
-                const QString linkTarget = QString::fromUtf8(linkBytes);
-                if (linkTarget.contains('\\')) continue;
-                QString target = linkTarget;
-                if (target.startsWith('/')) {
-                    const QString abs = stageRoot + target;
-                    target = QDir(QFileInfo(dstPath).absolutePath()).relativeFilePath(abs);
-                }
-                QFile::remove(dstPath);
-                ::symlink(target.toUtf8().constData(), dstPath.toUtf8().constData());
-                continue;
-            }
-            if (kind != 0100000) continue;
-            const bool isBin = rel.startsWith("usr/bin/") && rel.indexOf('/', 8) < 0;
-            const bool isLibexec = rel.startsWith("usr/libexec/");
-            const bool isLib = rel.startsWith("usr/lib64/") || rel.startsWith("usr/lib/");
-            bool isElf = false;
-            QFile out(dstPath);
-            if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                err = "Write failed: " + rel;
-                return false;
-            }
-            qint64 rem = size;
-            bool firstChunk = true;
-            while (rem > 0) {
-                const qint64 want = qMin<qint64>(rem, chunk.size());
-                const qint64 n = cpioFile.read(chunk.data(), want);
-                if (n <= 0) { err = "Truncated CPIO read: " + rel; return false; }
-                if (firstChunk) {
-                    firstChunk = false;
-                    const auto *b = reinterpret_cast<const uchar *>(chunk.constData());
-                    isElf = size >= 64 && n >= 20 && b[0] == 0x7f && b[1] == 'E'
-                            && b[2] == 'L' && b[3] == 'F';
-                    if ((isBin || isLibexec || isLib) && isElf) {
-                        const int mach = int(b[18]) | (int(b[19]) << 8);
-                        if (b[4] != 2 || b[5] != 1 || mach != 183) {
-                            err = "Non-ARM64 ELF: " + rel;
-                            return false;
-                        }
-                    }
-                }
-                if (out.write(chunk.constData(), n) != n) {
-                    err = "Write failed: " + rel;
-                    return false;
-                }
-                rem -= n;
-            }
-            out.close();
-            if (isBin || isLibexec || isLib || (mode & 0111)) ::chmod(dstPath.toUtf8().constData(), 0755);
-            if (isBin && isElf) bins.append(rel.mid(8));
-            if (rel.startsWith("usr/share/applications/") && rel.endsWith(".desktop") && rel.indexOf('/', 23) < 0)
-                desktops.append(rel.mid(23, rel.size() - 23 - 8));
-        }
-        if (!trailer) { err = "Missing CPIO trailer"; return false; }
-        return true;
+        const int fd = ::open(cpioPath.toUtf8().constData(), O_RDONLY);
+        if (fd < 0) { err = "Cannot open decompressed CPIO"; return false; }
+        const bool ok = extractCpioFd(fd, stageRoot, bins, desktops, err);
+        ::close(fd);
+        return ok;
     }
 
     static QMap<QString, QString> parseDesktop(const QString &path) {
@@ -1189,24 +1395,15 @@ class InstalledApps final : public QDBusVirtualObject {
         busConn.send(sig);
     }
 
-    bool installRpmBuffers(const QString &txPath, const QString &mainPkg, const QString &ver, const QString &arch,
-                           const QString &summary, const QString &mainId, const QList<QByteArray> &rpms,
-                           const QStringList &reqs = {}, bool reqsVerified = true) {
-        const QString storeDir = QDir::homePath() + "/local-apps";
-        const QString stage = storeDir + "/.stage-pk-" + QString::number(quint64(QDateTime::currentMSecsSinceEpoch()));
+    bool commitStagedInstall(const QString &txPath, const QString &storeDir, const QString &stage,
+                             const QString &mainPkg, const QString &ver, const QString &arch,
+                             const QString &summary, const QString &mainId,
+                             const QStringList &bins, const QStringList &desktops,
+                             const QStringList &reqs = {}, bool reqsVerified = true) {
         const QString stageRoot = stage + "/root";
-        QDir().mkpath(stageRoot);
-        QStringList bins, desktops;
         QString err;
-        for (const auto &rpm : rpms) {
-            if (!unpackRpmInto(rpm, stageRoot, bins, desktops, err)) {
-                QDir(stage).removeRecursively();
-                failTx(txPath, PK_ERR_INTERNAL, err);
-                return false;
-            }
-        }
         if (desktops.isEmpty()) {
-            // Library or resource-only RPM: install shared libs / QML modules / usr/share files directly.
+            // Library or resource-only RPM: install shared libs / QML modules / usr/share / opt files directly.
             const QString dest = storeDir + "/" + mainPkg;
             QDir(dest).removeRecursively();
             if (!QDir().rename(stage, dest)) {
@@ -1287,6 +1484,70 @@ class InstalledApps final : public QDBusVirtualObject {
         emitSignal(txPath, "Package", {PK_INFO_INSTALLED, packages[mainPkg], summary});
         finishTx(txPath, PK_EXIT_SUCCESS);
         return true;
+    }
+
+    bool installRpmBuffers(const QString &txPath, const QString &mainPkg, const QString &ver, const QString &arch,
+                           const QString &summary, const QString &mainId, const QList<QByteArray> &rpms,
+                           const QStringList &reqs = {}, bool reqsVerified = true) {
+        const QString storeDir = QDir::homePath() + "/local-apps";
+        const QString stage = storeDir + "/.stage-pk-" + QString::number(quint64(QDateTime::currentMSecsSinceEpoch()));
+        const QString stageRoot = stage + "/root";
+        QDir().mkpath(stageRoot);
+        QStringList bins, desktops;
+        QString err;
+        for (const auto &rpm : rpms) {
+            if (!unpackRpmInto(rpm, stageRoot, bins, desktops, err)) {
+                QDir(stage).removeRecursively();
+                failTx(txPath, PK_ERR_INTERNAL, err);
+                return false;
+            }
+        }
+        return commitStagedInstall(txPath, storeDir, stage, mainPkg, ver, arch, summary, mainId, bins, desktops, reqs, reqsVerified);
+    }
+
+    void installRpmFilesAsync(const QString &txPath, const QString &mainPkg, const QString &ver, const QString &arch,
+                              const QString &summary, const QString &mainId, const QStringList &filePaths,
+                              const QStringList &reqs = {}, bool reqsVerified = true) {
+        const QString storeDir = QDir::homePath() + "/local-apps";
+        const QString stage = storeDir + "/.stage-pk-" + QString::number(quint64(QDateTime::currentMSecsSinceEpoch()));
+        const QString stageRoot = stage + "/root";
+        const QString workDir = QDir::currentPath();
+        QDir().mkpath(stageRoot);
+        struct ExtractState {
+            std::atomic<bool> done{false};
+            bool ok = false;
+            QString err;
+            QStringList bins;
+            QStringList desktops;
+        };
+        auto st = std::make_shared<ExtractState>();
+        std::thread([workDir, filePaths, stageRoot, st]() {
+            bool allOk = true;
+            for (const QString &fp : filePaths) {
+                if (!unpackRpmFileInto(workDir, fp, stageRoot, st->bins, st->desktops, st->err)) {
+                    allOk = false;
+                    break;
+                }
+            }
+            st->ok = allOk;
+            st->done.store(true, std::memory_order_release);
+        }).detach();
+        auto *poll = new QTimer(this);
+        poll->setInterval(50);
+        connect(poll, &QTimer::timeout, this,
+                [this, poll, st, txPath, storeDir, stage, mainPkg, ver, arch, summary, mainId, reqs, reqsVerified]() {
+            if (!st->done.load(std::memory_order_acquire)) return;
+            poll->stop();
+            poll->deleteLater();
+            if (!st->ok) {
+                QDir(stage).removeRecursively();
+                failTx(txPath, PK_ERR_INTERNAL, st->err);
+                return;
+            }
+            commitStagedInstall(txPath, storeDir, stage, mainPkg, ver, arch, summary, mainId,
+                                st->bins, st->desktops, reqs, reqsVerified);
+        });
+        poll->start();
     }
 
     static QString relocateQmlText(const QString &work, const QString &dst, const QString &qmlBase, const QString &qml) {
@@ -1435,6 +1696,11 @@ class InstalledApps final : public QDBusVirtualObject {
                 ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
             }
         }
+        const QString srcOpt = appRoot + "/opt";
+        if (QDir(srcOpt).exists()) {
+            QDir().mkpath(work + "/opt");
+            linkOptTree(srcOpt, work + "/opt");
+        }
         // 3. Bind icon into Silica theme directory.
         const QString iconBase = iconName.isEmpty() ? appId : iconName;
         for (const QString &sz : {"172x172", "256x256", "128x128", "108x108", "86x86"}) {
@@ -1519,6 +1785,36 @@ class InstalledApps final : public QDBusVirtualObject {
 
 public:
     explicit InstalledApps(QObject *parent) : QDBusVirtualObject(parent) {}
+
+    static void linkOptTree(const QString &srcDir, const QString &dstDir) {
+        QDir().mkpath(dstDir);
+        for (const auto &fi : QDir(srcDir).entryInfoList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot)) {
+            const QString src = fi.absoluteFilePath();
+            const QString dst = dstDir + "/" + fi.fileName();
+            struct stat st;
+            if (::lstat(dst.toUtf8().constData(), &st) != 0) {
+                ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                continue;
+            }
+            if (fi.isDir() && !fi.isSymLink()) {
+                if (S_ISLNK(st.st_mode)) {
+                    const QString prev = QFileInfo(dst).symLinkTarget();
+                    if (prev == src) continue;
+                    if (QFileInfo(prev).isDir()) {
+                        ::unlink(dst.toUtf8().constData());
+                        QDir().mkpath(dst);
+                        for (const auto &pfi : QDir(prev).entryInfoList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot)) {
+                            const QString pdst = dst + "/" + pfi.fileName();
+                            ::symlink(pfi.absoluteFilePath().toUtf8().constData(), pdst.toUtf8().constData());
+                        }
+                        linkOptTree(src, dst);
+                    }
+                } else if (S_ISDIR(st.st_mode)) {
+                    linkOptTree(src, dst);
+                }
+            }
+        }
+    }
 
     void bindSharedTreeToWork(const QString &sharedRoot) {
         const QString work = QDir::currentPath();
@@ -1627,6 +1923,11 @@ public:
                     ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
                 }
             }
+        }
+        const QString srcOpt = sharedRoot + "/opt";
+        if (QDir(srcOpt).exists()) {
+            QDir().mkpath(work + "/opt");
+            linkOptTree(srcOpt, work + "/opt");
         }
         SessionBus::syncInstalledDbusServices(true);
     }
@@ -1918,31 +2219,29 @@ public:
                 if (!bus.send(msg.createReply())) return false;
                 if (filePaths.isEmpty()) { failTx(path, PK_ERR_INTERNAL, "Empty RPM file list"); return true; }
                 QTimer::singleShot(0, this, [this, path, filePaths]() {
-                    auto rpms = std::make_shared<QList<QByteArray>>();
                     QString mainPkg, ver, arch;
                     QStringList reqs, recs;
                     QSet<QString> localPkgNames;
                     qint64 totalBytes = 0;
+                    static constexpr qint64 kMaxTotalRpmBytes = 2048LL * 1024 * 1024;
                     for (const QString &fp : filePaths) {
-                        QFile f(fp);
-                        if (!f.open(QIODevice::ReadOnly)) {
+                        const QFileInfo fi(fp);
+                        if (!fi.isFile()) {
                             failTx(path, PK_ERR_INTERNAL, "Cannot open RPM file: " + fp);
                             return;
                         }
-                        const QByteArray data = f.readAll();
-                        totalBytes += data.size();
-                        if (data.size() < 112 || totalBytes > 256 * 1024 * 1024) {
+                        totalBytes += fi.size();
+                        if (fi.size() < 112 || totalBytes > kMaxTotalRpmBytes) {
                             failTx(path, PK_ERR_INTERNAL, "RPM file invalid or too large: " + fp);
                             return;
                         }
                         QString p, v, a;
-                        if (!readRpmHeaderTags(data, p, v, a, &reqs, &recs)) {
+                        if (!readRpmHeaderFromFile(fp, p, v, a, nullptr, nullptr, &reqs, &recs)) {
                             failTx(path, PK_ERR_INTERNAL, "Invalid RPM header: " + fp);
                             return;
                         }
                         if (mainPkg.isEmpty()) { mainPkg = p; ver = v; arch = a; }
                         localPkgNames.insert(p);
-                        rpms->append(data);
                     }
                     if (arch != "aarch64" && arch != "noarch") {
                         failTx(path, PK_ERR_INTERNAL, "Unsupported RPM architecture: " + arch);
@@ -1957,16 +2256,17 @@ public:
                         if (!shouldSkipReq(rec)) missingRecs.append(rec);
                     QStringList allSavedReqs = reqs + recs;
                     allSavedReqs.removeDuplicates();
-                    fprintf(stderr, "SFOS_PK_INSTALL_FILES=%s ver=%s arch=%s count=%d missingReqs=%d missingRecs=%d\n",
-                            qPrintable(mainPkg), qPrintable(ver), qPrintable(arch), rpms->size(), missingReqs.size(), missingRecs.size());
+                    fprintf(stderr, "SFOS_PK_INSTALL_FILES=%s ver=%s arch=%s count=%d bytes=%lld missingReqs=%d missingRecs=%d\n",
+                            qPrintable(mainPkg), qPrintable(ver), qPrintable(arch), filePaths.size(),
+                            (long long)totalBytes, missingReqs.size(), missingRecs.size());
                     const QString mainId = mainPkg + ";" + ver + ";" + arch + ";local";
                     emitPercentage(path, 20);
                     emitSignal(path, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(20)});
                     if (missingReqs.isEmpty() && missingRecs.isEmpty()) {
-                        installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms, allSavedReqs, true);
+                        installRpmFilesAsync(path, mainPkg, ver, arch, mainPkg, mainId, filePaths, allSavedReqs, true);
                         return;
                     }
-                    auto runWithRepos = [this, path, mainPkg, ver, arch, mainId, rpms, allSavedReqs, missingReqs, missingRecs, localPkgNames]() {
+                    auto runWithRepos = [this, path, mainPkg, ver, arch, mainId, filePaths, allSavedReqs, missingReqs, missingRecs, localPkgNames]() {
                         QStringList unresolved;
                         const QStringList depPlan = resolveDepsFromReqs(missingReqs, localPkgNames, &unresolved, missingRecs);
                         if (!unresolved.isEmpty()) {
@@ -1974,15 +2274,15 @@ public:
                                     qPrintable(mainPkg), qPrintable(unresolved.join(",")));
                         }
                         if (depPlan.isEmpty()) {
-                            installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms, allSavedReqs, unresolved.isEmpty());
+                            installRpmFilesAsync(path, mainPkg, ver, arch, mainPkg, mainId, filePaths, allSavedReqs, unresolved.isEmpty());
                             return;
                         }
                         fprintf(stderr, "SFOS_PK_LOCAL_DEPS=%s deps=%s\n", qPrintable(mainPkg), qPrintable(depPlan.join(",")));
                         installSharedDeps(depPlan, path, mainId,
-                                          [this, path, mainPkg, ver, arch, mainId, rpms, allSavedReqs](int, const QStringList &failedDeps) {
+                                          [this, path, mainPkg, ver, arch, mainId, filePaths, allSavedReqs](int, const QStringList &failedDeps) {
                             emitPercentage(path, 85);
                             emitSignal(path, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(85)});
-                            installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms, allSavedReqs, failedDeps.isEmpty());
+                            installRpmFilesAsync(path, mainPkg, ver, arch, mainPkg, mainId, filePaths, allSavedReqs, failedDeps.isEmpty());
                         });
                     };
                     ensureReposLoaded(false, false, [this, missingReqs, missingRecs, localPkgNames, runWithRepos](bool, const QString &) {

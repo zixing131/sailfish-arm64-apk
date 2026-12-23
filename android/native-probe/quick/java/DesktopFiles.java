@@ -286,6 +286,45 @@ final class DesktopFiles {
                 }
             }
         }
+        Path srcOpt = pkgRoot.resolve("opt");
+        if (Files.isDirectory(srcOpt, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            Path dstOpt = root.resolve("opt");
+            ensureRealDir(root, dstOpt);
+            linkOptTree(srcOpt, dstOpt);
+        }
+    }
+
+    static void linkOptTree(Path srcDir, Path dstDir) throws IOException {
+        if (java.io.File.separatorChar != '/') return;
+        Files.createDirectories(dstDir);
+        try (var list = Files.list(srcDir)) {
+            for (Path src : list.collect(java.util.stream.Collectors.toList())) {
+                Path dst = dstDir.resolve(src.getFileName());
+                if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    Files.createSymbolicLink(dst, src);
+                    continue;
+                }
+                if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    if (Files.isSymbolicLink(dst)) {
+                        Path prev = Files.readSymbolicLink(dst);
+                        if (!prev.isAbsolute()) prev = dst.getParent().resolve(prev).normalize();
+                        if (prev.equals(src)) continue;
+                        if (Files.isDirectory(prev, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                            Files.delete(dst);
+                            Files.createDirectories(dst);
+                            try (var prevList = Files.list(prev)) {
+                                for (Path p : prevList.collect(java.util.stream.Collectors.toList())) {
+                                    Files.createSymbolicLink(dst.resolve(p.getFileName()), p);
+                                }
+                            }
+                            linkOptTree(src, dst);
+                        }
+                    } else if (Files.isDirectory(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        linkOptTree(src, dst);
+                    }
+                }
+            }
+        }
     }
 
     static void bindLibraryPackages(Path root, Path localAppsDir) throws IOException {

@@ -126,20 +126,12 @@ static const char *vmap_path(const char *path, char *buf, size_t sz) {
 static void vmap_reverse(char *buf, size_t sz) {
     if (!buf || !g_vroot_len) return;
     if (g_real_home_len) {
-        char root_home[PATH_MAX], opt_dir[PATH_MAX];
+        char root_home[PATH_MAX];
         snprintf(root_home, sizeof(root_home), "%s/.local/share/sailfish-native/root-home", g_real_home);
         if (has_prefix(buf, root_home)) {
             const char *rest = buf + strlen(root_home);
             char tmp[PATH_MAX];
             snprintf(tmp, sizeof(tmp), "/root%s", rest);
-            if (strlen(tmp) + 1 <= sz) strcpy(buf, tmp);
-            return;
-        }
-        snprintf(opt_dir, sizeof(opt_dir), "%s/local-apps", g_real_home);
-        if (has_prefix(buf, opt_dir)) {
-            const char *rest = buf + strlen(opt_dir);
-            char tmp[PATH_MAX];
-            snprintf(tmp, sizeof(tmp), "/opt%s", rest);
             if (strlen(tmp) + 1 <= sz) strcpy(buf, tmp);
             return;
         }

@@ -144,7 +144,9 @@ int main(int argc, char **argv) {
         }
 #endif
         const bool poll = session.desktop && op == 5;
+        const bool goSwitcher = session.desktop && op == 6;
         if (poll) op = 0;
+        if (goSwitcher) op = 4;
         if (op > 4) return app.exit(3);
         for (int i = 1; i <= Session::contacts; ++i) {
             auto word = request[i] = qFromBigEndian(request[i]);
@@ -157,6 +159,7 @@ int main(int argc, char **argv) {
             const bool hadFrame = session.changed;
             if (fireCallback) session.frameStarted();
             const auto slot = qToBigEndian<qint32>(session.tick(op, request + 1));
+            if (goSwitcher) session.goToSwitcher();
             if (!sendBytes(&slot, sizeof(slot))) return app.exit(4);
             if (!fireCallback) return; // Publish ready buffer / touch move without triggering redundant renders.
             frameCallbackTimer.restart();

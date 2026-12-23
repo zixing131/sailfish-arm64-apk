@@ -378,7 +378,8 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
     if runtime:
         # These objects share GLIBC_PRIVATE symbols and must come from one build.
         objects = ('lib/ld-linux-aarch64.so.1', 'lib64/libc.so.6', 'lib64/libm.so.6')
-        if quick and (quick / 'lib/libvulkan_freedreno.so').is_file():
+        if quick and ((quick / 'lib/libvulkan_freedreno.so').is_file()
+                      or (quick / 'lib/libvulkan_panfrost.so').is_file()):
             objects += ('lib64/libdl.so.2', 'lib64/libpthread.so.0')
         with runtime as package:
             for key in objects:

@@ -19,6 +19,7 @@ public:
     void present(QWaylandSurface *surface, const QImage &image);
     static constexpr int contacts = 10;
     int tick(unsigned op, const quint32 *points);
+    void goToSwitcher();
     void surfaceCreated(QWaylandSurface *surface) override;
     QImage pending;
     bool changed = false;

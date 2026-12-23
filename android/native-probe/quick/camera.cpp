@@ -3,21 +3,25 @@
 #include <QtCore/qfile.h>
 #include <QtCore/qpointer.h>
 #include <QtCore/qregularexpression.h>
+#include <QtCore/qset.h>
 #include <QtCore/qtimer.h>
 #include <QtGui/qguiapplication.h>
 #include <QtMultimedia/qabstractvideosurface.h>
 #include <QtMultimedia/qcameracontrol.h>
+#include <QtMultimedia/qcameraflashcontrol.h>
 #include <QtMultimedia/qcameraimagecapturecontrol.h>
 #include <QtMultimedia/qcamerainfocontrol.h>
 #include <QtMultimedia/qcameraviewfindersettingscontrol.h>
 #include <QtMultimedia/qimageencodercontrol.h>
 #include <QtMultimedia/qmediaencodersettings.h>
 #include <QtMultimedia/qmediaserviceproviderplugin.h>
+#include <QtMultimedia/qmediavideoprobecontrol.h>
 #include <QtMultimedia/qvideodeviceselectorcontrol.h>
 #include <QtMultimedia/qvideorenderercontrol.h>
 #include <QtMultimedia/qvideosurfaceformat.h>
 #include <QtNetwork/qlocalsocket.h>
 #include <cstdio>
+#include <cstring>
 
 namespace {
 struct Lens {
@@ -104,10 +108,65 @@ public:
         settings.setResolution(selector.current().preview);
         settings.setPixelFormat(QVideoFrame::Format_YUV420P);
         settings.setPixelAspectRatio(1, 1);
+        settings.setMinimumFrameRate(30.0);
+        settings.setMaximumFrameRate(30.0);
         return settings;
     }
     QList<QCameraViewfinderSettings> supportedViewfinderSettings() const override { return {viewfinderSettings()}; }
     void setViewfinderSettings(const QCameraViewfinderSettings &) override {} // One negotiated stream per lens.
+};
+
+class ViewfinderV1 final : public QCameraViewfinderSettingsControl {
+    const Selector &selector;
+public:
+    explicit ViewfinderV1(const Selector &s) : selector(s) {}
+    bool isViewfinderParameterSupported(ViewfinderParameter p) const override {
+        return p == Resolution || p == PixelAspectRatio || p == PixelFormat
+            || p == MinimumFrameRate || p == MaximumFrameRate;
+    }
+    QVariant viewfinderParameter(ViewfinderParameter p) const override {
+        switch (p) {
+        case Resolution: return selector.current().preview;
+        case PixelAspectRatio: return QSize(1, 1);
+        case PixelFormat: return QVariant::fromValue(QVideoFrame::Format_YUV420P);
+        case MinimumFrameRate:
+        case MaximumFrameRate: return 30.0;
+        default: return {};
+        }
+    }
+    void setViewfinderParameter(ViewfinderParameter, const QVariant &) override {}
+};
+
+class FlashControl final : public QCameraFlashControl {
+    QCameraExposure::FlashModes current = QCameraExposure::FlashOff;
+    int pendingCmd = 0; // 7 = torch on, 8 = torch off
+public:
+    QCameraExposure::FlashModes flashMode() const override { return current; }
+    void setFlashMode(QCameraExposure::FlashModes mode) override {
+        const bool wantTorch = (mode & (QCameraExposure::FlashTorch | QCameraExposure::FlashVideoLight)) != 0;
+        const bool hadTorch = (current & (QCameraExposure::FlashTorch | QCameraExposure::FlashVideoLight)) != 0;
+        current = mode;
+        if (wantTorch != hadTorch) pendingCmd = wantTorch ? 7 : 8;
+    }
+    bool isFlashModeSupported(QCameraExposure::FlashModes mode) const override {
+        return mode == QCameraExposure::FlashOff || mode == QCameraExposure::FlashAuto
+            || mode == QCameraExposure::FlashTorch || mode == QCameraExposure::FlashVideoLight;
+    }
+    bool isFlashReady() const override { return true; }
+    int takeCommand() {
+        int c = pendingCmd;
+        pendingCmd = 0;
+        return c;
+    }
+    void reset() {
+        current = QCameraExposure::FlashOff;
+        pendingCmd = 0;
+    }
+};
+
+class VideoProbe final : public QMediaVideoProbeControl {
+public:
+    explicit VideoProbe(QObject *parent = nullptr) : QMediaVideoProbeControl(parent) {}
 };
 
 class Encoder final : public QImageEncoderControl {
@@ -132,7 +191,8 @@ public:
 
 class Renderer final : public QVideoRendererControl {
     QPointer<QAbstractVideoSurface> target;
-    QByteArray scratch;
+    QByteArray scratch, rotated;
+    QVideoFrame::PixelFormat negotiated = QVideoFrame::Format_Invalid;
     static void transformPlane(const uchar *src, int sw, int sh, uchar *dst, int rotCw, bool mirrorX) {
         const bool swap = (rotCw == 90 || rotCw == 270);
         const int dw = swap ? sh : sw;
@@ -152,42 +212,141 @@ class Renderer final : public QVideoRendererControl {
             }
         }
     }
+    static QVideoFrame::PixelFormat pickFormat(QAbstractVideoSurface *s) {
+        const auto fmts = s->supportedPixelFormats();
+        if (fmts.isEmpty() || fmts.contains(QVideoFrame::Format_YUV420P)) return QVideoFrame::Format_YUV420P;
+        if (fmts.contains(QVideoFrame::Format_NV21)) return QVideoFrame::Format_NV21;
+        if (fmts.contains(QVideoFrame::Format_NV12)) return QVideoFrame::Format_NV12;
+        if (fmts.contains(QVideoFrame::Format_Y8)) return QVideoFrame::Format_Y8;
+        if (fmts.contains(QVideoFrame::Format_RGB32)) return QVideoFrame::Format_RGB32;
+        if (fmts.contains(QVideoFrame::Format_ARGB32)) return QVideoFrame::Format_ARGB32;
+        return QVideoFrame::Format_YUV420P;
+    }
+    static QVideoFrame convertYuv420p(const uchar *yuv, int w, int h, QVideoFrame::PixelFormat dstFmt) {
+        const int yBytes = w * h;
+        const int uvBytes = (w / 2) * (h / 2);
+        const uchar *yPlane = yuv;
+        const uchar *uPlane = yuv + yBytes;
+        const uchar *vPlane = yuv + yBytes + uvBytes;
+        if (dstFmt == QVideoFrame::Format_YUV420P) {
+            QVideoFrame frame(yBytes + 2 * uvBytes, QSize(w, h), w, dstFmt);
+            if (frame.map(QAbstractVideoBuffer::WriteOnly)) {
+                memcpy(frame.bits(), yuv, size_t(yBytes + 2 * uvBytes));
+                frame.unmap();
+            }
+            return frame;
+        }
+        if (dstFmt == QVideoFrame::Format_NV21 || dstFmt == QVideoFrame::Format_NV12) {
+            QVideoFrame frame(yBytes + 2 * uvBytes, QSize(w, h), w, dstFmt);
+            if (frame.map(QAbstractVideoBuffer::WriteOnly)) {
+                uchar *dst = frame.bits();
+                memcpy(dst, yPlane, size_t(yBytes));
+                uchar *uvDst = dst + yBytes;
+                const bool nv21 = (dstFmt == QVideoFrame::Format_NV21);
+                for (int i = 0; i < uvBytes; ++i) {
+                    uvDst[2 * i]     = nv21 ? vPlane[i] : uPlane[i];
+                    uvDst[2 * i + 1] = nv21 ? uPlane[i] : vPlane[i];
+                }
+                frame.unmap();
+            }
+            return frame;
+        }
+        if (dstFmt == QVideoFrame::Format_Y8) {
+            QVideoFrame frame(yBytes, QSize(w, h), w, dstFmt);
+            if (frame.map(QAbstractVideoBuffer::WriteOnly)) {
+                memcpy(frame.bits(), yPlane, size_t(yBytes));
+                frame.unmap();
+            }
+            return frame;
+        }
+        // RGB32 / ARGB32 (little-endian BGRA in Qt).
+        QVideoFrame frame(w * h * 4, QSize(w, h), w * 4, dstFmt);
+        if (frame.map(QAbstractVideoBuffer::WriteOnly)) {
+            uchar *dst = frame.bits();
+            const int cw = w / 2;
+            for (int y = 0; y < h; ++y) {
+                const uchar *yr = yPlane + y * w;
+                const uchar *ur = uPlane + (y >> 1) * cw;
+                const uchar *vr = vPlane + (y >> 1) * cw;
+                uchar *out = dst + y * w * 4;
+                for (int x = 0; x < w; ++x) {
+                    const int c = int(yr[x]) - 16;
+                    const int d = int(ur[x >> 1]) - 128;
+                    const int e = int(vr[x >> 1]) - 128;
+                    const int yv = 298 * c;
+                    int r = (yv + 409 * e + 128) >> 8;
+                    int g = (yv - 100 * d - 208 * e + 128) >> 8;
+                    int b = (yv + 516 * d + 128) >> 8;
+                    out[0] = uchar(b < 0 ? 0 : (b > 255 ? 255 : b));
+                    out[1] = uchar(g < 0 ? 0 : (g > 255 ? 255 : g));
+                    out[2] = uchar(r < 0 ? 0 : (r > 255 ? 255 : r));
+                    out[3] = 255;
+                    out += 4;
+                }
+            }
+            frame.unmap();
+        }
+        return frame;
+    }
 public:
     QAbstractVideoSurface *surface() const override { return target; }
     void setSurface(QAbstractVideoSurface *s) override {
         if (s != target) stop();
         target = s;
+        negotiated = QVideoFrame::Format_Invalid;
     }
+    QVideoFrame::PixelFormat negotiatedFormat() const { return negotiated; }
     void stop() { if (target && target->isActive()) target->stop(); }
     bool present(QLocalSocket &socket, QSize size, int length, QVideoFrame::PixelFormat format = QVideoFrame::Format_YUV420P,
-                 int rotCw = 0, bool mirrored = false) {
-        if (format != QVideoFrame::Format_YUV420P || (rotCw == 0 && !mirrored)) {
+                 int rotCw = 0, bool mirrored = false, const QSet<VideoProbe *> *probes = nullptr) {
+        if (format != QVideoFrame::Format_YUV420P) {
             QVideoFrame frame(length, size, size.width() * (format == QVideoFrame::Format_RGB32 ? 4 : 1), format);
             if (!frame.map(QAbstractVideoBuffer::WriteOnly)) return false;
             bool read = frame.mappedBytes() == length && socket.read(reinterpret_cast<char *>(frame.bits()), length) == length;
             frame.unmap();
-            if (!read || !target) return false;
+            if (!read) return false;
+            if (probes) for (auto *p : *probes) emit p->videoFrameProbed(frame);
+            if (!target) return true;
             if (!target->isActive() && !target->start(QVideoSurfaceFormat(size, frame.pixelFormat()))) return false;
             return target->present(frame);
         }
         scratch.resize(length);
-        if (socket.read(scratch.data(), length) != length || !target) return false;
+        if (socket.read(scratch.data(), length) != length) return false;
+        const bool needTransform = (rotCw != 0 || mirrored);
         const bool swap = (rotCw == 90 || rotCw == 270);
-        const QSize dstSize(swap ? size.height() : size.width(), swap ? size.width() : size.height());
-        QVideoFrame frame(length, dstSize, dstSize.width(), format);
-        if (!frame.map(QAbstractVideoBuffer::WriteOnly)) return false;
-        if (frame.mappedBytes() != length) { frame.unmap(); return false; }
-        const uchar *src = reinterpret_cast<const uchar *>(scratch.constData());
-        uchar *dst = frame.bits();
-        const int sw = size.width(), sh = size.height();
-        const int yBytes = sw * sh;
-        const int uvBytes = (sw / 2) * (sh / 2);
-        transformPlane(src, sw, sh, dst, rotCw, mirrored);
-        transformPlane(src + yBytes, sw / 2, sh / 2, dst + yBytes, rotCw, mirrored);
-        transformPlane(src + yBytes + uvBytes, sw / 2, sh / 2, dst + yBytes + uvBytes, rotCw, mirrored);
-        frame.unmap();
-        if (!target->isActive() && !target->start(QVideoSurfaceFormat(dstSize, format))) return false;
-        return target->present(frame);
+        const QSize dstSize = needTransform
+            ? QSize(swap ? size.height() : size.width(), swap ? size.width() : size.height())
+            : size;
+        const uchar *yuvPtr = reinterpret_cast<const uchar *>(scratch.constData());
+        if (needTransform) {
+            rotated.resize(length);
+            uchar *dst = reinterpret_cast<uchar *>(rotated.data());
+            const int sw = size.width(), sh = size.height();
+            const int yBytes = sw * sh;
+            const int uvBytes = (sw / 2) * (sh / 2);
+            transformPlane(yuvPtr, sw, sh, dst, rotCw, mirrored);
+            transformPlane(yuvPtr + yBytes, sw / 2, sh / 2, dst + yBytes, rotCw, mirrored);
+            transformPlane(yuvPtr + yBytes + uvBytes, sw / 2, sh / 2, dst + yBytes + uvBytes, rotCw, mirrored);
+            yuvPtr = dst;
+        }
+        const bool hasProbes = probes && !probes->isEmpty();
+        QVideoFrame yuvFrame;
+        if (hasProbes) {
+            yuvFrame = convertYuv420p(yuvPtr, dstSize.width(), dstSize.height(), QVideoFrame::Format_YUV420P);
+            for (auto *p : *probes) emit p->videoFrameProbed(yuvFrame);
+        }
+        if (!target) return true;
+        const auto dstFmt = pickFormat(target);
+        negotiated = dstFmt;
+        if (!target->isActive()) {
+            if (!target->start(QVideoSurfaceFormat(dstSize, dstFmt))) return false;
+        } else if (target->surfaceFormat().frameSize() != dstSize || target->surfaceFormat().pixelFormat() != dstFmt) {
+            target->stop();
+            if (!target->start(QVideoSurfaceFormat(dstSize, dstFmt))) return false;
+        }
+        if (dstFmt == QVideoFrame::Format_YUV420P && yuvFrame.isValid()) return target->present(yuvFrame);
+        QVideoFrame outFrame = convertYuv420p(yuvPtr, dstSize.width(), dstSize.height(), dstFmt);
+        return outFrame.isValid() && target->present(outFrame);
     }
 };
 
@@ -249,7 +408,7 @@ public:
     QCamera::State state() const override { return requested; }
     QCamera::Status status() const override { return actual; }
     void setState(QCamera::State state) override {
-        if (requested == state) return;
+        if (requested == state && !(state == QCamera::ActiveState && actual == QCamera::UnavailableStatus)) return;
         requested = state;
         emit stateChanged(state);
     }
@@ -276,8 +435,11 @@ class CameraService final : public QMediaService {
     Selector selector;
     Info info;
     Viewfinder viewfinder;
+    ViewfinderV1 viewfinderV1;
+    FlashControl flash;
     Encoder encoder;
     Renderer renderer;
+    QSet<VideoProbe *> probes;
     Capture capture;
     VideoEncoder video;
     AudioEncoder audio;
@@ -307,6 +469,7 @@ class CameraService final : public QMediaService {
         locks.setActive(false, false);
         recorder.available(false);
         renderer.stop();
+        for (auto *p : probes) emit p->flush();
     }
     void failed() {
         if (!streaming) return;
@@ -336,7 +499,8 @@ class CameraService final : public QMediaService {
         if (!streaming) return;
         still = capture.pending;
         length = 0;
-        command = locks.takeCommand();
+        command = flash.takeCommand();
+        if (!command) command = locks.takeCommand();
         if (!command) command = still ? 1 : recorder.takeCommand();
         if (!socket.putChar(char(command))) return failed();
         if (command == 5) {
@@ -364,7 +528,9 @@ class CameraService final : public QMediaService {
             length = bytes;
         }
         if (socket.bytesAvailable() < length) return;
-        if (command == 5 || command == 6) {
+        if (command == 7 || command == 8) {
+            if (socket.read(length).isEmpty()) return failed();
+        } else if (command == 5 || command == 6) {
             if (socket.read(length) != (command == 5 ? "searching" : "reset")) return failed();
         } else if (command >= 2) {
             if (!recorder.reply(command, socket.read(length))) return failed();
@@ -373,10 +539,11 @@ class CameraService final : public QMediaService {
         } else {
             const auto &lens = selector.current();
             const bool mirrored = (lens.face == QCamera::FrontFace);
-            if (!renderer.present(socket, size, length, QVideoFrame::Format_YUV420P, lens.rawOrientation, mirrored)) return failed();
+            if (!renderer.present(socket, size, length, QVideoFrame::Format_YUV420P, lens.rawOrientation, mirrored, &probes)) return failed();
             locks.result(focusResult);
             if (control.status() != QCamera::ActiveStatus) {
-                fprintf(stderr, "SFOS_CAMERA_PREVIEW=%dx%d\n", size.width(), size.height());
+                fprintf(stderr, "SFOS_CAMERA_PREVIEW=%dx%d fmt=%d probes=%d\n",
+                        size.width(), size.height(), int(renderer.negotiatedFormat()), probes.size());
                 locks.setActive(control.captureMode() == QCamera::CaptureStillImage);
                 control.update(QCamera::ActiveStatus);
                 updateMode();
@@ -386,14 +553,14 @@ class CameraService final : public QMediaService {
     }
 public:
     explicit CameraService(const QList<Lens> &lenses) : QMediaService(nullptr), selector(lenses), info(selector),
-            viewfinder(selector), encoder(selector), video(selector), focus(selector), locks(focus), control(selector, recorder) {
+            viewfinder(selector), viewfinderV1(selector), encoder(selector), video(selector), focus(selector), locks(focus), control(selector, recorder) {
         socket.setReadBufferSize(640 * 480 * 3 / 2 + 4);
         timeout.setSingleShot(true);
         connect(&timeout, &QTimer::timeout, this, &CameraService::failed);
         connect(&control, &QCameraControl::stateChanged, this, &CameraService::sync);
         connect(&control, &QCameraControl::captureModeChanged, this, &CameraService::updateMode);
         connect(&selector, static_cast<void (QVideoDeviceSelectorControl::*)(int)>(
-                &QVideoDeviceSelectorControl::selectedDeviceChanged), this, [this] { sync(); focus.reset(); });
+                &QVideoDeviceSelectorControl::selectedDeviceChanged), this, [this] { flash.reset(); sync(); focus.reset(); });
         if (auto *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
             connect(gui, &QGuiApplication::applicationStateChanged, this, &CameraService::sync);
         connect(&socket, &QLocalSocket::connected, this, [this] {
@@ -414,6 +581,13 @@ public:
         if (!qstrcmp(id, QVideoDeviceSelectorControl_iid)) return &selector;
         if (!qstrcmp(id, QVideoRendererControl_iid)) return &renderer;
         if (!qstrcmp(id, QCameraViewfinderSettingsControl2_iid)) return &viewfinder;
+        if (!qstrcmp(id, QCameraViewfinderSettingsControl_iid)) return &viewfinderV1;
+        if (!qstrcmp(id, QCameraFlashControl_iid)) return &flash;
+        if (!qstrcmp(id, QMediaVideoProbeControl_iid)) {
+            auto *probe = new VideoProbe(this);
+            probes.insert(probe);
+            return probe;
+        }
         if (!qstrcmp(id, QImageEncoderControl_iid)) return &encoder;
         if (!qstrcmp(id, QCameraImageCaptureControl_iid)) return &capture;
         if (!qstrcmp(id, QMediaRecorderControl_iid)) return &recorder;
@@ -422,7 +596,14 @@ public:
         if (!qstrcmp(id, QMediaContainerControl_iid)) return &container;
         return nullptr;
     }
-    void releaseControl(QMediaControl *c) override { if (c == &renderer) renderer.setSurface(nullptr); }
+    void releaseControl(QMediaControl *c) override {
+        if (c == &renderer) {
+            renderer.setSurface(nullptr);
+        } else if (auto *p = dynamic_cast<VideoProbe *>(c)) {
+            probes.remove(p);
+            delete p;
+        }
+    }
 };
 }
 

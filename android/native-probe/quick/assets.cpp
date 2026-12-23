@@ -920,7 +920,8 @@ struct PathMap {
             if (!path.mid(15).contains('/') && QFileInfo::exists(cand)) return cand;
         }
         if (path.startsWith("/usr/share/") || path.startsWith("/usr/lib64/qt5/")
-                || path.startsWith("/usr/lib64/maliit/") || path.startsWith("/usr/lib64/nemo-transferengine/"))
+                || path.startsWith("/usr/lib64/maliit/") || path.startsWith("/usr/lib64/nemo-transferengine/")
+                || path == "/opt" || path.startsWith("/opt/"))
             return root + path;
         if (path == "/etc/os-release" || path == "/etc/hw-release" || path == "/etc/machine-id"
                 || path == "/etc/unique-id" || path == "/etc/signond.conf" || path == "/etc/locale.conf"

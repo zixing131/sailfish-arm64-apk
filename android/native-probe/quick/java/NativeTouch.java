@@ -50,6 +50,16 @@ public final class NativeTouch {
         queue.add(words);
     }
 
+    public synchronized void goToSwitcher() {
+        queue.clear();
+        slots = new TouchSlots();
+        var words = new int[TouchSlots.MAX + 1];
+        words[0] = 6;
+        queue.add(words);
+        tick = true;
+        notify();
+    }
+
     public synchronized boolean isActive() {
         if (!queue.isEmpty()) return true;
         for (int i = 0; i < TouchSlots.MAX; ++i) {
