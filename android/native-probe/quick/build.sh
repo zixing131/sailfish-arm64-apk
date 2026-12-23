@@ -36,6 +36,8 @@ if [[ -f $kit/desktop.zip ]]; then
     "${cxx[@]}" -shared -Wl,-z,defs -pthread "$source_dir/contacts-ipc.cpp" -o "$kit/lib/libsfoscontacts.so"
     "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -fPIC -shared -pthread -Wl,-z,max-page-size=16384 \
         "$source_dir/sfosfs.c" -ldl -o "$kit/lib/libsfosfs.so"
+    "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -fPIC -shared -Wl,-z,max-page-size=16384,-soname,libhybris-common.so.1 \
+        "$source_dir/sfoshybris.c" -o "$kit/lib/libhybris-common.so.1"
     "${cxx[@]}" -shared -Wl,-z,defs -pthread "$source_dir/fastcomp.cpp" \
         -l:libQt5Quick.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -l:libEGL.so.1 -l:libGLESv2.so.2 -ldl -o "$kit/lib/libsfoscomp.so"
     "${cxx[@]}" -pie -I"$qt/QtNetwork" -I"$qt/QtDBus" "$source_dir/bluez-test.cpp" \

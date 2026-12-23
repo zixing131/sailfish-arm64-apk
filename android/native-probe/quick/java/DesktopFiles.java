@@ -560,15 +560,34 @@ final class DesktopFiles {
                     if (!Files.isDirectory(srcSub, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                     String dn = srcSub.getFileName().toString();
                     if (dn.equals(".build-id") || dn.equals("pkgconfig") || dn.equals("cmake")) continue;
+                    boolean privateLibDir = !(dn.equals("qt5") || dn.equals("gstreamer-1.0") || dn.equals("maliit")
+                            || dn.equals("python3.11") || dn.equals("gio") || dn.equals("gdk-pixbuf-2.0")
+                            || dn.equals("girepository-1.0") || dn.equals("mozembedlite") || dn.equals("systemd")
+                            || dn.startsWith("xulrunner"));
                     try (var walk = Files.walk(srcSub)) {
                         for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
                             if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                             Path rel = srcLib.relativize(src);
                             Path dst = root.resolve("usr/lib64").resolve(rel);
-                            if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                            ensureRealDir(root, dst.getParent());
-                            if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
-                            else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                            if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                                ensureRealDir(root, dst.getParent());
+                                if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                                else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                            }
+                            if (privateLibDir) {
+                                String fn = src.getFileName().toString();
+                                if (fn.contains(".so")) {
+                                    Path appLibDst = dstLib.resolve(fn);
+                                    Files.deleteIfExists(appLibDst);
+                                    if (java.io.File.separatorChar == '/') Files.createSymbolicLink(appLibDst, src);
+                                    else Files.copy(src, appLibDst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                                    Path top = root.resolve(fn);
+                                    if (!Files.exists(top, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                            && java.io.File.separatorChar == '/') {
+                                        Files.createSymbolicLink(top, src);
+                                    }
+                                }
+                            }
                         }
                     }
                 }

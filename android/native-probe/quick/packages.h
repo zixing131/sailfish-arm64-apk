@@ -712,7 +712,9 @@ class InstalledApps final : public QDBusVirtualObject {
             "maliit-framework-wayland", "voicecall-qt5", "qtcontacts-sqlite-qt5",
             "qt5-qtdeclarative-import-qtquick2plugin", "qt5-qtdeclarative-import-localstorageplugin", "qt5-plugin-sqldriver-sqlite",
             "oneshot", "shadow-utils", "systemd", "coreutils", "glibc", "sailfish-version", "dconf", "ca-certificates",
-            "zlib", "glib2", "freetype", "mesa-", "libxml2", "sqlite", "openssl"
+            "zlib", "glib2", "freetype", "mesa-", "libxml2", "sqlite", "openssl",
+            "libfribidi.so", "libharfbuzz.so", "libgraphite2.so", "fribidi", "harfbuzz", "graphite2",
+            "droidmedia", "libhybris-", "pulseaudio"
         };
         for (const auto &p : prefixes) if (req.startsWith(p)) return true;
         if (req.startsWith("lib") && req.contains(".so")) {
@@ -1087,6 +1089,7 @@ class InstalledApps final : public QDBusVirtualObject {
             const bool isLibexec = rel.startsWith("usr/libexec/");
             const bool isLib = rel.startsWith("usr/lib64/") || rel.startsWith("usr/lib/");
             bool isElf = false;
+            bool skipEntry = false;
             QFile out(dstPath);
             if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
                 err = "Write failed: " + rel;
@@ -1105,8 +1108,23 @@ class InstalledApps final : public QDBusVirtualObject {
                     if ((isBin || isLibexec || isLib) && isElf) {
                         const int mach = int(b[18]) | (int(b[19]) << 8);
                         if (b[4] != 2 || b[5] != 1 || mach != 183) {
-                            err = "Non-ARM64 ELF: " + rel;
-                            return false;
+                            if (isBin) {
+                                out.close();
+                                QFile::remove(dstPath);
+                                err = "Non-ARM64 ELF: " + rel;
+                                return false;
+                            }
+                            // Skip auxiliary non-ARM64 ELFs (e.g. 32-bit droid-hybris Android shims in aarch64 RPMs).
+                            fprintf(stderr, "SFOS_SKIP_NON_ARM64_ELF=%s\n", qPrintable(rel));
+                            out.close();
+                            QFile::remove(dstPath);
+                            rem -= qint64(want);
+                            if (rem + dataPad > 0 && !skipExactFd(fd, rem + dataPad, chunk.data(), size_t(chunk.size()), total)) {
+                                err = "Truncated CPIO data";
+                                return false;
+                            }
+                            skipEntry = true;
+                            break;
                         }
                     }
                 }
@@ -1116,6 +1134,7 @@ class InstalledApps final : public QDBusVirtualObject {
                 }
                 rem -= qint64(want);
             }
+            if (skipEntry) continue;
             out.close();
             if (dataPad > 0 && !skipExactFd(fd, dataPad, chunk.data(), size_t(chunk.size()), total)) {
                 err = "Truncated CPIO padding";
@@ -1721,9 +1740,14 @@ class InstalledApps final : public QDBusVirtualObject {
                     }
                     if (privateLibDir) {
                         const QString fn = QFileInfo(src).fileName();
-                        if (fn.contains(".so") && !QFileInfo::exists(work + "/" + fn)) {
-                            QFile::remove(work + "/" + fn);
-                            ::symlink(src.toUtf8().constData(), (work + "/" + fn).toUtf8().constData());
+                        if (fn.contains(".so")) {
+                            const QString appLibDst = dstLib + "/" + fn;
+                            QFile::remove(appLibDst);
+                            ::symlink(src.toUtf8().constData(), appLibDst.toUtf8().constData());
+                            if (!QFileInfo::exists(work + "/" + fn)) {
+                                QFile::remove(work + "/" + fn);
+                                ::symlink(src.toUtf8().constData(), (work + "/" + fn).toUtf8().constData());
+                            }
                         }
                     }
                 }

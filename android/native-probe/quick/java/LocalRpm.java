@@ -588,6 +588,7 @@ final class LocalRpm {
             boolean isLibexec = rel.startsWith("usr/libexec/");
             boolean isLib = rel.startsWith("usr/lib64/") || rel.startsWith("usr/lib/");
             boolean isElf = false;
+            boolean skipEntry = false;
             try (var out = Files.newOutputStream(target, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
                 long rem = size;
                 boolean firstChunk = true;
@@ -600,13 +601,24 @@ final class LocalRpm {
                                 && buf[2] == 'L' && buf[3] == 'F';
                         if ((isBin || isLibexec || isLib) && isElf) {
                             int machine = (buf[18] & 0xff) | ((buf[19] & 0xff) << 8);
-                            if (buf[4] != 2 || buf[5] != 1 || machine != 183)
-                                throw new IOException("RPM 包含非 ARM64 可执行文件: " + rel);
+                            if (buf[4] != 2 || buf[5] != 1 || machine != 183) {
+                                if (isBin)
+                                    throw new IOException("RPM 包含非 ARM64 可执行文件: " + rel);
+                                // Skip auxiliary non-ARM64 ELFs (e.g. 32-bit droid-hybris shims in aarch64 RPMs).
+                                rem -= want;
+                                if (rem + dataPad > 0) skipExact(cpio, rem + dataPad, buf, total);
+                                skipEntry = true;
+                                break;
+                            }
                         }
                     }
                     out.write(buf, 0, want);
                     rem -= want;
                 }
+            }
+            if (skipEntry) {
+                Files.deleteIfExists(target);
+                continue;
             }
             if (dataPad > 0) skipExact(cpio, dataPad, buf, total);
             if (isBin || isLibexec || isLib || (mode & 0111) != 0) target.toFile().setExecutable(true, false);

@@ -125,7 +125,16 @@ final class HostNetwork implements AutoCloseable {
         var trustLink = anchors.resolve("android.pem");
         if (!Files.exists(trustLink, java.nio.file.LinkOption.NOFOLLOW_LINKS))
             Files.createSymbolicLink(trustLink, ca.toPath());
+        var pkiCerts = Files.createDirectories(work.toPath().resolve("etc/pki/tls/certs"));
+        var pkiBundle = pkiCerts.resolve("ca-bundle.crt");
+        if (!Files.exists(pkiBundle, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            Files.createSymbolicLink(pkiBundle, ca.toPath());
+        var sslCerts = Files.createDirectories(work.toPath().resolve("etc/ssl/certs"));
+        var sslBundle = sslCerts.resolve("ca-certificates.crt");
+        if (!Files.exists(sslBundle, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            Files.createSymbolicLink(sslBundle, ca.toPath());
         env.put("SSL_CERT_FILE", ca.getPath());
+        env.put("CURL_CA_BUNDLE", ca.getPath());
         String path = new File(work, "resolver").getPath();
         try {
             bound.bind(new LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM));

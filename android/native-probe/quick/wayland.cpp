@@ -1527,6 +1527,81 @@ QStringList elfNeededSonames(const QString &filePath) {
     return needed;
 }
 
+QStringList elfRunpathDirs(const QString &filePath, const QDir &workDir) {
+    QStringList dirs;
+    QFile f(filePath);
+    if (!f.open(QIODevice::ReadOnly)) return dirs;
+    Elf64_Ehdr eh{};
+    if (f.read(reinterpret_cast<char *>(&eh), sizeof(eh)) != qint64(sizeof(eh))) return dirs;
+    if (std::memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != ELFCLASS64
+            || eh.e_ident[EI_DATA] != ELFDATA2LSB || eh.e_phentsize != sizeof(Elf64_Phdr)
+            || eh.e_phnum == 0 || eh.e_phnum > 128) return dirs;
+    if (!f.seek(qint64(eh.e_phoff))) return dirs;
+    QVector<Elf64_Phdr> phdrs(eh.e_phnum);
+    const qint64 phBytes = qint64(eh.e_phnum) * qint64(sizeof(Elf64_Phdr));
+    if (f.read(reinterpret_cast<char *>(phdrs.data()), phBytes) != phBytes) return dirs;
+    Elf64_Phdr dynPh{};
+    bool hasDyn = false;
+    for (const auto &ph : phdrs) {
+        if (ph.p_type == PT_DYNAMIC) { dynPh = ph; hasDyn = true; break; }
+    }
+    if (!hasDyn || dynPh.p_filesz < sizeof(Elf64_Dyn) || dynPh.p_filesz > 4 * 1024 * 1024) return dirs;
+    if (!f.seek(qint64(dynPh.p_offset))) return dirs;
+    const int dynCount = int(dynPh.p_filesz / sizeof(Elf64_Dyn));
+    QVector<Elf64_Dyn> dyns(dynCount);
+    if (f.read(reinterpret_cast<char *>(dyns.data()), qint64(dynCount) * qint64(sizeof(Elf64_Dyn)))
+            != qint64(dynCount) * qint64(sizeof(Elf64_Dyn))) return dirs;
+    Elf64_Addr strtabVaddr = 0;
+    quint64 strtabSize = 0;
+    QVector<quint64> rpOffs;
+    for (const auto &d : dyns) {
+        if (d.d_tag == DT_NULL) break;
+        if (d.d_tag == DT_STRTAB) strtabVaddr = d.d_un.d_ptr;
+        else if (d.d_tag == DT_STRSZ) strtabSize = d.d_un.d_val;
+        else if (d.d_tag == DT_RPATH || d.d_tag == DT_RUNPATH) rpOffs.append(d.d_un.d_val);
+    }
+    if (!strtabVaddr || rpOffs.isEmpty()) return dirs;
+    qint64 strOff = -1;
+    quint64 maxAvail = 0;
+    for (const auto &ph : phdrs) {
+        if (ph.p_type == PT_LOAD && strtabVaddr >= ph.p_vaddr && strtabVaddr < ph.p_vaddr + ph.p_filesz) {
+            strOff = qint64(ph.p_offset + (strtabVaddr - ph.p_vaddr));
+            maxAvail = ph.p_filesz - (strtabVaddr - ph.p_vaddr);
+            break;
+        }
+    }
+    if (strOff < 0) return dirs;
+    const quint64 toRead = qMin<quint64>(strtabSize ? qMin(strtabSize, maxAvail) : maxAvail, 4 * 1024 * 1024);
+    if (toRead == 0 || !f.seek(strOff)) return dirs;
+    const QByteArray strtab = f.read(qint64(toRead));
+    const QString canonBin = QFileInfo(filePath).canonicalFilePath();
+    const QString originDir = QFileInfo(canonBin.isEmpty() ? filePath : canonBin).absolutePath();
+    for (quint64 off : rpOffs) {
+        if (off >= quint64(strtab.size())) continue;
+        const int end = strtab.indexOf('\0', int(off));
+        if (end <= int(off)) continue;
+        const QString val = QString::fromLatin1(strtab.constData() + off, end - int(off));
+        for (QString item : val.split(':', QString::SkipEmptyParts)) {
+            item = item.trimmed();
+            if (item.isEmpty()) continue;
+            if (item.contains("$ORIGIN") || item.contains("${ORIGIN}")) {
+                item.replace("${ORIGIN}", originDir);
+                item.replace("$ORIGIN", originDir);
+                const QString clean = QDir::cleanPath(item);
+                if (QDir(clean).exists() && !dirs.contains(clean)) dirs.append(clean);
+                continue;
+            }
+            if (item.startsWith("/usr/") || item.startsWith("/opt/") || item.startsWith("/lib64/") || item.startsWith("/lib/")) {
+                QString mapped = QDir::cleanPath(workDir.absoluteFilePath(item.mid(1)));
+                if (!QDir(mapped).exists() && (item.startsWith("/lib64/") || item.startsWith("/lib/")))
+                    mapped = QDir::cleanPath(workDir.absoluteFilePath("usr" + item));
+                if (QDir(mapped).exists() && !dirs.contains(mapped)) dirs.append(mapped);
+            }
+        }
+    }
+    return dirs;
+}
+
 QStringList scanElfMissingLibs(const QString &absBin, const QProcessEnvironment &env) {
     QStringList searchDirs = env.value("LD_LIBRARY_PATH").split(':', QString::SkipEmptyParts);
     const QString cwd = QDir::currentPath();
@@ -1863,22 +1938,53 @@ void Session::launch(QProcess &process, const QString &binary) {
     }
     if (binary == "jolla-gallery" && env.contains("SFOS_DEVICE_TESTS"))
         env.insert("HOME", dir.absoluteFilePath("gallery-test"));
-    if (dir.exists("local-libs/" + binary))
-        env.insert("LD_LIBRARY_PATH", env.value("LD_LIBRARY_PATH") + ":" + dir.absoluteFilePath("local-libs/" + binary));
-    if (dir.exists("usr/share/" + binary + "/lib"))
-        env.insert("LD_LIBRARY_PATH", env.value("LD_LIBRARY_PATH") + ":" + dir.absoluteFilePath("usr/share/" + binary + "/lib"));
+    {
+        const QStringList rpathDirs = elfRunpathDirs(dir.absoluteFilePath(binary), dir);
+        QStringList ldParts;
+        const QString gpuDir = dir.absoluteFilePath("gpu");
+        const QStringList curLd = env.value("LD_LIBRARY_PATH").split(':', QString::SkipEmptyParts);
+        if (curLd.contains(gpuDir)) ldParts.append(gpuDir);
+        // Relocated ELF DT_RPATH/DT_RUNPATH dirs (e.g. /usr/lib64/<app>) take precedence over session work root
+        // while keeping gpu/ first so Turnip/PanVK/ANGLE libEGL/libGLESv2 always win.
+        for (const QString &rp : rpathDirs) {
+            if (!ldParts.contains(rp)) ldParts.append(rp);
+        }
+        if (!rpathDirs.isEmpty()) {
+            fprintf(stderr, "SFOS_APP_RPATH=%s dirs=%s\n", qPrintable(binary), qPrintable(rpathDirs.join(",")));
+        }
+        for (const QString &p : curLd) {
+            if (!ldParts.contains(p)) ldParts.append(p);
+        }
+        if (dir.exists("local-libs/" + binary)) {
+            const QString p = dir.absoluteFilePath("local-libs/" + binary);
+            if (!ldParts.contains(p)) ldParts.append(p);
+        }
+        if (dir.exists("usr/share/" + binary + "/lib")) {
+            const QString p = dir.absoluteFilePath("usr/share/" + binary + "/lib");
+            if (!ldParts.contains(p)) ldParts.append(p);
+        }
+        if (!ldParts.isEmpty()) env.insert("LD_LIBRARY_PATH", ldParts.join(':'));
+    }
     if (dir.exists("libsfosfs.so") && !env.contains("LD_PRELOAD"))
         env.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
     if (binary == "harbour-musicfox" && dir.exists("usr/libexec/musicfox-daemon"))
         env.insert("MUSICFOX_DAEMON", dir.absoluteFilePath("usr/libexec/musicfox-daemon"));
     if (binary == "organicmaps" && dir.exists("usr/share/organicmaps/data"))
         env.insert("MWM_RESOURCES_DIR", dir.absoluteFilePath("usr/share/organicmaps/data"));
+    // Apps embedding libmpv / Sailfish droidmedia (e.g. hongguo-native, silisili-native) share one
+    // persistent offscreen GL video texture across Main, Cover, and PiP windows. Force their built-in
+    // libmpv software-decode GL pipeline and Qt's basic scenegraph loop so concurrent per-window
+    // QSGRenderThreads never race on ANGLE Vulkan's ImageHelper shared texture updates.
+    const bool usesMpv = (binary == "io.github.hongguo.native" || binary == "cn.silisili.native"
+                          || elfNeededSonames(dir.absoluteFilePath(binary)).contains("libmpv.so.2"));
+    if (usesMpv) {
+        env.insert("SILISILI_NATIVE_TEST_SOFTWARE_VIDEO", "1");
+    }
     // Allow Sailfish GPU apps to run QML + Vulkan rendering in parallel on Qt's threaded render loop.
-    // Sailfish Browser and Sailfish.WebView apps also run on ANGLE + Turnip/PanVK hardware WebRender
-    // (Gecko runs WebRender on its own dedicated Renderer thread) while keeping Qt's basic scenegraph
-    // loop so QMozOpenGLWebPage offscreen texture presentation stays thread-safe and smooth (~110+ FPS).
+    // Sailfish Browser, Sailfish.WebView, and libmpv shared-texture apps keep Qt's basic scenegraph
+    // loop so offscreen GL texture sharing across main/cover/PiP windows stays thread-safe in ANGLE.
     // Always keep QSG_FIXED_ANIMATION_STEP=1 so QSGAnimationDriver stays in wall-clock TimerMode.
-    if (env.value("SFOS_GPU") == "1" && !webApp) {
+    if (env.value("SFOS_GPU") == "1" && !webApp && !usesMpv) {
         env.insert("QSG_RENDER_LOOP", "threaded");
     } else {
         env.insert("QSG_RENDER_LOOP", "basic");

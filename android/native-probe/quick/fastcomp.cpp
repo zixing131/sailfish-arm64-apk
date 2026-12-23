@@ -12,12 +12,14 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <ucontext.h>
 #include <unistd.h>
 #include <atomic>
 #include <cstdio>
@@ -964,6 +966,80 @@ public:
     bool hasAlphaChannel() const override { return alpha; }
     bool hasMipmaps() const override { return false; }
 
+    void uploadNow() {
+        if (pending.isNull()) return;
+        auto &p = pool();
+        p.initForCurrentContext();
+        if (!slot) {
+            slot = p.acquire(sz.width(), sz.height());
+            if (!slot) {
+                pending = QImage();
+                return;
+            }
+        }
+        GLint prevTex = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+        glBindTexture(GL_TEXTURE_2D, slot->tex);
+
+        auto &d = direct();
+        const int w = sz.width();
+        const int h = sz.height();
+        const int stride = w * 4;
+
+        // Seed direct slot 0 on the setup frame so Direct Scanout can engage immediately on the next commit.
+        if (d.base && d.eligible.load(std::memory_order_acquire)
+                && !d.hasAppFrame.load(std::memory_order_relaxed)
+                && w == d.screenW && h == d.screenH) {
+            int st = 0, sb = 0;
+            d.resetDirtyAll();
+            d.writeAppFrame(0, pending.constBits(), w, h, st, sb);
+            d.lastWrittenSlot.store(0, std::memory_order_release);
+            d.hasAppFrame.store(true, std::memory_order_release);
+        }
+
+        const unsigned char *src = pending.constBits();
+        int first = 0, end = h;
+        const bool bypassShadow = slot->fullStreak >= 2 && (slot->fullStreak % 60) != 0;
+        if (!bypassShadow && !slot->dirtyFull && slot->shadow.size() == size_t(stride) * size_t(h)) {
+            unsigned char *sh = slot->shadow.data();
+            while (first < end && std::memcmp(sh + size_t(first) * stride, src + size_t(first) * stride, stride) == 0)
+                ++first;
+            if (first < end) {
+                while (end > first + 1 && std::memcmp(sh + size_t(end - 1) * stride, src + size_t(end - 1) * stride, stride) == 0)
+                    --end;
+            }
+        }
+        if (first < end) {
+            const int rows = end - first;
+            const size_t offset = size_t(first) * stride;
+            const size_t bytes = size_t(rows) * stride;
+            if (rows >= (h * 3) / 4) {
+                ++slot->fullStreak;
+                if (slot->fullStreak >= 2 && (slot->fullStreak % 60) != 0) {
+                    slot->dirtyFull = true;
+                } else {
+                    if (slot->shadow.size() == size_t(stride) * size_t(h))
+                        std::memcpy(slot->shadow.data() + offset, src + offset, bytes);
+                    slot->dirtyFull = false;
+                }
+            } else {
+                slot->fullStreak = 0;
+                if (slot->shadow.size() == size_t(stride) * size_t(h))
+                    std::memcpy(slot->shadow.data() + offset, src + offset, bytes);
+                slot->dirtyFull = false;
+            }
+            p.uploadBuffer(slot, src, w, h, first, rows);
+        } else {
+            slot->fullStreak = 0;
+        }
+        if (d.base && w == d.screenW && h == d.screenH) {
+            d.needsSyncFromDirect.store(false, std::memory_order_release);
+        }
+        releaseShmBufferEarly(src);
+        pending = QImage();
+        glBindTexture(GL_TEXTURE_2D, GLuint(prevTex));
+    }
+
     void bind() override {
         if (__builtin_expect(g_skipFrame != 0, 0)) {
             return;
@@ -980,20 +1056,6 @@ public:
         auto &d = direct();
         const int w = sz.width();
         const int h = sz.height();
-        const int stride = w * 4;
-
-        // Seed direct slot 0 on the setup frame so Direct Scanout can engage immediately on the next commit.
-        // Background capture is performed cleanly offscreen by DirectScanoutController via QQuickItem::grabToImage
-        // on ApplicationBackground alone (never glReadPixels on FBO 0, which can capture stale app/home frames).
-        if (d.base && d.eligible.load(std::memory_order_acquire)
-                && !d.hasAppFrame.load(std::memory_order_relaxed)
-                && !pending.isNull() && w == d.screenW && h == d.screenH) {
-            int st = 0, sb = 0;
-            d.resetDirtyAll();
-            d.writeAppFrame(0, pending.constBits(), w, h, st, sb);
-            d.lastWrittenSlot.store(0, std::memory_order_release);
-            d.hasAppFrame.store(true, std::memory_order_release);
-        }
 
         // If exiting Direct Scanout while the app did not submit a fresh frame, sync the latest
         // direct-scanout pixels back into Lipstick's texture so edge-swipes/overlays never flicker.
@@ -1010,49 +1072,52 @@ public:
         }
 
         if (!pending.isNull()) {
-            const unsigned char *src = pending.constBits();
-            int first = 0, end = h;
-            const bool bypassShadow = slot->fullStreak >= 2 && (slot->fullStreak % 60) != 0;
-            if (!bypassShadow && !slot->dirtyFull && slot->shadow.size() == size_t(stride) * size_t(h)) {
-                unsigned char *sh = slot->shadow.data();
-                while (first < end && std::memcmp(sh + size_t(first) * stride, src + size_t(first) * stride, stride) == 0)
-                    ++first;
-                if (first < end) {
-                    while (end > first + 1 && std::memcmp(sh + size_t(end - 1) * stride, src + size_t(end - 1) * stride, stride) == 0)
-                        --end;
-                }
-            }
-            if (first < end) {
-                const int rows = end - first;
-                const size_t offset = size_t(first) * stride;
-                const size_t bytes = size_t(rows) * stride;
-                if (rows >= (h * 3) / 4) {
-                    ++slot->fullStreak;
-                    if (slot->fullStreak >= 2 && (slot->fullStreak % 60) != 0) {
-                        slot->dirtyFull = true;
-                    } else {
-                        if (slot->shadow.size() == size_t(stride) * size_t(h))
-                            std::memcpy(slot->shadow.data() + offset, src + offset, bytes);
-                        slot->dirtyFull = false;
-                    }
-                } else {
-                    slot->fullStreak = 0;
-                    if (slot->shadow.size() == size_t(stride) * size_t(h))
-                        std::memcpy(slot->shadow.data() + offset, src + offset, bytes);
-                    slot->dirtyFull = false;
-                }
-                p.uploadBuffer(slot, src, w, h, first, rows);
-            } else {
-                slot->fullStreak = 0;
-            }
-            if (d.base && w == d.screenW && h == d.screenH) {
-                d.needsSyncFromDirect.store(false, std::memory_order_release);
-            }
-            releaseShmBufferEarly(src);
-            pending = QImage();
+            uploadNow();
+            glBindTexture(GL_TEXTURE_2D, slot->tex);
         }
     }
 };
+
+static void sfos_comp_crash_handler(int sig, siginfo_t *si, void *uctx) {
+    auto *uc = static_cast<ucontext_t *>(uctx);
+    const unsigned long pc = uc ? static_cast<unsigned long>(uc->uc_mcontext.pc) : 0;
+    const unsigned long lr = uc ? static_cast<unsigned long>(uc->uc_mcontext.regs[30]) : 0;
+    unsigned long fp = uc ? static_cast<unsigned long>(uc->uc_mcontext.regs[29]) : 0;
+    const unsigned long addr = si ? reinterpret_cast<unsigned long>(si->si_addr) : 0;
+    Dl_info ip{}, il{};
+    dladdr(reinterpret_cast<void *>(pc), &ip);
+    dladdr(reinterpret_cast<void *>(lr), &il);
+    fprintf(stderr, "SFOS_COMP_CRASH sig=%d addr=0x%lx pc=0x%lx(%s+0x%lx %s) lr=0x%lx(%s+0x%lx %s)\n",
+            sig, addr,
+            pc, ip.dli_fname ? ip.dli_fname : "?", ip.dli_fbase ? (pc - reinterpret_cast<unsigned long>(ip.dli_fbase)) : 0UL, ip.dli_sname ? ip.dli_sname : "",
+            lr, il.dli_fname ? il.dli_fname : "?", il.dli_fbase ? (lr - reinterpret_cast<unsigned long>(il.dli_fbase)) : 0UL, il.dli_sname ? il.dli_sname : "");
+    for (int depth = 0; depth < 8 && fp && (fp & 7UL) == 0; ++depth) {
+        auto *frame = reinterpret_cast<unsigned long *>(fp);
+        const unsigned long next_fp = frame[0];
+        const unsigned long ret_pc = frame[1];
+        if (!ret_pc) break;
+        Dl_info di{};
+        dladdr(reinterpret_cast<void *>(ret_pc), &di);
+        fprintf(stderr, "SFOS_COMP_BT#%d pc=0x%lx(%s+0x%lx %s)\n", depth, ret_pc,
+                di.dli_fname ? di.dli_fname : "?", di.dli_fbase ? (ret_pc - reinterpret_cast<unsigned long>(di.dli_fbase)) : 0UL,
+                di.dli_sname ? di.dli_sname : "");
+        if (next_fp <= fp || next_fp - fp > (1UL << 20)) break;
+        fp = next_fp;
+    }
+    fflush(stderr);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+__attribute__((constructor))
+static void sfos_comp_install_crash_handler() {
+    struct sigaction sa{};
+    sa.sa_sigaction = sfos_comp_crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGBUS, &sa, nullptr);
+    sigaction(SIGABRT, &sa, nullptr);
+}
 
 } // namespace
 
@@ -1291,6 +1356,28 @@ uint32_t wl_shm_buffer_get_format(void *buffer) {
     return fmt == 1 ? 0 : fmt;
 }
 
+// Guard upstream Sailfish Lipstick bug: WindowPixmapItem::handleWindowSizeChanged() dereferences
+// QPointer<LipstickCompositorWindow> m_item at offset +0x20/+0x28 without checking whether m_item
+// became null when a multi-window client (e.g. main + cover + PiP) closes or exits mid-signal.
+void _ZN16WindowPixmapItem23handleWindowSizeChangedEv(void *self) {
+    if (!self) return;
+    auto *base = static_cast<const char *>(self);
+    const void *weakData = *reinterpret_cast<void *const *>(base + 0x20);
+    if (!weakData) return;
+    const int strongRef = *reinterpret_cast<const int *>(static_cast<const char *>(weakData) + 4);
+    if (strongRef <= 0) return;
+    const void *item = *reinterpret_cast<void *const *>(base + 0x28);
+    if (!item) return;
+    static void *(*real_surface)(const void *) = nullptr;
+    if (!real_surface)
+        real_surface = reinterpret_cast<void *(*)(const void *)>(dlsym(RTLD_DEFAULT, "_ZNK19QWaylandSurfaceView7surfaceEv"));
+    if (real_surface && !real_surface(static_cast<const char *>(item) + 0x20)) return;
+    static void (*real_fn)(void *) = nullptr;
+    if (!real_fn)
+        real_fn = reinterpret_cast<void (*)(void *)>(dlsym(RTLD_NEXT, "_ZN16WindowPixmapItem23handleWindowSizeChangedEv"));
+    if (real_fn) real_fn(self);
+}
+
 // Fast-path Wayland wl_shm surface textures in Lipstick: either direct-scanout into shared ring
 // (0.6 ms copy, 0 ms Turnip GPU) or pooled GL_RGBA8+swizzle PBO upload for normal compositing.
 QSGTexture *_ZNK12QQuickWindow22createTextureFromImageERK6QImage(const void *self, const QImage &image) {
@@ -1321,8 +1408,13 @@ QSGTexture *_ZNK12QQuickWindow22createTextureFromImageERK6QImage(const void *sel
         auto &p = pool();
         if (QOpenGLContext::currentContext()) {
             p.initForCurrentContext();
-            if (p.es3SwizzleOk || p.bgraOk)
-                return new FastWaylandTexture(image, fmt != QImage::Format_RGB32);
+            if (p.es3SwizzleOk || p.bgraOk) {
+                // Upload immediately while the Wayland/GUI thread is blocked in Qt's scenegraph sync barrier
+                // so a crashing client cannot munmap its wl_shm_pool before bind() reads image.constBits().
+                auto *tex = new FastWaylandTexture(image, fmt != QImage::Format_RGB32);
+                tex->uploadNow();
+                return tex;
+            }
         }
     }
     return real_fn(self, image);

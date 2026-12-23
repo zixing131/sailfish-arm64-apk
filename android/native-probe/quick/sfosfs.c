@@ -10,12 +10,14 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 static char g_root[PATH_MAX];
@@ -58,9 +60,47 @@ static void init_root(void) {
     }
 }
 
+static void sfos_crash_handler(int sig, siginfo_t *si, void *uctx) {
+    ucontext_t *uc = (ucontext_t *)uctx;
+    unsigned long pc = uc ? (unsigned long)uc->uc_mcontext.pc : 0;
+    unsigned long lr = uc ? (unsigned long)uc->uc_mcontext.regs[30] : 0;
+    unsigned long fp = uc ? (unsigned long)uc->uc_mcontext.regs[29] : 0;
+    unsigned long addr = si ? (unsigned long)si->si_addr : 0;
+    Dl_info ip = {0}, il = {0};
+    dladdr((void *)pc, &ip);
+    dladdr((void *)lr, &il);
+    fprintf(stderr, "SFOS_APP_CRASH sig=%d addr=0x%lx pc=0x%lx(%s+0x%lx %s) lr=0x%lx(%s+0x%lx %s)\n",
+            sig, addr,
+            pc, ip.dli_fname ? ip.dli_fname : "?", ip.dli_fbase ? (pc - (unsigned long)ip.dli_fbase) : 0UL, ip.dli_sname ? ip.dli_sname : "",
+            lr, il.dli_fname ? il.dli_fname : "?", il.dli_fbase ? (lr - (unsigned long)il.dli_fbase) : 0UL, il.dli_sname ? il.dli_sname : "");
+    for (int depth = 0; depth < 8 && fp && (fp & 7UL) == 0; ++depth) {
+        unsigned long *frame = (unsigned long *)fp;
+        unsigned long next_fp = frame[0];
+        unsigned long ret_pc = frame[1];
+        if (!ret_pc) break;
+        Dl_info di = {0};
+        dladdr((void *)ret_pc, &di);
+        fprintf(stderr, "SFOS_APP_BT#%d pc=0x%lx(%s+0x%lx %s)\n", depth, ret_pc,
+                di.dli_fname ? di.dli_fname : "?", di.dli_fbase ? (ret_pc - (unsigned long)di.dli_fbase) : 0UL,
+                di.dli_sname ? di.dli_sname : "");
+        if (next_fp <= fp || next_fp - fp > (1UL << 20)) break;
+        fp = next_fp;
+    }
+    fflush(stderr);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
 __attribute__((constructor))
 static void sfosfs_ctor(void) {
     init_root();
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = sfos_crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
 }
 
 static int raw_access(const char *path, int mode) {
@@ -94,8 +134,10 @@ static const char *map_path(const char *path, char *buf, size_t sz) {
             return (n > 0 && (size_t)n < sz) ? buf : path;
         }
     }
-    if (path[1] != 'u' && path[1] != 'e' && path[1] != 'd' && path[1] != 'v' && path[1] != 'o') return path;
-    if (path[1] == 'o') {
+    if (path[1] != 'u' && path[1] != 'e' && path[1] != 'd' && path[1] != 'v' && path[1] != 'o' && path[1] != 't') return path;
+    if (path[1] == 't') {
+        if (strcmp(path, "/tmp") != 0 && strncmp(path, "/tmp/", 5) != 0) return path;
+    } else if (path[1] == 'o') {
         if (strcmp(path, "/opt") != 0 && strncmp(path, "/opt/", 5) != 0) return path;
     } else if (path[1] == 'v') {
         if (strncmp(path, "/var/cache/ssu/", 15) != 0
@@ -144,10 +186,16 @@ static const char *map_path(const char *path, char *buf, size_t sz) {
             return path;
         }
     } else {
+        if (strcmp(path, "/etc/sailfish-release") == 0) {
+            int n = snprintf(buf, sz, "%s/etc/os-release", g_root);
+            return (n > 0 && (size_t)n < sz) ? buf : path;
+        }
         if (strncmp(path, "/etc/ssu/", 9) != 0
                 && strncmp(path, "/etc/zypp/", 10) != 0
                 && strncmp(path, "/etc/dbus-1/", 12) != 0
                 && strncmp(path, "/etc/location/", 14) != 0
+                && strncmp(path, "/etc/pki/", 9) != 0
+                && strncmp(path, "/etc/ssl/", 9) != 0
                 && strcmp(path, "/etc/locale.conf") != 0
                 && strcmp(path, "/etc/hw-release") != 0
                 && strcmp(path, "/etc/os-release") != 0
@@ -368,6 +416,20 @@ int rename(const char *oldpath, const char *newpath) {
     if (!real_fn) real_fn = dlsym(RTLD_NEXT, "rename");
     char buf1[PATH_MAX], buf2[PATH_MAX];
     return real_fn(map_path(oldpath, buf1, sizeof(buf1)), map_path(newpath, buf2, sizeof(buf2)));
+}
+
+int link(const char *oldpath, const char *newpath) {
+    static int (*real_fn)(const char *, const char *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "link");
+    char buf1[PATH_MAX], buf2[PATH_MAX];
+    return real_fn(map_path(oldpath, buf1, sizeof(buf1)), map_path(newpath, buf2, sizeof(buf2)));
+}
+
+int chmod(const char *path, mode_t mode) {
+    static int (*real_fn)(const char *, mode_t) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "chmod");
+    char buf[PATH_MAX];
+    return real_fn(map_path(path, buf, sizeof(buf)), mode);
 }
 
 static int format_shm_path(const char *name, char *buf, size_t sz) {
