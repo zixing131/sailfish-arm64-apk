@@ -75,7 +75,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (retry != null) retry.setVisibility(locked ? android.view.View.GONE : android.view.View.VISIBLE);
         if (locked) {
             screen.setVisibility(android.view.View.INVISIBLE);
-            status.setText("请先在 Android 设置并解锁安全锁屏，再启动凤尾鱼");
+            status.setText("请先解锁 Android 锁屏，再启动凤尾鱼");
             status.setVisibility(android.view.View.VISIBLE);
         } else if (retry != null) {
             status.setVisibility(android.view.View.GONE);

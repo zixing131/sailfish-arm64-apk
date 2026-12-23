@@ -1,4 +1,4 @@
-/* Streaming gzip/zstd/xz decompressor for Sailfish RPM and repodata payloads, bounded to 96 MiB output. */
+/* Streaming gzip/zstd/xz decompressor for Sailfish RPM and repodata payloads, bounded to 512 MiB output. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,10 +47,14 @@ extern void *gzdopen(int fd, const char *mode);
 extern int gzread(void *file, void *buf, unsigned len);
 extern int gzclose(void *file);
 
-enum { MAX_OUTPUT = 96 * 1024 * 1024, BUF_SIZE = 65536 };
+static const uint64_t MAX_OUTPUT = 512ULL * 1024 * 1024;
+enum { BUF_SIZE = 65536 };
 
 static int write_all(const uint8_t *buf, size_t n, uint64_t *written) {
-    if (*written + n > MAX_OUTPUT) return 0;
+    if (*written + n > MAX_OUTPUT) {
+        fprintf(stderr, "rpmdec: output exceeded %llu bytes\n", (unsigned long long)MAX_OUTPUT);
+        return 0;
+    }
     *written += n;
     return n == 0 || fwrite(buf, 1, n, stdout) == n;
 }
@@ -88,7 +92,12 @@ static int run_zstd(void) {
         while (in.pos < in.size) {
             ZSTD_outBuffer out = { outbuf, sizeof(outbuf), 0 };
             last = ZSTD_decompressStream(ds, &out, &in);
-            if (ZSTD_isError(last) || !write_all(outbuf, out.pos, &written)) {
+            if (ZSTD_isError(last)) {
+                fprintf(stderr, "rpmdec: zstd stream error code=%zu written=%llu\n", last, (unsigned long long)written);
+                ZSTD_freeDStream(ds);
+                return 4;
+            }
+            if (!write_all(outbuf, out.pos, &written)) {
                 ZSTD_freeDStream(ds);
                 return 4;
             }
@@ -101,7 +110,7 @@ static int run_zstd(void) {
 static int run_xz(void) {
     lzma_stream strm;
     memset(&strm, 0, sizeof(strm));
-    if (lzma_auto_decoder(&strm, 128ULL * 1024 * 1024, 0x08 /* LZMA_CONCATENATED */) != 0) return 6;
+    if (lzma_auto_decoder(&strm, 256ULL * 1024 * 1024, 0x08 /* LZMA_CONCATENATED */) != 0) return 6;
     uint8_t inbuf[BUF_SIZE], outbuf[BUF_SIZE];
     uint64_t written = 0;
     int action = 0; /* LZMA_RUN */

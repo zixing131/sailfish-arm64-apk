@@ -180,14 +180,14 @@ class InstalledApps final : public QDBusVirtualObject {
 
     struct RepoPkg {
         QString name, version, arch, repo, baseUrl, query, href, summary;
-        QStringList requiresList, providesList;
+        QStringList requiresList, recommendsList, providesList;
         bool useStoreAuth = false;
     };
 
     QMap<QString, QString> packages, pkgToApp, owners;
     QMap<QString, QStringList> installedFiles;
     QMap<QString, RepoPkg> repoByName;
-    QMap<QString, QString> provideToPkg;
+    QMap<QString, QStringList> provideToPkgs;
     QSet<QString> bundledPkgs, sharedPkgs, customReposLoaded;
     QNetworkAccessManager net{this};
     QDBusConnection busConn{QDBusConnection::sessionBus()};
@@ -220,16 +220,33 @@ class InstalledApps final : public QDBusVirtualObject {
              | (quint32(uchar(b[off + 2])) << 8) | quint32(uchar(b[off + 3]));
     }
 
-    QByteArray decompress(const QString &compressor, const QByteArray &data) const {
-        if (compressor == "gzip" && (data.startsWith("<?xml") || data.startsWith("<metadata")))
-            return data;
+    bool decompressToFile(const QString &compressor, const char *data, qint64 len, const QString &outPath) const {
+        if (len <= 0) return false;
+        if (compressor == "gzip" && len >= 5 && (memcmp(data, "<?xml", 5) == 0 || (len >= 9 && memcmp(data, "<metadata", 9) == 0))) {
+            QFile outFile(outPath);
+            if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+            qint64 off = 0;
+            while (off < len) {
+                const qint64 w = outFile.write(data + off, len - off);
+                if (w <= 0) return false;
+                off += w;
+            }
+            return true;
+        }
+        static quint64 decSeq = 0;
         const auto dir = QDir::current();
-        const QString base = cacheDir() + "/dec-" + QString::number(quint64(QDateTime::currentMSecsSinceEpoch()));
-        const QString inPath = base + ".in", outPath = base + ".out";
+        const QString inPath = cacheDir() + "/dec-" + QString::number(quint64(QDateTime::currentMSecsSinceEpoch()))
+                             + "-" + QString::number(++decSeq) + ".in";
         QFile inFile(inPath);
-        if (!inFile.open(QIODevice::WriteOnly | QIODevice::Truncate) || inFile.write(data) != data.size()) {
+        if (!inFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             QFile::remove(inPath);
-            return {};
+            return false;
+        }
+        qint64 off = 0;
+        while (off < len) {
+            const qint64 w = inFile.write(data + off, len - off);
+            if (w <= 0) { inFile.close(); QFile::remove(inPath); return false; }
+            off += w;
         }
         inFile.close();
         QProcess p;
@@ -240,16 +257,29 @@ class InstalledApps final : public QDBusVirtualObject {
         p.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
                 {"--inhibit-cache", dir.absoluteFilePath("rpmdec"), compressor});
         const bool ok = p.waitForStarted(5000)
-                     && (p.state() == QProcess::NotRunning || p.waitForFinished(60000))
-                     && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
-        QByteArray out;
-        if (ok) {
-            QFile outFile(outPath);
-            if (outFile.open(QIODevice::ReadOnly)) out = outFile.readAll();
-        } else {
-            fprintf(stderr, "SFOS_PK_DEC_ERR=comp=%s in=%d exit=%d\n", qPrintable(compressor), data.size(), p.exitCode());
+                     && (p.state() == QProcess::NotRunning || p.waitForFinished(180000))
+                     && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0
+                     && QFileInfo(outPath).size() > 0;
+        if (!ok) {
+            fprintf(stderr, "SFOS_PK_DEC_ERR=comp=%s in=%lld exit=%d out=%lld\n",
+                    qPrintable(compressor), (long long)len, p.exitCode(), (long long)QFileInfo(outPath).size());
+            QFile::remove(outPath);
         }
         QFile::remove(inPath);
+        return ok;
+    }
+
+    QByteArray decompress(const QString &compressor, const QByteArray &data) const {
+        if (compressor == "gzip" && (data.startsWith("<?xml") || data.startsWith("<metadata")))
+            return data;
+        static quint64 memSeq = 0;
+        const QString outPath = cacheDir() + "/dec-mem-" + QString::number(quint64(QDateTime::currentMSecsSinceEpoch()))
+                              + "-" + QString::number(++memSeq) + ".out";
+        QByteArray out;
+        if (decompressToFile(compressor, data.constData(), data.size(), outPath)) {
+            QFile outFile(outPath);
+            if (outFile.open(QIODevice::ReadOnly)) out = outFile.readAll();
+        }
         QFile::remove(outPath);
         return out;
     }
@@ -278,17 +308,69 @@ class InstalledApps final : public QDBusVirtualObject {
         return dir;
     }
 
+    static int rpmVerSegCmp(const QString &a, const QString &b) {
+        int ia = 0, ib = 0;
+        const int na = a.size(), nb = b.size();
+        while (ia < na || ib < nb) {
+            while (ia < na && !a[ia].isLetterOrNumber() && a[ia] != '~') ++ia;
+            while (ib < nb && !b[ib].isLetterOrNumber() && b[ib] != '~') ++ib;
+            if ((ia < na && a[ia] == '~') || (ib < nb && b[ib] == '~')) {
+                if (ia >= na || a[ia] != '~') return 1;
+                if (ib >= nb || b[ib] != '~') return -1;
+                ++ia; ++ib; continue;
+            }
+            if (ia >= na || ib >= nb) break;
+            const bool da = a[ia].isDigit(), db = b[ib].isDigit();
+            if (da != db) return da ? 1 : -1;
+            int sa = ia, sb = ib;
+            if (da) {
+                while (ia < na && a[ia].isDigit()) ++ia;
+                while (ib < nb && b[ib].isDigit()) ++ib;
+                while (sa < ia && a[sa] == '0') ++sa;
+                while (sb < ib && b[sb] == '0') ++sb;
+                if (ia - sa != ib - sb) return (ia - sa > ib - sb) ? 1 : -1;
+                const int c = QStringRef(&a, sa, ia - sa).compare(QStringRef(&b, sb, ib - sb));
+                if (c != 0) return c > 0 ? 1 : -1;
+            } else {
+                while (ia < na && a[ia].isLetter()) ++ia;
+                while (ib < nb && b[ib].isLetter()) ++ib;
+                const int c = QStringRef(&a, sa, ia - sa).compare(QStringRef(&b, sb, ib - sb));
+                if (c != 0) return c > 0 ? 1 : -1;
+            }
+        }
+        if (ia >= na && ib >= nb) return 0;
+        return ia < na ? 1 : -1;
+    }
+
+    static int rpmVerCmp(const QString &a, const QString &b) {
+        const int da = a.lastIndexOf('-'), db = b.lastIndexOf('-');
+        const QString va = da > 0 ? a.left(da) : a, ra = da > 0 ? a.mid(da + 1) : QString();
+        const QString vb = db > 0 ? b.left(db) : b, rb = db > 0 ? b.mid(db + 1) : QString();
+        const int vc = rpmVerSegCmp(va, vb);
+        return vc != 0 ? vc : rpmVerSegCmp(ra, rb);
+    }
+
     void indexPkg(const RepoPkg &pkg) {
-        // Prefer apps/store/custom repos over jolla base repo, and aarch64 over noarch.
+        // Prefer apps/store/custom repos over jolla base repo, aarch64 over noarch, and higher RPM version.
         if (repoByName.contains(pkg.name)) {
             const auto &cur = repoByName[pkg.name];
             if (cur.repo != "jolla" && pkg.repo == "jolla") return;
-            if (cur.arch == "aarch64" && pkg.arch != "aarch64" && cur.repo == pkg.repo) return;
+            if (cur.repo == pkg.repo || (cur.repo != "jolla" && pkg.repo != "jolla")) {
+                if (cur.arch == "aarch64" && pkg.arch != "aarch64") return;
+                if (cur.arch == pkg.arch && rpmVerCmp(pkg.version, cur.version) < 0) return;
+            }
         }
         repoByName[pkg.name] = pkg;
         for (const auto &prov : pkg.providesList) {
-            if (!provideToPkg.contains(prov) || pkg.repo != "jolla")
-                provideToPkg[prov] = pkg.name;
+            auto &list = provideToPkgs[prov];
+            if (list.contains(pkg.name)) continue;
+            if (pkg.repo != "jolla") {
+                int pos = 0;
+                while (pos < list.size() && repoByName.value(list[pos]).repo != "jolla") ++pos;
+                list.insert(pos, pkg.name);
+            } else {
+                list.append(pkg.name);
+            }
         }
     }
 
@@ -333,7 +415,7 @@ class InstalledApps final : public QDBusVirtualObject {
 
     bool loadIndexCache(const QString &repoId, const QString &baseUrl, const QString &query, bool useAuth, bool force) {
         if (force) return false;
-        const QString path = cacheDir() + "/" + repoId + "-index.tsv";
+        const QString path = cacheDir() + "/" + repoId + "-index-v2.tsv";
         QFileInfo fi(path);
         const qint64 maxAge = (repoId == "apps" || repoId == "jolla") ? 86400 : 3600;
         if (!fi.isFile() || fi.size() == 0 || fi.lastModified().secsTo(QDateTime::currentDateTime()) > maxAge)
@@ -345,13 +427,14 @@ class InstalledApps final : public QDBusVirtualObject {
             QString line = QString::fromUtf8(f.readLine());
             while (line.endsWith('\n') || line.endsWith('\r')) line.chop(1);
             const auto cols = line.split('\t');
-            if (cols.size() < 7) continue;
+            if (cols.size() < 8) continue;
             RepoPkg p;
             p.name = cols[0]; p.version = cols[1]; p.arch = cols[2]; p.repo = repoId;
             p.baseUrl = baseUrl; p.query = query; p.href = cols[3]; p.summary = cols[4];
             p.useStoreAuth = useAuth;
             if (!cols[5].isEmpty()) p.requiresList = cols[5].split(',');
             if (!cols[6].isEmpty()) p.providesList = cols[6].split(',');
+            if (!cols[7].isEmpty()) p.recommendsList = cols[7].split(',');
             indexPkg(p);
             ++count;
         }
@@ -374,13 +457,14 @@ class InstalledApps final : public QDBusVirtualObject {
             p.baseUrl = baseUrl;
             p.query = query;
             p.useStoreAuth = useAuth;
-            bool inReq = false, inProv = false;
+            bool inReq = false, inProv = false, inRec = false;
             while (!xr.atEnd()) {
                 const auto tok = xr.readNext();
                 if (tok == QXmlStreamReader::EndElement && xr.name() == "package") break;
                 if (tok == QXmlStreamReader::EndElement) {
                     if (xr.name() == "requires") inReq = false;
                     else if (xr.name() == "provides") inProv = false;
+                    else if (xr.name() == "recommends") inRec = false;
                     continue;
                 }
                 if (tok != QXmlStreamReader::StartElement) continue;
@@ -395,24 +479,28 @@ class InstalledApps final : public QDBusVirtualObject {
                     p.href = xr.attributes().value("href").toString();
                 } else if (tag == "requires") inReq = true;
                 else if (tag == "provides") inProv = true;
-                else if (tag == "entry" && (inReq || inProv)) {
+                else if (tag == "recommends") inRec = true;
+                else if (tag == "entry" && (inReq || inProv || inRec)) {
                     const QString ename = xr.attributes().value("name").toString();
                     if (!ename.isEmpty() && !ename.contains('\t') && !ename.contains(',')) {
                         if (inReq && !ename.startsWith("rpmlib(")) p.requiresList.append(ename);
                         if (inProv) p.providesList.append(ename);
+                        if (inRec && !ename.startsWith("rpmlib(")) p.recommendsList.append(ename);
                     }
                 }
             }
             if ((p.arch == "aarch64" || p.arch == "noarch") && validId(p.name) && !p.href.isEmpty()) {
                 p.requiresList.removeDuplicates();
                 p.providesList.removeDuplicates();
+                p.recommendsList.removeDuplicates();
                 indexPkg(p);
                 cacheOut += (p.name + "\t" + p.version + "\t" + p.arch + "\t" + p.href + "\t" + p.summary + "\t"
-                             + p.requiresList.join(',') + "\t" + p.providesList.join(',') + "\n").toUtf8();
+                             + p.requiresList.join(',') + "\t" + p.providesList.join(',') + "\t"
+                             + p.recommendsList.join(',') + "\n").toUtf8();
                 ++count;
             }
         }
-        QFile out(cacheDir() + "/" + repoId + "-index.tsv");
+        QFile out(cacheDir() + "/" + repoId + "-index-v2.tsv");
         if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) out.write(cacheOut);
         markRepoLoaded(repoId);
         fprintf(stderr, "SFOS_PK_INDEX=%s pkgs=%d\n", qPrintable(repoId), count);
@@ -555,17 +643,32 @@ class InstalledApps final : public QDBusVirtualObject {
 
     QString resolveProvide(const QString &req) const {
         if (repoByName.contains(req)) return req;
-        if (provideToPkg.contains(req)) return provideToPkg.value(req);
+        const auto cands = provideToPkgs.value(req);
+        if (!cands.isEmpty()) return cands.first();
         if (req.startsWith("lib") && req.contains(".so")) {
             const int paren = req.indexOf('(');
             const QString so = paren > 0 ? req.left(paren) : req;
-            QString t = provideToPkg.value(so + "()(64bit)");
-            if (!t.isEmpty()) return t;
-            for (auto it = provideToPkg.cbegin(); it != provideToPkg.cend(); ++it) {
-                if (it.key().startsWith(so + "(")) return it.value();
+            const auto c64 = provideToPkgs.value(so + "()(64bit)");
+            if (!c64.isEmpty()) return c64.first();
+            for (auto it = provideToPkgs.cbegin(); it != provideToPkgs.cend(); ++it) {
+                if (it.key().startsWith(so + "(") && !it.value().isEmpty()) return it.value().first();
             }
         }
         return {};
+    }
+
+    QSet<QString> installedProvidesSet() const {
+        QSet<QString> out;
+        auto addPkg = [&](const QString &name) {
+            out.insert(name);
+            if (repoByName.contains(name)) {
+                for (const QString &pr : repoByName[name].providesList) out.insert(pr);
+            }
+        };
+        for (auto it = packages.cbegin(); it != packages.cend(); ++it) addPkg(it.key());
+        for (const QString &p : sharedPkgs) addPkg(p);
+        for (const QString &p : bundledPkgs) addPkg(p);
+        return out;
     }
 
     bool shouldSkipReq(const QString &req) const {
@@ -611,39 +714,88 @@ class InstalledApps final : public QDBusVirtualObject {
         return false;
     }
 
-    QStringList resolveDepPlan(const QString &mainPkg) {
+    QStringList resolveDepPlan(const QString &mainPkg, const QStringList &extraPkgs = {}) {
         QStringList plan;
         QSet<QString> seen;
+        QSet<QString> satisfied = installedProvidesSet();
+        auto markSatisfied = [&](const QString &pkgName) {
+            satisfied.insert(pkgName);
+            if (repoByName.contains(pkgName)) {
+                for (const QString &pr : repoByName[pkgName].providesList) satisfied.insert(pr);
+            }
+        };
         QStringList queue{mainPkg};
-        while (!queue.isEmpty() && plan.size() < 48) {
+        for (const QString &ep : extraPkgs) {
+            if (!ep.isEmpty() && ep != mainPkg && repoByName.contains(ep) && !queue.contains(ep))
+                queue.append(ep);
+        }
+        for (const QString &q : queue) markSatisfied(q);
+        while (!queue.isEmpty() && plan.size() < 64) {
             const QString name = queue.takeFirst();
             if (seen.contains(name) || !repoByName.contains(name)) continue;
             seen.insert(name);
+            markSatisfied(name);
             plan.append(name);
             const auto &pkg = repoByName[name];
-            // Pull official companion translation packs (which Sailfish normally selects via RPM Supplements).
+            // 1. Pull official companion translation packs (which Sailfish normally selects via RPM Supplements).
             for (const QString &suffix : {"-all-translations-pack", "-l10n-all-translations"}) {
                 const QString trPkg = name + suffix;
-                if (repoByName.contains(trPkg) && !seen.contains(trPkg) && !bundledPkgs.contains(trPkg))
+                if (repoByName.contains(trPkg) && !seen.contains(trPkg) && !bundledPkgs.contains(trPkg)
+                        && !packages.contains(trPkg) && !sharedPkgs.contains(trPkg)) {
+                    markSatisfied(trPkg);
                     queue.append(trPkg);
+                }
             }
+            // 2. Process RPM Recommends first (like libzypp/zypper) so recommended providers satisfy virtual Requires
+            //    (e.g. harbour-moyu recommends harbour-moyu-data-pinyin which satisfies moyu-rime-chinese-data).
+            for (const auto &rec : pkg.recommendsList) {
+                if (shouldSkipReq(rec) || satisfied.contains(rec)) continue;
+                const QString target = resolveProvide(rec);
+                if (!target.isEmpty() && !seen.contains(target) && !bundledPkgs.contains(target)
+                        && !packages.contains(target) && !sharedPkgs.contains(target)) {
+                    markSatisfied(target);
+                    queue.append(target);
+                }
+            }
+            // 3. Process RPM Requires (skipping virtual provides already satisfied by installed/recommended packages).
             for (const auto &req : pkg.requiresList) {
-                if (shouldSkipReq(req)) continue;
+                if (shouldSkipReq(req) || satisfied.contains(req)) continue;
                 const QString target = resolveProvide(req);
                 if (!target.isEmpty() && !seen.contains(target) && !bundledPkgs.contains(target)
-                        && !packages.contains(target) && !sharedPkgs.contains(target))
+                        && !packages.contains(target) && !sharedPkgs.contains(target)) {
+                    markSatisfied(target);
                     queue.append(target);
+                }
             }
         }
         return plan;
     }
 
-    QStringList resolveDepsFromReqs(const QStringList &reqs, const QSet<QString> &exclude, QStringList *unresolved = nullptr) {
+    QStringList resolveDepsFromReqs(const QStringList &reqs, const QSet<QString> &exclude,
+                                    QStringList *unresolved = nullptr, const QStringList &recommends = {}) {
         QStringList plan;
         QSet<QString> seen = exclude;
+        QSet<QString> satisfied = installedProvidesSet();
+        auto markSatisfied = [&](const QString &pkgName) {
+            satisfied.insert(pkgName);
+            if (repoByName.contains(pkgName)) {
+                for (const QString &pr : repoByName[pkgName].providesList) satisfied.insert(pr);
+            }
+        };
+        for (const QString &ex : exclude) markSatisfied(ex);
         QStringList queue;
+        for (const QString &rec : recommends) {
+            if (shouldSkipReq(rec) || satisfied.contains(rec)) continue;
+            const QString target = resolveProvide(rec);
+            if (!target.isEmpty() && !seen.contains(target) && !bundledPkgs.contains(target)
+                    && !packages.contains(target) && !sharedPkgs.contains(target)) {
+                seen.insert(target);
+                markSatisfied(target);
+                queue.append(target);
+            }
+        }
         for (const QString &req : reqs) {
-            if (shouldSkipReq(req)) continue;
+            if (shouldSkipReq(req) || satisfied.contains(req)) continue;
             const QString target = resolveProvide(req);
             if (target.isEmpty()) {
                 if (unresolved) unresolved->append(req);
@@ -652,19 +804,32 @@ class InstalledApps final : public QDBusVirtualObject {
             if (!seen.contains(target) && !bundledPkgs.contains(target)
                     && !packages.contains(target) && !sharedPkgs.contains(target)) {
                 seen.insert(target);
+                markSatisfied(target);
                 queue.append(target);
             }
         }
-        while (!queue.isEmpty() && plan.size() < 48) {
+        while (!queue.isEmpty() && plan.size() < 64) {
             const QString dep = queue.takeFirst();
             if (!repoByName.contains(dep)) continue;
             plan.append(dep);
-            for (const QString &r : repoByName[dep].requiresList) {
-                if (shouldSkipReq(r)) continue;
+            const auto &dp = repoByName[dep];
+            for (const QString &rc : dp.recommendsList) {
+                if (shouldSkipReq(rc) || satisfied.contains(rc)) continue;
+                const QString t = resolveProvide(rc);
+                if (!t.isEmpty() && !seen.contains(t) && !bundledPkgs.contains(t)
+                        && !packages.contains(t) && !sharedPkgs.contains(t)) {
+                    seen.insert(t);
+                    markSatisfied(t);
+                    queue.append(t);
+                }
+            }
+            for (const QString &r : dp.requiresList) {
+                if (shouldSkipReq(r) || satisfied.contains(r)) continue;
                 const QString t = resolveProvide(r);
                 if (!t.isEmpty() && !seen.contains(t) && !bundledPkgs.contains(t)
                         && !packages.contains(t) && !sharedPkgs.contains(t)) {
                     seen.insert(t);
+                    markSatisfied(t);
                     queue.append(t);
                 }
             }
@@ -762,7 +927,7 @@ class InstalledApps final : public QDBusVirtualObject {
                         const QByteArray body = reply->readAll();
                         QStringList bins, desktops;
                         QString err;
-                        if (body.size() >= 112 && body.size() <= 48 * 1024 * 1024
+                        if (body.size() >= 112 && body.size() <= 256 * 1024 * 1024
                                 && unpackRpmInto(body, sharedRoot, bins, desktops, err)) {
                             recordSharedPkg(dp.name, dp.version, dp.arch);
                             (*okCount)++;
@@ -821,22 +986,44 @@ class InstalledApps final : public QDBusVirtualObject {
         QString compressor = "gzip";
         const int payload = hdrEnd((sigEnd + 7) & ~7, &compressor);
         if (payload < 0) { err = "Bad RPM main header"; return false; }
-        const QByteArray cpio = decompress(compressor, rpm.mid(payload));
-        if (cpio.isEmpty()) { err = "Failed to decompress RPM (" + compressor + ")"; return false; }
-
-        int pos = 0;
+        static quint64 cpioSeq = 0;
+        const QString cpioPath = cacheDir() + "/cpio-" + QString::number(quint64(QDateTime::currentMSecsSinceEpoch()))
+                               + "-" + QString::number(++cpioSeq) + ".cpio";
+        struct AutoRemove {
+            QString p;
+            ~AutoRemove() { if (!p.isEmpty()) QFile::remove(p); }
+        } cleanup{cpioPath};
+        if (!decompressToFile(compressor, rpm.constData() + payload, rpm.size() - payload, cpioPath)) {
+            err = "Failed to decompress RPM (" + compressor + ")";
+            return false;
+        }
+        QFile cpioFile(cpioPath);
+        if (!cpioFile.open(QIODevice::ReadOnly)) { err = "Cannot open decompressed CPIO"; return false; }
+        const qint64 cpioSize = cpioFile.size();
+        qint64 pos = 0;
         bool trailer = false;
-        while (pos + 110 <= cpio.size()) {
-            const QByteArray h = cpio.mid(pos, 110);
-            if (!h.startsWith("070701") && !h.startsWith("070702")) { err = "Invalid CPIO header"; return false; }
+        QByteArray chunk(65536, Qt::Uninitialized);
+        while (pos + 110 <= cpioSize) {
+            if (!cpioFile.seek(pos)) { err = "CPIO seek failed"; return false; }
+            const QByteArray h = cpioFile.read(110);
+            if (h.size() != 110 || (!h.startsWith("070701") && !h.startsWith("070702"))) {
+                err = "Invalid CPIO header";
+                return false;
+            }
             const quint32 mode = h.mid(14, 8).toUInt(nullptr, 16);
-            const quint32 size = h.mid(54, 8).toUInt(nullptr, 16);
-            const quint32 namesize = h.mid(94, 8).toUInt(nullptr, 16);
-            if (namesize == 0 || pos + 110 + int(namesize) > cpio.size()) { err = "Truncated CPIO name"; return false; }
-            QString rel = QString::fromUtf8(cpio.mid(pos + 110, int(namesize) - 1));
-            const int data = (pos + 110 + int(namesize) + 3) & ~3;
-            if (qint64(data) + size > cpio.size()) { err = "Truncated CPIO data"; return false; }
-            pos = (data + int(size) + 3) & ~3;
+            const qint64 size = qint64(h.mid(54, 8).toULongLong(nullptr, 16));
+            const qint64 namesize = qint64(h.mid(94, 8).toULongLong(nullptr, 16));
+            if (namesize <= 0 || namesize > 65536 || size < 0 || pos + 110 + namesize > cpioSize) {
+                err = "Truncated CPIO name";
+                return false;
+            }
+            const QByteArray nameBytes = cpioFile.read(namesize);
+            if (nameBytes.size() != namesize) { err = "Truncated CPIO name"; return false; }
+            QString rel = QString::fromUtf8(nameBytes.constData(), int(namesize) - 1);
+            const qint64 dataOff = (pos + 110 + namesize + 3) & ~qint64(3);
+            if (dataOff + size > cpioSize) { err = "Truncated CPIO data"; return false; }
+            const qint64 nextPos = (dataOff + size + 3) & ~qint64(3);
+            pos = nextPos;
             if (rel == "TRAILER!!!") { trailer = true; break; }
             while (rel.startsWith("./")) rel = rel.mid(2);
             while (rel.startsWith('/')) rel = rel.mid(1);
@@ -846,10 +1033,13 @@ class InstalledApps final : public QDBusVirtualObject {
             if (!(rel.startsWith("usr/bin/") || rel.startsWith("usr/libexec/") || rel.startsWith("usr/lib64/")
                   || rel.startsWith("usr/lib/") || rel.startsWith("usr/share/") || rel.startsWith("etc/"))) continue;
 
+            if (!cpioFile.seek(dataOff)) { err = "CPIO data seek failed"; return false; }
             const QString dstPath = stageRoot + "/" + rel;
             QDir().mkpath(QFileInfo(dstPath).absolutePath());
             if (kind == 0120000) {
-                const QString linkTarget = QString::fromUtf8(cpio.mid(data, int(size)));
+                if (size > 65536) continue;
+                const QByteArray linkBytes = cpioFile.read(size);
+                const QString linkTarget = QString::fromUtf8(linkBytes);
                 if (linkTarget.contains('\\')) continue;
                 QString target = linkTarget;
                 if (target.startsWith('/')) {
@@ -864,20 +1054,36 @@ class InstalledApps final : public QDBusVirtualObject {
             const bool isBin = rel.startsWith("usr/bin/") && rel.indexOf('/', 8) < 0;
             const bool isLibexec = rel.startsWith("usr/libexec/");
             const bool isLib = rel.startsWith("usr/lib64/") || rel.startsWith("usr/lib/");
-            const bool isElf = size >= 64 && cpio[data] == 0x7f && cpio[data + 1] == 'E'
-                            && cpio[data + 2] == 'L' && cpio[data + 3] == 'F';
-            if ((isBin || isLibexec || isLib) && isElf) {
-                const int mach = uchar(cpio[data + 18]) | (uchar(cpio[data + 19]) << 8);
-                if (cpio[data + 4] != 2 || cpio[data + 5] != 1 || mach != 183) {
-                    err = "Non-ARM64 ELF: " + rel;
-                    return false;
-                }
-            }
+            bool isElf = false;
             QFile out(dstPath);
-            if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)
-                    || out.write(cpio.constData() + data, size) != qint64(size)) {
+            if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
                 err = "Write failed: " + rel;
                 return false;
+            }
+            qint64 rem = size;
+            bool firstChunk = true;
+            while (rem > 0) {
+                const qint64 want = qMin<qint64>(rem, chunk.size());
+                const qint64 n = cpioFile.read(chunk.data(), want);
+                if (n <= 0) { err = "Truncated CPIO read: " + rel; return false; }
+                if (firstChunk) {
+                    firstChunk = false;
+                    const auto *b = reinterpret_cast<const uchar *>(chunk.constData());
+                    isElf = size >= 64 && n >= 20 && b[0] == 0x7f && b[1] == 'E'
+                            && b[2] == 'L' && b[3] == 'F';
+                    if ((isBin || isLibexec || isLib) && isElf) {
+                        const int mach = int(b[18]) | (int(b[19]) << 8);
+                        if (b[4] != 2 || b[5] != 1 || mach != 183) {
+                            err = "Non-ARM64 ELF: " + rel;
+                            return false;
+                        }
+                    }
+                }
+                if (out.write(chunk.constData(), n) != n) {
+                    err = "Write failed: " + rel;
+                    return false;
+                }
+                rem -= n;
             }
             out.close();
             if (isBin || isLibexec || isLib || (mode & 0111)) ::chmod(dstPath.toUtf8().constData(), 0755);
@@ -928,7 +1134,8 @@ class InstalledApps final : public QDBusVirtualObject {
             wf.write((lines.join("\n") + "\n").toLatin1());
     }
 
-    static bool readRpmHeaderTags(const QByteArray &rpm, QString &pkg, QString &ver, QString &arch, QStringList *reqs = nullptr) {
+    static bool readRpmHeaderTags(const QByteArray &rpm, QString &pkg, QString &ver, QString &arch,
+                                  QStringList *reqs = nullptr, QStringList *recommends = nullptr) {
         if (rpm.size() < 112 || readBe32(rpm, 0) != 0xedabeedb) return false;
         auto hdrEnd = [&](int start, bool parse) -> int {
             if (start < 0 || start + 16 > rpm.size() || readBe32(rpm, start) != 0x8eade801 || readBe32(rpm, start + 4) != 0)
@@ -954,13 +1161,14 @@ class InstalledApps final : public QDBusVirtualObject {
                             else if (tag == 1002) r = val;
                             else if (tag == 1022) arch = val;
                         }
-                    } else if (reqs && tag == 1049 && type == 8 && off >= 0 && off < int(size)) {
+                    } else if (((reqs && tag == 1049) || (recommends && tag == 5046)) && type == 8 && off >= 0 && off < int(size)) {
+                        QStringList *dstList = (tag == 1049) ? reqs : recommends;
                         int s = int(store) + off;
                         for (quint32 k = 0; k < ecnt && s < int(end); ++k) {
                             const int z = rpm.indexOf('\0', s);
                             if (z < 0 || z >= int(end)) break;
                             const QString req = QString::fromUtf8(rpm.mid(s, z - s));
-                            if (!req.isEmpty() && !req.startsWith("rpmlib(")) reqs->append(req);
+                            if (!req.isEmpty() && !req.startsWith("rpmlib(")) dstList->append(req);
                             s = z + 1;
                         }
                     }
@@ -1081,14 +1289,51 @@ class InstalledApps final : public QDBusVirtualObject {
         return true;
     }
 
+    static QString relocateQmlText(const QString &work, const QString &dst, const QString &qmlBase, const QString &qml) {
+        static const QRegularExpression localImport("(?m)^(\\s*import\\s+)\"([^\"]+)\"");
+        static const QRegularExpression pragmaRe("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?");
+        QString out;
+        int last = 0;
+        auto mi = localImport.globalMatch(qml);
+        while (mi.hasNext()) {
+            const auto m = mi.next();
+            out += qml.mid(last, m.capturedStart() - last);
+            const QString rawImp = m.captured(2);
+            if (rawImp.startsWith("file:///usr/") || rawImp.startsWith("file:///etc/")) {
+                const QString absPath = QDir::cleanPath(work + rawImp.mid(7));
+                out += m.captured(1) + "\"" + QUrl::fromLocalFile(absPath).toEncoded() + "\"";
+            } else if (rawImp.startsWith("file:/usr/") || rawImp.startsWith("file:/etc/")) {
+                const QString absPath = QDir::cleanPath(work + rawImp.mid(5));
+                out += m.captured(1) + "\"" + QUrl::fromLocalFile(absPath).toEncoded() + "\"";
+            } else if (rawImp.startsWith("/usr/") || rawImp.startsWith("/etc/")) {
+                const QString absPath = QDir::cleanPath(work + rawImp);
+                out += m.captured(1) + "\"" + QUrl::fromLocalFile(absPath).toEncoded() + "\"";
+            } else if (rawImp.contains("://") || rawImp.startsWith("file:") || rawImp.startsWith("qrc:") || rawImp.startsWith('/')) {
+                out += m.captured(0);
+            } else {
+                const QString target = QDir::cleanPath(QFileInfo(dst).absolutePath() + "/" + rawImp);
+                if (target.startsWith(qmlBase))
+                    out += m.captured(1) + "\"" + QUrl::fromLocalFile(target).toEncoded() + "\"";
+                else
+                    out += m.captured(0);
+            }
+            last = m.capturedEnd();
+        }
+        out += qml.mid(last);
+        const QString header = "import \"" + QUrl::fromLocalFile(QFileInfo(dst).absolutePath()).toEncoded() + "\"\n";
+        int insertPos = 0;
+        auto pi = pragmaRe.globalMatch(out);
+        while (pi.hasNext()) insertPos = pi.next().capturedEnd();
+        return insertPos > 0 ? (out.left(insertPos) + header + out.mid(insertPos)) : (header + out);
+    }
+
     bool hotBindInstalledApp(const QString &appId, const QString &pkgName, const QString &ver, const QString &arch,
                              const QString &mode, const QString &execTarget, const QString &iconName,
                              const QString &appRoot, QString &err) {
         const QString work = QDir::currentPath();
-        // 1. Bind usr/share/ (relocating relative QML imports inside usr/share/<appId>/).
+        // 1. Bind usr/share/ (relocating relative & file:///usr/ QML imports inside usr/share/<appId>/).
         const QString srcShare = appRoot + "/usr/share";
         if (QDir(srcShare).exists()) {
-            const QRegularExpression localImport("(?m)^(\\s*import\\s+)\"([^\"]+)\"");
             const QString qmlAppRoot = work + "/usr/share/" + appId;
             QDirIterator it(srcShare, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
             while (it.hasNext()) {
@@ -1106,30 +1351,8 @@ class InstalledApps final : public QDBusVirtualObject {
                 if (!qmlBase.isEmpty()) {
                     QFile f(src);
                     if (!f.open(QIODevice::ReadOnly)) continue;
-                    QString qml = QString::fromUtf8(f.readAll());
-                    QString out;
-                    int last = 0;
-                    auto mi = localImport.globalMatch(qml);
-                    while (mi.hasNext()) {
-                        const auto m = mi.next();
-                        out += qml.mid(last, m.capturedStart() - last);
-                        const QString target = QDir::cleanPath(QFileInfo(dst).absolutePath() + "/" + m.captured(2));
-                        if (target.startsWith(qmlBase))
-                            out += m.captured(1) + "\"" + QUrl::fromLocalFile(target).toEncoded() + "\"";
-                        else
-                            out += m.captured(0);
-                        last = m.capturedEnd();
-                    }
-                    out += qml.mid(last);
-                    const QString header = "import \"" + QUrl::fromLocalFile(QFileInfo(dst).absolutePath()).toEncoded() + "\"\n";
-                    // Keep QML pragma statements (e.g. pragma Singleton) before any import statement.
-                    static const QRegularExpression pragmaRe("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?");
-                    int insertPos = 0;
-                    auto pi = pragmaRe.globalMatch(out);
-                    while (pi.hasNext()) insertPos = pi.next().capturedEnd();
-                    const QString finalQml = insertPos > 0
-                        ? (out.left(insertPos) + header + out.mid(insertPos))
-                        : (header + out);
+                    const QString finalQml = relocateQmlText(work, dst, qmlBase, QString::fromUtf8(f.readAll()));
+                    QFile::remove(dst);
                     QFile wf(dst);
                     if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) wf.write(finalQml.toUtf8());
                 } else if (rel == "usr/share/applications/" + appId + ".desktop") {
@@ -1138,7 +1361,9 @@ class InstalledApps final : public QDBusVirtualObject {
                 } else if (rel.startsWith("usr/share/applications/") && rel.endsWith(".desktop")) {
                     continue;
                 } else {
-                    if (QFileInfo::exists(dst)) continue;
+                    const QFileInfo dstInfo(dst);
+                    if (dstInfo.exists() && !(dstInfo.isSymLink() && dstInfo.symLinkTarget().contains("/local-apps/")))
+                        continue;
                     QFile::remove(dst);
                     ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
                 }
@@ -1162,15 +1387,28 @@ class InstalledApps final : public QDBusVirtualObject {
             for (const auto &subInfo : QDir(srcLib).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
                 const QString dn = subInfo.fileName();
                 if (dn == ".build-id" || dn == "pkgconfig" || dn == "cmake") continue;
+                const bool privateLibDir = !(dn == "qt5" || dn == "gstreamer-1.0" || dn == "maliit"
+                        || dn == "python3.11" || dn == "gio" || dn == "gdk-pixbuf-2.0"
+                        || dn == "girepository-1.0" || dn == "mozembedlite" || dn == "systemd"
+                        || dn.startsWith("xulrunner"));
                 QDirIterator it(subInfo.absoluteFilePath(), QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
                 while (it.hasNext()) {
                     const QString src = it.next();
                     const QString rel = QDir(srcLib).relativeFilePath(src);
                     const QString dst = work + "/usr/lib64/" + rel;
-                    if (QFileInfo::exists(dst)) continue;
-                    QDir().mkpath(QFileInfo(dst).absolutePath());
-                    QFile::remove(dst);
-                    ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                    const QFileInfo dstInfo(dst);
+                    if (!dstInfo.exists() || (dstInfo.isSymLink() && dstInfo.symLinkTarget().contains("/local-apps/"))) {
+                        QDir().mkpath(QFileInfo(dst).absolutePath());
+                        QFile::remove(dst);
+                        ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                    }
+                    if (privateLibDir) {
+                        const QString fn = QFileInfo(src).fileName();
+                        if (fn.contains(".so") && !QFileInfo::exists(work + "/" + fn)) {
+                            QFile::remove(work + "/" + fn);
+                            ::symlink(src.toUtf8().constData(), (work + "/" + fn).toUtf8().constData());
+                        }
+                    }
                 }
             }
         }
@@ -1243,15 +1481,15 @@ class InstalledApps final : public QDBusVirtualObject {
                         return;
                     }
                     const QByteArray body = reply->readAll();
-                    if (body.size() < 112 || body.size() > 96 * 1024 * 1024) {
+                    if (body.size() < 112 || body.size() > 256 * 1024 * 1024) {
                         failTx(txPath, PK_ERR_INTERNAL, "RPM download invalid or too large");
                         return;
                     }
                     emitPercentage(txPath, 90);
                     emitSignal(txPath, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(90)});
-                    QStringList rpmReqs = mp.requiresList;
+                    QStringList rpmReqs = mp.requiresList + mp.recommendsList;
                     QString p, v, a;
-                    readRpmHeaderTags(body, p, v, a, &rpmReqs);
+                    readRpmHeaderTags(body, p, v, a, &rpmReqs, &rpmReqs);
                     rpmReqs.removeDuplicates();
                     installRpmBuffers(txPath, mainPkg, mp.version, mp.arch, mp.summary, mainId,
                                       {body}, rpmReqs, failedDeps.isEmpty());
@@ -1287,15 +1525,28 @@ public:
             for (const auto &subInfo : QDir(srcLib).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
                 const QString dn = subInfo.fileName();
                 if (dn == ".build-id" || dn == "pkgconfig" || dn == "cmake") continue;
+                const bool privateLibDir = !(dn == "qt5" || dn == "gstreamer-1.0" || dn == "maliit"
+                        || dn == "python3.11" || dn == "gio" || dn == "gdk-pixbuf-2.0"
+                        || dn == "girepository-1.0" || dn == "mozembedlite" || dn == "systemd"
+                        || dn.startsWith("xulrunner"));
                 QDirIterator it(subInfo.absoluteFilePath(), QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
                 while (it.hasNext()) {
                     const QString src = it.next();
                     const QString rel = QDir(srcLib).relativeFilePath(src);
                     const QString dst = work + "/usr/lib64/" + rel;
-                    if (QFileInfo::exists(dst)) continue;
-                    QDir().mkpath(QFileInfo(dst).absolutePath());
-                    QFile::remove(dst);
-                    ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                    const QFileInfo dstInfo(dst);
+                    if (!dstInfo.exists() || (dstInfo.isSymLink() && dstInfo.symLinkTarget().contains("/local-apps/"))) {
+                        QDir().mkpath(QFileInfo(dst).absolutePath());
+                        QFile::remove(dst);
+                        ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                    }
+                    if (privateLibDir) {
+                        const QString fn = QFileInfo(src).fileName();
+                        if (fn.contains(".so") && !QFileInfo::exists(work + "/" + fn)) {
+                            QFile::remove(work + "/" + fn);
+                            ::symlink(src.toUtf8().constData(), (work + "/" + fn).toUtf8().constData());
+                        }
+                    }
                 }
             }
         }
@@ -1340,7 +1591,6 @@ public:
         }
         const QString srcShare = sharedRoot + "/usr/share";
         if (QDir(srcShare).exists()) {
-            const QRegularExpression localImport("(?m)^(\\s*import\\s+)\"([^\"]+)\"");
             QDirIterator it(srcShare, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
             while (it.hasNext()) {
                 const QString src = it.next();
@@ -1357,29 +1607,8 @@ public:
                     QDir().mkpath(QFileInfo(dst).absolutePath());
                     QFile f(src);
                     if (!f.open(QIODevice::ReadOnly)) continue;
-                    QString qml = QString::fromUtf8(f.readAll());
-                    QString out;
-                    int last = 0;
-                    auto mi = localImport.globalMatch(qml);
-                    while (mi.hasNext()) {
-                        const auto m = mi.next();
-                        out += qml.mid(last, m.capturedStart() - last);
-                        const QString target = QDir::cleanPath(QFileInfo(dst).absolutePath() + "/" + m.captured(2));
-                        if (target.startsWith(qmlBase))
-                            out += m.captured(1) + "\"" + QUrl::fromLocalFile(target).toEncoded() + "\"";
-                        else
-                            out += m.captured(0);
-                        last = m.capturedEnd();
-                    }
-                    out += qml.mid(last);
-                    const QString header = "import \"" + QUrl::fromLocalFile(QFileInfo(dst).absolutePath()).toEncoded() + "\"\n";
-                    static const QRegularExpression pragmaRe("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?");
-                    int insertPos = 0;
-                    auto pi = pragmaRe.globalMatch(out);
-                    while (pi.hasNext()) insertPos = pi.next().capturedEnd();
-                    const QString finalQml = insertPos > 0
-                        ? (out.left(insertPos) + header + out.mid(insertPos))
-                        : (header + out);
+                    const QString finalQml = relocateQmlText(work, dst, qmlBase, QString::fromUtf8(f.readAll()));
+                    QFile::remove(dst);
                     QFile wf(dst);
                     if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) wf.write(finalQml.toUtf8());
                 } else {
@@ -1426,15 +1655,32 @@ public:
                     }
                 }
             }
-            // 3. Also pull non-ELF runtime plugins / QML modules / translations declared in repo metadata.
+            // 3. Also pull non-ELF runtime plugins / QML modules / recommends / translations declared in repo metadata.
             if (!appBinary.isEmpty() && repoByName.contains(appBinary)) {
                 const auto &appPkg = repoByName[appBinary];
+                QSet<QString> sat = installedProvidesSet();
+                auto markSat = [&](const QString &pn) {
+                    sat.insert(pn);
+                    if (repoByName.contains(pn)) for (const QString &pr : repoByName[pn].providesList) sat.insert(pr);
+                };
+                for (const QString &q : queue) markSat(q);
+                for (const QString &rec : appPkg.recommendsList) {
+                    if (shouldSkipReq(rec) || sat.contains(rec)) continue;
+                    const QString target = resolveProvide(rec);
+                    if (!target.isEmpty() && !seen.contains(target) && !bundledPkgs.contains(target)
+                            && !packages.contains(target) && !sharedPkgs.contains(target)) {
+                        seen.insert(target);
+                        markSat(target);
+                        queue.append(target);
+                    }
+                }
                 for (const QString &req : appPkg.requiresList) {
-                    if (shouldSkipReq(req)) continue;
+                    if (shouldSkipReq(req) || sat.contains(req)) continue;
                     const QString target = resolveProvide(req);
                     if (!target.isEmpty() && !seen.contains(target) && !bundledPkgs.contains(target)
                             && !packages.contains(target) && !sharedPkgs.contains(target)) {
                         seen.insert(target);
+                        markSat(target);
                         queue.append(target);
                     }
                 }
@@ -1443,20 +1689,39 @@ public:
                     if (repoByName.contains(trPkg) && !seen.contains(trPkg) && !bundledPkgs.contains(trPkg)
                             && !packages.contains(trPkg) && !sharedPkgs.contains(trPkg)) {
                         seen.insert(trPkg);
+                        markSat(trPkg);
                         queue.append(trPkg);
                     }
                 }
             }
-            while (!queue.isEmpty() && plan.size() < 48) {
+            QSet<QString> satAll = installedProvidesSet();
+            auto markSatAll = [&](const QString &pn) {
+                satAll.insert(pn);
+                if (repoByName.contains(pn)) for (const QString &pr : repoByName[pn].providesList) satAll.insert(pr);
+            };
+            for (const QString &q : queue) markSatAll(q);
+            while (!queue.isEmpty() && plan.size() < 64) {
                 const QString pkg = queue.takeFirst();
                 if (!repoByName.contains(pkg)) continue;
                 plan.append(pkg);
+                markSatAll(pkg);
+                for (const QString &rec : repoByName[pkg].recommendsList) {
+                    if (shouldSkipReq(rec) || satAll.contains(rec)) continue;
+                    const QString t = resolveProvide(rec);
+                    if (!t.isEmpty() && !seen.contains(t) && !bundledPkgs.contains(t)
+                            && !packages.contains(t) && !sharedPkgs.contains(t)) {
+                        seen.insert(t);
+                        markSatAll(t);
+                        queue.append(t);
+                    }
+                }
                 for (const QString &req : repoByName[pkg].requiresList) {
-                    if (shouldSkipReq(req)) continue;
+                    if (shouldSkipReq(req) || satAll.contains(req)) continue;
                     const QString t = resolveProvide(req);
                     if (!t.isEmpty() && !seen.contains(t) && !bundledPkgs.contains(t)
                             && !packages.contains(t) && !sharedPkgs.contains(t)) {
                         seen.insert(t);
+                        markSatAll(t);
                         queue.append(t);
                     }
                 }
@@ -1638,7 +1903,7 @@ public:
                 QTimer::singleShot(0, this, [this, path, filePaths]() {
                     auto rpms = std::make_shared<QList<QByteArray>>();
                     QString mainPkg, ver, arch;
-                    QStringList reqs;
+                    QStringList reqs, recs;
                     QSet<QString> localPkgNames;
                     qint64 totalBytes = 0;
                     for (const QString &fp : filePaths) {
@@ -1649,12 +1914,12 @@ public:
                         }
                         const QByteArray data = f.readAll();
                         totalBytes += data.size();
-                        if (data.size() < 112 || totalBytes > 96 * 1024 * 1024) {
+                        if (data.size() < 112 || totalBytes > 256 * 1024 * 1024) {
                             failTx(path, PK_ERR_INTERNAL, "RPM file invalid or too large: " + fp);
                             return;
                         }
                         QString p, v, a;
-                        if (!readRpmHeaderTags(data, p, v, a, &reqs)) {
+                        if (!readRpmHeaderTags(data, p, v, a, &reqs, &recs)) {
                             failTx(path, PK_ERR_INTERNAL, "Invalid RPM header: " + fp);
                             return;
                         }
@@ -1667,41 +1932,46 @@ public:
                         return;
                     }
                     reqs.removeDuplicates();
-                    QStringList missingReqs;
+                    recs.removeDuplicates();
+                    QStringList missingReqs, missingRecs;
                     for (const QString &req : reqs)
                         if (!shouldSkipReq(req)) missingReqs.append(req);
-                    fprintf(stderr, "SFOS_PK_INSTALL_FILES=%s ver=%s arch=%s count=%d missingReqs=%d\n",
-                            qPrintable(mainPkg), qPrintable(ver), qPrintable(arch), rpms->size(), missingReqs.size());
+                    for (const QString &rec : recs)
+                        if (!shouldSkipReq(rec)) missingRecs.append(rec);
+                    QStringList allSavedReqs = reqs + recs;
+                    allSavedReqs.removeDuplicates();
+                    fprintf(stderr, "SFOS_PK_INSTALL_FILES=%s ver=%s arch=%s count=%d missingReqs=%d missingRecs=%d\n",
+                            qPrintable(mainPkg), qPrintable(ver), qPrintable(arch), rpms->size(), missingReqs.size(), missingRecs.size());
                     const QString mainId = mainPkg + ";" + ver + ";" + arch + ";local";
                     emitPercentage(path, 20);
                     emitSignal(path, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(20)});
-                    if (missingReqs.isEmpty()) {
-                        installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms, reqs, true);
+                    if (missingReqs.isEmpty() && missingRecs.isEmpty()) {
+                        installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms, allSavedReqs, true);
                         return;
                     }
-                    auto runWithRepos = [this, path, mainPkg, ver, arch, mainId, rpms, reqs, missingReqs, localPkgNames]() {
+                    auto runWithRepos = [this, path, mainPkg, ver, arch, mainId, rpms, allSavedReqs, missingReqs, missingRecs, localPkgNames]() {
                         QStringList unresolved;
-                        const QStringList depPlan = resolveDepsFromReqs(missingReqs, localPkgNames, &unresolved);
+                        const QStringList depPlan = resolveDepsFromReqs(missingReqs, localPkgNames, &unresolved, missingRecs);
                         if (!unresolved.isEmpty()) {
                             fprintf(stderr, "SFOS_PK_UNRESOLVED_REQ=%s reqs=%s\n",
                                     qPrintable(mainPkg), qPrintable(unresolved.join(",")));
                         }
                         if (depPlan.isEmpty()) {
-                            installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms, reqs, unresolved.isEmpty());
+                            installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms, allSavedReqs, unresolved.isEmpty());
                             return;
                         }
                         fprintf(stderr, "SFOS_PK_LOCAL_DEPS=%s deps=%s\n", qPrintable(mainPkg), qPrintable(depPlan.join(",")));
                         installSharedDeps(depPlan, path, mainId,
-                                          [this, path, mainPkg, ver, arch, mainId, rpms, reqs](int, const QStringList &failedDeps) {
+                                          [this, path, mainPkg, ver, arch, mainId, rpms, allSavedReqs](int, const QStringList &failedDeps) {
                             emitPercentage(path, 85);
                             emitSignal(path, "ItemProgress", {mainId, PK_STATUS_INSTALL, quint32(85)});
-                            installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms, reqs, failedDeps.isEmpty());
+                            installRpmBuffers(path, mainPkg, ver, arch, mainPkg, mainId, *rpms, allSavedReqs, failedDeps.isEmpty());
                         });
                     };
-                    ensureReposLoaded(false, false, [this, missingReqs, localPkgNames, runWithRepos](bool, const QString &) {
+                    ensureReposLoaded(false, false, [this, missingReqs, missingRecs, localPkgNames, runWithRepos](bool, const QString &) {
                         // If any Require is still unresolved and Store repo isn't loaded yet, check Store too.
                         QStringList unresolved;
-                        resolveDepsFromReqs(missingReqs, localPkgNames, &unresolved);
+                        resolveDepsFromReqs(missingReqs, localPkgNames, &unresolved, missingRecs);
                         if (!unresolved.isEmpty() && !storeLoaded) {
                             fetchRepo("store", storeBase, storeQuery, true, false, [runWithRepos](bool, const QString &) {
                                 runWithRepos();
@@ -1764,15 +2034,20 @@ public:
                 if (!bus.send(msg.createReply())) return false;
                 if (pkgIds.isEmpty()) { failTx(path, PK_ERR_PKG_NOT_FOUND, "Empty package list"); return true; }
                 const QString mainPkg = pkgIds.first().section(';', 0, 0);
-                // Always load apps + jolla + all custom repos (+ store if needed) so transitive Requires never miss.
-                ensureReposLoaded(false, false, [this, path, mainPkg](bool ok, const QString &err) {
+                QStringList extraPkgs;
+                for (int i = 1; i < pkgIds.size(); ++i) {
+                    const QString ep = pkgIds[i].section(';', 0, 0);
+                    if (!ep.isEmpty()) extraPkgs.append(ep);
+                }
+                // Always load apps + jolla + all custom repos (+ store if needed) so transitive Requires & Recommends never miss.
+                ensureReposLoaded(false, false, [this, path, mainPkg, extraPkgs](bool ok, const QString &err) {
                     if (!ok) { failTx(path, PK_ERR_NO_NETWORK, err); return; }
-                    auto startPlan = [this, path, mainPkg](bool, const QString &) {
+                    auto startPlan = [this, path, mainPkg, extraPkgs](bool, const QString &) {
                         if (!repoByName.contains(mainPkg)) {
                             failTx(path, PK_ERR_PKG_NOT_FOUND, "Package not found in Sailfish 5.2.0.22 / Harbour / custom repos: " + mainPkg);
                             return;
                         }
-                        const QStringList plan = resolveDepPlan(mainPkg);
+                        const QStringList plan = resolveDepPlan(mainPkg, extraPkgs);
                         fprintf(stderr, "SFOS_PK_PLAN=%s deps=%s\n", qPrintable(mainPkg), qPrintable(plan.join(",")));
                         runInstallPlan(path, mainPkg, plan);
                     };

@@ -47,8 +47,8 @@ final class LocalRpm {
     };
     private static final int[] SIZES = {167, 0, 0, 0, 1328, 224, 0, 24177, 35148, 396, 0};
 
-    private static final int MAX_RPM_BYTES = 48 * 1024 * 1024;
-    private static final int MAX_CPIO_BYTES = 96 * 1024 * 1024;
+    private static final int MAX_RPM_BYTES = 192 * 1024 * 1024;
+    private static final int MAX_CPIO_BYTES = 256 * 1024 * 1024;
     private static final String STORE_DIR = "local-apps";
 
     interface Decompressor {
@@ -301,7 +301,7 @@ final class LocalRpm {
 
     static PackageInfo installRpm(Path home, InputStream source, Decompressor decompressor) throws IOException {
         if (!Files.isDirectory(home, NOFOLLOW_LINKS)) throw new IOException("无效的应用私有目录");
-        byte[] rpm = readBounded(source, MAX_RPM_BYTES, "RPM 文件超过 48 MB 限制");
+        byte[] rpm = readBounded(source, MAX_RPM_BYTES, "RPM 文件超过 192 MB 限制");
         if (rpm.length < 112) throw new IOException("无效的 RPM 文件");
         ByteBuffer b = ByteBuffer.wrap(rpm).order(ByteOrder.BIG_ENDIAN);
         if (b.getInt(0) != 0xedabeedb) throw new IOException("不是有效的 RPM 文件");
@@ -432,7 +432,7 @@ final class LocalRpm {
                     int e = s;
                     while (e < (int) end && raw[e] != 0) e++;
                     tags.put(tag, new String(raw, s, e - s, StandardCharsets.UTF_8));
-                } else if (reqs != null && tag == 1049 && type == 8 && off >= 0 && off < size) {
+                } else if (reqs != null && (tag == 1049 || tag == 5046) && type == 8 && off >= 0 && off < size) {
                     int s = (int) store + off;
                     for (int k = 0; k < ecnt && s < (int) end; k++) {
                         int e = s;

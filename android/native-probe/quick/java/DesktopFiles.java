@@ -17,6 +17,41 @@ final class DesktopFiles {
     static final String XUL = "usr/lib64/xulrunner-qt5-115.40.0/";
     private static final Pattern NSS_CHECK = Pattern.compile("usr/lib64/(libfreebl3|libfreeblpriv3|libnssdbm3|libsoftokn3)\\.chk");
     private static final Pattern LOCAL_IMPORT = Pattern.compile("(?m)^import \"([a-zA-Z0-9_./-]+)\"");
+    private static final Pattern ANY_STRING_IMPORT = Pattern.compile("(?m)^(\\s*import\\s+)\"([^\"]+)\"");
+
+    private static String relocateLocalQml(Path root, Path dst, Path qmlBase, String qml) {
+        var imports = ANY_STRING_IMPORT.matcher(qml);
+        var relocated = new StringBuffer();
+        while (imports.find()) {
+            String prefix = imports.group(1);
+            String rawImp = imports.group(2);
+            String replacement;
+            if (rawImp.startsWith("file:///usr/") || rawImp.startsWith("file:///etc/")) {
+                Path abs = root.resolve(rawImp.substring(8)).normalize();
+                replacement = prefix + "\"" + abs.toUri().toASCIIString() + "\"";
+            } else if (rawImp.startsWith("file:/usr/") || rawImp.startsWith("file:/etc/")) {
+                Path abs = root.resolve(rawImp.substring(6)).normalize();
+                replacement = prefix + "\"" + abs.toUri().toASCIIString() + "\"";
+            } else if (rawImp.startsWith("/usr/") || rawImp.startsWith("/etc/")) {
+                Path abs = root.resolve(rawImp.substring(1)).normalize();
+                replacement = prefix + "\"" + abs.toUri().toASCIIString() + "\"";
+            } else if (rawImp.contains("://") || rawImp.startsWith("file:") || rawImp.startsWith("qrc:") || rawImp.startsWith("/")) {
+                replacement = imports.group(0);
+            } else {
+                Path target = dst.getParent().resolve(rawImp).normalize();
+                replacement = target.startsWith(qmlBase)
+                        ? (prefix + "\"" + target.toUri().toASCIIString() + "\"")
+                        : imports.group(0);
+            }
+            imports.appendReplacement(relocated, Matcher.quoteReplacement(replacement));
+        }
+        String header = "import \"" + dst.getParent().toUri().toASCIIString() + "\"\n";
+        String body = imports.appendTail(relocated).toString();
+        var pragma = Pattern.compile("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?").matcher(body);
+        int insertPos = 0;
+        while (pragma.find()) insertPos = pragma.end();
+        return insertPos > 0 ? (body.substring(0, insertPos) + header + body.substring(insertPos)) : (header + body);
+    }
     private DesktopFiles() {}
 
     /**
@@ -281,25 +316,8 @@ final class DesktopFiles {
                                     Files.deleteIfExists(dst);
                                     Files.createSymbolicLink(dst, Files.readSymbolicLink(src));
                                 } else if (qmlBase != null) {
-                                    String qml = new String(Files.readAllBytes(src), StandardCharsets.UTF_8);
-                                    String qdir = dst.getParent().toUri().toASCIIString();
-                                    var imports = LOCAL_IMPORT.matcher(qml);
-                                    var relocated = new StringBuffer();
-                                    while (imports.find()) {
-                                        Path target = dst.getParent().resolve(imports.group(1)).normalize();
-                                        if (target.startsWith(qmlBase))
-                                            imports.appendReplacement(relocated, Matcher.quoteReplacement("import \"" + target.toUri().toASCIIString() + "\""));
-                                        else
-                                            imports.appendReplacement(relocated, Matcher.quoteReplacement(imports.group(0)));
-                                    }
-                                    String header = "import \"" + qdir + "\"\n";
-                                    String body = imports.appendTail(relocated).toString();
-                                    var pragma = Pattern.compile("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?").matcher(body);
-                                    int insertPos = 0;
-                                    while (pragma.find()) insertPos = pragma.end();
-                                    String content = insertPos > 0
-                                            ? (body.substring(0, insertPos) + header + body.substring(insertPos))
-                                            : (header + body);
+                                    String content = relocateLocalQml(root, dst, qmlBase,
+                                            new String(Files.readAllBytes(src), StandardCharsets.UTF_8));
                                     Files.write(dst, content.getBytes(StandardCharsets.UTF_8),
                                             java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
                                 } else if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
@@ -379,14 +397,28 @@ final class DesktopFiles {
                     if (!Files.isDirectory(srcSub, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                     String dn = srcSub.getFileName().toString();
                     if (dn.equals(".build-id") || dn.equals("pkgconfig") || dn.equals("cmake")) continue;
+                    boolean privateLibDir = !(dn.equals("qt5") || dn.equals("gstreamer-1.0") || dn.equals("maliit")
+                            || dn.equals("python3.11") || dn.equals("gio") || dn.equals("gdk-pixbuf-2.0")
+                            || dn.equals("girepository-1.0") || dn.equals("mozembedlite") || dn.equals("systemd")
+                            || dn.startsWith("xulrunner"));
                     try (var walk = Files.walk(srcSub)) {
                         for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
                             if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                             Path rel = srcLib.relativize(src);
                             Path dst = root.resolve("usr/lib64").resolve(rel);
-                            if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                            ensureRealDir(root, dst.getParent());
-                            if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                            if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                                ensureRealDir(root, dst.getParent());
+                                if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                            }
+                            if (privateLibDir) {
+                                String fn = src.getFileName().toString();
+                                Path top = root.resolve(fn);
+                                if (fn.contains(".so") && !Files.exists(top, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                        && java.io.File.separatorChar == '/') {
+                                    Files.createSymbolicLink(top, src);
+                                    count++;
+                                }
+                            }
                         }
                     }
                 }
@@ -419,26 +451,8 @@ final class DesktopFiles {
                         Files.deleteIfExists(dst);
                         Files.createSymbolicLink(dst, Files.readSymbolicLink(src));
                     } else if (qmlBase != null) {
-                        String qml = new String(Files.readAllBytes(src), StandardCharsets.UTF_8);
-                        String dir = dst.getParent().toUri().toASCIIString();
-                        var imports = LOCAL_IMPORT.matcher(qml);
-                        var relocated = new StringBuffer();
-                        while (imports.find()) {
-                            Path target = dst.getParent().resolve(imports.group(1)).normalize();
-                            if (target.startsWith(qmlBase)) {
-                                imports.appendReplacement(relocated, Matcher.quoteReplacement("import \"" + target.toUri().toASCIIString() + "\""));
-                            } else {
-                                imports.appendReplacement(relocated, Matcher.quoteReplacement(imports.group(0)));
-                            }
-                        }
-                        String header = "import \"" + dir + "\"\n";
-                        String body = imports.appendTail(relocated).toString();
-                        String content;
-                        var pragma = Pattern.compile("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?").matcher(body);
-                        int insertPos = 0;
-                        while (pragma.find()) insertPos = pragma.end();
-                        if (insertPos > 0) content = body.substring(0, insertPos) + header + body.substring(insertPos);
-                        else content = header + body;
+                        String content = relocateLocalQml(root, dst, qmlBase,
+                                new String(Files.readAllBytes(src), StandardCharsets.UTF_8));
                         if (content.contains("container.width / 5 * 3")
                                 && content.contains("container.contentX - container.originX === container.panelWidth")) {
                             // Fractional widths (e.g. 1216 / 5 * 3 = 729.6) never equal integer-snapped contentX,

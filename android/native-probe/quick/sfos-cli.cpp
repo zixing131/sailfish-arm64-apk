@@ -106,7 +106,7 @@ public:
         }
     }
 
-    bool exec(const QDBusConnection &bus, const QString &method, const QVariantList &args, int timeoutMs = 180000) {
+    bool exec(const QDBusConnection &bus, const QString &method, const QVariantList &args, int timeoutMs = 300000) {
         pkgs.clear();
         repos.clear();
         filesList.clear();

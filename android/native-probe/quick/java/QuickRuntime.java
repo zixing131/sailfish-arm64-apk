@@ -17,10 +17,11 @@ final class QuickRuntime {
 
     static int keyguard(Context context) {
         var manager = context.getSystemService(KeyguardManager.class);
-        boolean secure = manager != null && manager.isDeviceSecure();
-        boolean locked = !secure || manager.isDeviceLocked() || manager.isKeyguardLocked()
-                || !context.getSystemService(UserManager.class).isUserUnlocked();
-        return (secure ? 1 : 0) | (locked ? 2 : 0);
+        var user = context.getSystemService(UserManager.class);
+        boolean locked = (manager != null && (manager.isDeviceLocked() || manager.isKeyguardLocked()))
+                || (user != null && !user.isUserUnlocked());
+        // Do not require an Android lockscreen password/PIN; allow launching whenever the device is unlocked.
+        return locked ? 2 : 1;
     }
 
     static java.nio.file.Path assetCacheDir(Context context) {
