@@ -74,8 +74,14 @@ static const char *map_path(const char *path, char *buf, size_t sz) {
         int n = snprintf(buf, sz, "%s/usr/share%s", g_root, path + g_parent_share_len);
         return (n > 0 && (size_t)n < sz) ? buf : path;
     }
-    if (path[1] != 'u' && path[1] != 'e' && path[1] != 'd') return path;
-    if (path[1] == 'd') {
+    if (path[1] != 'u' && path[1] != 'e' && path[1] != 'd' && path[1] != 'v') return path;
+    if (path[1] == 'v') {
+        if (strncmp(path, "/var/cache/ssu/", 15) != 0
+                && strcmp(path, "/var/cache/ssu") != 0
+                && strcmp(path, "/var/lib/dbus/machine-id") != 0) {
+            return path;
+        }
+    } else if (path[1] == 'd') {
         if (strcmp(path, "/dev/shm") == 0) {
             int n = snprintf(buf, sz, "%s/tmp", g_root);
             return (n > 0 && (size_t)n < sz) ? buf : path;
@@ -85,8 +91,7 @@ static const char *map_path(const char *path, char *buf, size_t sz) {
             return (n > 0 && (size_t)n < sz) ? buf : path;
         }
         return path;
-    }
-    if (path[1] == 'u') {
+    } else if (path[1] == 'u') {
         if (strncmp(path, "/usr/bin/", 9) == 0) {
             const char *name = path + 9;
             if (name[0] && !strchr(name, '/')) {
@@ -123,7 +128,10 @@ static const char *map_path(const char *path, char *buf, size_t sz) {
                 && strncmp(path, "/etc/location/", 14) != 0
                 && strcmp(path, "/etc/locale.conf") != 0
                 && strcmp(path, "/etc/hw-release") != 0
-                && strcmp(path, "/etc/os-release") != 0) {
+                && strcmp(path, "/etc/os-release") != 0
+                && strcmp(path, "/etc/unique-id") != 0
+                && strcmp(path, "/etc/machine-id") != 0
+                && strcmp(path, "/etc/signond.conf") != 0) {
             return path;
         }
     }
@@ -324,6 +332,20 @@ int unlinkat(int dirfd, const char *path, int flags) {
     if (!real_fn) real_fn = dlsym(RTLD_NEXT, "unlinkat");
     char buf[PATH_MAX];
     return real_fn(dirfd, map_path(path, buf, sizeof(buf)), flags);
+}
+
+int mkdir(const char *path, mode_t mode) {
+    static int (*real_fn)(const char *, mode_t) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "mkdir");
+    char buf[PATH_MAX];
+    return real_fn(map_path(path, buf, sizeof(buf)), mode);
+}
+
+int rename(const char *oldpath, const char *newpath) {
+    static int (*real_fn)(const char *, const char *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "rename");
+    char buf1[PATH_MAX], buf2[PATH_MAX];
+    return real_fn(map_path(oldpath, buf1, sizeof(buf1)), map_path(newpath, buf2, sizeof(buf2)));
 }
 
 static int format_shm_path(const char *name, char *buf, size_t sz) {

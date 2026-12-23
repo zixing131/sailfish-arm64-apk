@@ -26,7 +26,7 @@ By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Way
   - Native Lipstick / Silica cutout and rounded-corner adaptation via `/desktop/sailfish/silica/cutouts` and `rounded_corners` dconf keys, plus a dedicated **Display Settings** launcher shortcut (long-press the app icon).
 
 ### 3. App Ecosystem, Stores & Local RPM Support
-- **Jolla Account & Jolla Store**: Supports registering and signing in with a Jolla account, browsing, and downloading apps from the official Jolla Store.
+- **Jolla Account & Full `aarch64` Jolla Store Catalog**: Supports registering and signing in with a Jolla account, browsing the complete `aarch64` Jolla Store catalog (featured banners, New Apps, Top Apps such as File Browser, MeeCast, CodeReader, etc.), and downloading/installing compiled `aarch64` & `noarch` apps directly. SSU board-mapping maps the real Android host model (`etc/hw-release` & `prettyModel`, preserved in Settings → About product) to Sailfish's recognized `aarch64` model `ginkgo` while keeping early `.init_array` `/var/cache/ssu/` & `/etc/unique-id` redirection in `libsfosfs.so` and immediate `store` index refresh on `RepoSetData("refresh-now")`.
 - **Built-in Sailfish Club Repository**: Pre-integrated **Sailfish Club Repo (`harbour-sailfishclub-repo`)** alongside core native Sailfish apps (Settings, Sailfish Browser / Gecko 115 with mobile/desktop UA toggle and FFmpeg 5.1 H.264/AAC HTML5 video support, Gallery, Camera, Clock, People/Contacts, Phone/Messages UI, MeeCalc, Tutorial, Silica Component Gallery).
 - **Unified RPM `Requires` & `Recommends` Resolution, Streaming Large-RPM Unpack & External Link Handoff**: Built-in `rpm` / `rpmdec` (supporting up to 512 MiB CPIO payloads via disk-streaming extraction) and PackageKit stack unify transitive RPM `Requires` (Tag `1049`) and `Recommends` (Tag `5046` / `<rpm:recommends>`, e.g., automatically pulling Moyu IME's 146 MiB Pinyin & English Rime data packs) across **Jolla Store (`InstallPackages`)**, **in-Sailfish local `.rpm` installs (`InstallFiles` via Sailfish Club / FileManager / `pkcon install-local` / `zypper`)**, and the **Android launcher "Local Software → Install Local RPM"** shortcut (live hot-install via PackageKit with zero restart when running, or offline `reqs.txt` persistence with automatic first-launch repair for both ELF and pure QML `noarch` apps, plus RPM version sorting, library/component-only RPMs, and private-subdir `.so` binding). Dependencies are resolved across `apps`, `jolla`, all enabled custom community repos, and `store`, then shared in `_shared-libs` (`pkgs.tsv`) across restarts without duplicate downloads. Also bundles official Sailfish 5.2 **Python 3.11 + `pyotherside` + `python3-dbus` + `python3-gobject` + GLib typelibs** with automatic D-Bus service activation (supporting WunderFTP, Quick Share, Moyu Rime, etc.), plus seamless in-app `Qt.openUrlExternally()` / `xdg-open` handoff to Sailfish Browser and `invoker` cross-app launching.
 - **Localization, Third-Party IMEs, WebView & Harbour C++ Apps**: Full Simplified Chinese system translations, POSIX path redirection (`libsfosfs.so`, including `SailfishApp::pathTo()` `<cache>/share/` remapping and `statx`), automatic Harbour `/usr/share/<app>/lib` private `.so` binding (e.g., Organic Maps), automatic Mesa/Gecko runtime routing for third-party `Sailfish.WebView` apps (e.g., Scaler), and relative/absolute `file:///usr/` QML import relocation enabling third-party keyboards (e.g., Moyu IME, Souniao Chinese IME). No longer requires an Android lockscreen password/PIN to launch.
@@ -110,10 +110,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` automatically reads `android:versionName` from [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) and outputs signed, 16 KiB-aligned APKs into `android/.probe-build/` using a unified naming format:
 
-| Build Mode | Command Flag | Output Filename Format | Example (`0.9.1`) |
+| Build Mode | Command Flag | Output Filename Format | Example (`0.9.2`) |
 | --- | --- | --- | --- |
-| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.9.1_release.apk` |
-| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.9.1_debug.apk` |
+| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.9.2_release.apk` |
+| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.9.2_debug.apk` |
 
 - `--release` compiles Java with `-g:none`, runs D8 with `--release`, and sets `android:debuggable="false"`.
 - Custom signing keystore is supported via `--keystore <path> --ks-pass <pass> --ks-alias <alias>`. Without `--keystore`, the script reuses `android/.probe-build/debug.jks` so incremental upgrades can install in place with `adb install -r`.
@@ -121,7 +121,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### Install & Launch
 
 ```bash
-adb install -r android/.probe-build/凤尾鱼_0.9.1_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.9.2_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```

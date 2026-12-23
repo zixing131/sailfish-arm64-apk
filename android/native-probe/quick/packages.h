@@ -1902,6 +1902,14 @@ public:
                 if (param == "remove" && validId(repoId))
                     QFile::remove("etc/zypp/repos.d/" + repoId + ".repo");
                 fprintf(stderr, "SFOS_PK_REPO_DATA=%s param=%s\n", qPrintable(repoId), qPrintable(param));
+                if (param == "refresh-now" && repoId == "store") {
+                    storeLoaded = false;
+                    QFile::remove(cacheDir() + "/store-index-v2.tsv");
+                    fetchRepo("store", storeBase, storeQuery, true, true, [this, path](bool, const QString &) {
+                        finishTx(path, PK_EXIT_SUCCESS);
+                    });
+                    return true;
+                }
                 finishTx(path, PK_EXIT_SUCCESS);
                 return true;
             }

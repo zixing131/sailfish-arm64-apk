@@ -564,10 +564,16 @@ final class QuickRuntime {
                     + "HOME_URL=\"https://sailfishos.org/\"\n";
             Files.write(root.resolve("etc/hw-release"), hwRelease.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             var boardDir = Files.createDirectories(root.resolve("usr/share/ssu/board-mappings.d"));
-            String boardIni = "[hwrelease.device]\n" + slug + "=" + slug + "\n\n[" + slug + "]\n"
-                    + "prettyModel=" + model + "\ndeviceManufacturer=" + man + "\ndeviceDesignation=" + slug
-                    + "\nimg-arch=aarch64\nimg-type=fs\n\n[var-" + slug + "]\nvendor=" + man + "\nmaintainer=sailfish-native\n";
-            Files.write(boardDir.resolve("05-android-host.ini"), boardIni.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            Files.deleteIfExists(boardDir.resolve("05-xiaomi-vince.ini"));
+            Files.deleteIfExists(boardDir.resolve("05-android-host.ini"));
+            Files.deleteIfExists(root.resolve("var/cache/ssu/board-mappings.ini"));
+            // Map the real host Android model (kept in etc/hw-release & prettyModel) to Sailfish's recognized
+            // aarch64 community model "ginkgo" so store-api.jolla.com serves the full aarch64 catalog & banners
+            // matching store-repository.jolla.com/ginkgo/aarch64/, while Settings -> About still shows host hardware.
+            String boardIni = "[hwrelease.device]\nginkgo=" + slug + "\n\n[ginkgo]\n"
+                    + "prettyModel=" + model + "\ndeviceManufacturer=" + man + "\ndeviceDesignation=ginkgo"
+                    + "\nimg-arch=aarch64\nimg-type=fs\n\n[var-ginkgo]\nvendor=" + man + "\nmaintainer=sailfish-native\n";
+            Files.write(boardDir.resolve("99-android-host.ini"), boardIni.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             var defaultKeys = root.resolve("usr/share/libsailfishkeyprovider/storedkeys.ini");
             if (Files.isRegularFile(defaultKeys)) {
                 var keysDir = Files.createDirectories(homePath.resolve(".local/share/system/privileged/Keys"));
