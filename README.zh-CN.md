@@ -1,181 +1,166 @@
-# Sailfish OS x86 Live
+# 风味旗鱼（Sailfish Native ARM64 for Android）
 
 [English](README.md) | 简体中文
 
-**Android ARM64 开发中：**[ARM64 包源验证与免 root APK 探针](android/README.md)。下文是原有的 x86 LiveCD 构建与使用说明。
+**风味旗鱼** 是一款能在**未 Root 的 ARM64 Android 手机**上以单个 APK 原生运行正版 **Sailfish OS 5.2.0.22（Finlayson）** 桌面系统的项目——**无需 Android Root、无需 QEMU 虚拟机、无需刷机或修改内核，全程保持 SELinux `Enforcing`**。
 
-镜像以 64 位 Ubuntu Base 24.04.5 为宿主，在容器中运行 32 位 Sailfish OS 5.2.0.22（i486）。ISO 文件名和 GitHub Actions 产物名称中的 `amd64` 指的是 Ubuntu 宿主的架构。Sailfish 根文件系统来自官方 5.1.0.11 SDK 模拟器，并通过官方 5.2.0.22 软件源升级。锁屏与桌面默认横屏。常规启动尝试 GPU 渲染；显卡或缓冲共享检查失败时自动使用软件渲染，basic graphics 模式强制使用软件渲染。
+项目通过兼容层与 Termux glibc 2.44 运行时，在 Android 宿主 ARM64 内核上直接执行官方 Sailfish OS ARM64 ELF 二进制文件（Qt 5.6.3、Lipstick Wayland 合成器、Silica UI 框架、Gecko 115 浏览器及核心系统守护进程），并自研高帧率合成桥接与 Android 硬件适配层，在现代安卓旗舰与主流 ARM64 机型上提供原汁原味且流畅的旗鱼系统体验。
 
-## 构成
+---
 
-- GRUB 提供 BIOS 和 x86_64 UEFI 引导。
-- casper 从 SquashFS 启动 Ubuntu，将更改写入 `writable` 持久化卷；没有该卷时使用 RAM Overlay。
-- systemd-nspawn 启动独立的 Sailfish 系统和用户会话。
-- 容器提供 `CAP_SYS_TIME`，供 Sailfish 时钟服务调整系统时间。
-- Xorg 与 Weston 9 接收 Lipstick 的嵌套 Wayland 输出。Weston 9 提供 Qt 5.6 使用的旧版 `wl_shell` 协议。
-- Mesa 25.2.8 从固定源码构建为 amd64 和 i386 两套，启用 Qt 5.6 所需的 `EGL_WL_bind_wayland_display` / `wl_drm`。前者供 Weston 使用，后者供 Lipstick 与应用使用。
-- `src/wayland-parent.c` 处理 Lipstick 服务端与客户端共用 `WAYLAND_DISPLAY` 的兼容问题，也支持 GLVND 延迟加载的 Wayland 客户端。启动脚本通过 `sg` 保留 Lipstick 的 privileged 组身份。
-- 容器接入 `/dev/dri`，Sailfish 硬件组号与 Ubuntu 对齐，图形库缓存让应用预加载器与普通应用加载同一套 Mesa。
-- Ubuntu NetworkManager 管理物理网络，Sailfish ConnMan 通过虚拟以太网自动连接。systemd.path 将上游 DNS 同步到 root 拥有的副本，供 Sailfish 和应用沙箱读取。
-- 容器有线接口在 ConnMan 启动前命名为 `wlan0`，通过有线 DHCP 获取地址，开发者设置读取该接口的实际 IPv4 地址。
-- systemd-networkd 管理独立网桥 `sfos0` 的自动地址池、DHCP 和 NAT，容器重连期间保留网关地址。
+## 核心功能与特性
 
-## 使用 GitHub Actions 打包
+### 1. 免 Root 原生 ARM64 直接运行（无虚拟机）
+- 直接在手机 ARM64 CPU 上执行官方 **Sailfish OS 5.2.0.22 AArch64** 原生二进制文件，彻底摆脱 QEMU TCG 指令翻译开销。
+- APK 锁定 `minSdkVersion=28` / `targetSdkVersion=28`，支持在普通应用权限下直接加载运行内置与后续安装的 ARM64 旗鱼程序，无需解锁 Bootloader 或获取手机 Root 权限。
+- 私有隔离运行完整的旗鱼基础服务栈：用户/设备双 D-Bus 总线、`dconf`、`timed`（时钟/闹钟）、`profiled`（情景模式）、`ambienced`（氛围引擎）、`ofonod`、`maliit-server`（原生键盘）以及原版 `Lipstick` 桌面合成器。
 
-1. 在仓库中打开 [Actions → Build Sailfish LiveCD](https://github.com/0312birdzhang/sailfish-x86-livecd/actions/workflows/build-livecd.yml)。
-2. 点击 **Run workflow**，选择要打包的分支，然后确认运行。
-3. 构建成功后，打开对应的运行记录，在 **Artifacts** 中下载 **sailfish-live-amd64**。压缩包包含可启动的 ISO、16 GiB VMware 持久化磁盘、校验文件和构建清单，最长保留 7 天。
+### 2. Adreno GPU 硬件加速与 70–90+ FPS 高帧率合成
+- **Turnip Vulkan 硬件渲染**：内置 ANGLE（Wayland EGL）+ Mesa Turnip Vulkan 驱动，启动时通过带缓存的自检程序（`gpucheck`）自动探测本机硬件能力，支持骁龙 8 Elite（Adreno 830）、骁龙 8 Gen 2（Adreno 740）等兼容 Adreno 机型开启硬件加速，其余芯片自动无缝回退至 Mesa `llvmpipe`。
+- **高性能合成与上传管线**：自研 `libsfoscomp.so` BGRA 持久纹理池、脏行增量 PBO 异步上传、并行 Wayland 帧回调与空闲 VSync 休眠机制，桌面交互与原生应用内均可达到 **70–90+ FPS** 的流畅表现。
+- **原版旗鱼视觉体验**：
+  - 完整集成官方 `sailfish-fonts` 13 套字体（`SailSansPro-Light/ExtraLight`、简体中文默认回退字体文泉驿正黑 `wqy-zenhei.ttc`、`DejaVu`、`Liberation`、`NotoEmoji`、`Symbola`），并自动扫描挂载第三方应用自带图标字体（如 FontAwesome）；
+  - 针对现代高分辨率屏幕校准 DPI 缩放比例，界面布局清晰舒展；
+  - 完整还原 `ambienced` 氛围系统，支持壁纸氛围切换以及全屏应用与主页实时卡片封面的透明氛围色继承；
+  - 通过 Lipstick / Silica 原生 `dconf` 键（`/desktop/sailfish/silica/cutouts` 与 `rounded_corners`）自动同步安卓屏幕挖孔与圆角参数，并配套独立「显示设置」快捷入口（长按应用图标即可进入）灵活控制全屏与避让区域。
 
-解压后，在解压目录中校验 ISO 和持久化磁盘：
+### 3. 应用生态、商店与本地 RPM 安装
+- **Jolla 账号与官方商店**：支持注册和登录 Jolla 账号，直连 Jolla 官方商店浏览、下载和安装应用。
+- **内置社区仓库与系统应用**：内置 **旗鱼俱乐部仓库（`harbour-sailfishclub-repo`）** 及全套原版系统应用（设置、原生 Gecko 115 浏览器、图库、相机、时钟、联系人、电话/消息界面、计算器 MeeCalc、教程、Silica 组件库等）。
+- **本地 `.rpm` 安装与缺失依赖自动补齐**：内置原生 `rpm` / `rpmdec` 兼容工具链，支持商店在线安装与本地 `.rpm` 软件包安装/卸载，遇到缺少的共享库时自动下载补齐，并完整支持 `xdg-open` 与 `invoker` 跨应用拉起。
+- **完整简体中文与第三方输入法**：内置全套简体中文系统翻译，结合 `libsfosfs.so` POSIX 路径重定向库，支持安装和启用搜鸟输入法等第三方中文输入法。
 
-```bash
-sha256sum -c SHA256SUMS sailfish-persistence-16G.vmdk.sha256
-```
+### 4. 免登录开发者模式、内置 SSH 与虚拟 Rootfs 环境
+- **免登录开发者工具**：进入 **设置 → 系统 → 开发者工具**，无需登录 Jolla 账号即可直接开启开发者模式、远程 SSH 连接以及官方原生帧速率（FPS）实时浮窗。
+- **内置 Dropbear SSH 服务**：集成静态 ARM64 Dropbear SSH 服务（`sfos-sshd`，默认端口 `2222`），可在开发者工具页直接自定义监听端口，并实时读取显示手机当前 WLAN IP 与 USB 地址。
+- **虚拟 `/` 根目录与内部 `root` / `devel-su`**：集成官方 5.2 动态 `busybox` 与自研 `libsfosroot.so` / `sfos-sh` / `sfos-su`，呈现完整的 Sailfish OS 虚拟根目录视图（`/bin`、`/etc`、`/usr`、`/home/defaultuser`、`/root`、`/opt`、`/var`、`/tmp`、`/sdcard`），同时支持 `defaultuser` 登录后 `devel-su` / `su` 提权，以及直接使用 `root@` SSH 登录。
 
-## 本地制作
+### 5. Android 硬件与系统能力桥接
+- **网络与证书**：`HostNetwork` 实时同步 Android Wi-Fi / 蜂窝 / VPN 状态到 ConnMan，主机名解析委托 Android 当前网络并采用 Android 信任证书校验 HTTPS。
+- **音频输出**：通过私有 PulseAudio FIFO 管线向 Android `AudioTrack` 输出 48 kHz 双声道 PCM16 音频。
+- **相机与私有图库**：基于 Android Camera2 实现前后摄取景、触摸对焦、JPEG 拍照及 720p H.264/AAC 录像（保存至 APK 私有存储）；内置 TinySPARQL 内存图库索引与 Android `MediaPlayer` 视频硬解回放。
+- **电池、亮度与蓝牙**：通过 MCE 同步宿主电量、充电状态、省电模式与屏幕亮度，支持在设置中查看 Android 已配对蓝牙设备并一键跳转系统设置管理。
 
-在本工作目录执行以下命令。
+---
 
-```bash
-./build.sh
-```
+## 系统架构概览
 
-下载、缓存、展开文件和日志默认保存到 `/home/bird/data/tmp/sfos-live`，输出镜像保存到 `dist`。可以通过 `SFOS_WORK` 调整构建目录。
+| 层级 | 目录位置 | 核心组件 |
+| --- | --- | --- |
+| **Android 宿主层** | `android/native-probe/quick/java/` | `QuickActivity`、`QuickRuntime`、`DesktopFiles`、`HostNetwork`、`HostCamera`、`HostVideos`、`DisplaySettingsActivity` |
+| **原生桥接与合成层** | `android/native-probe/quick/*.cpp`、`*.c` | `quick`（会话监督与 Wayland 合成器）、`libsfoscomp.so`、`libsfosshm.so`、`libsfosdata.so`、`libsfosfs.so`、`libsfosroot.so`、`libsfoscamera.so`、`libsfoscontacts.so`、`sfos-sshd`、`sfos-sh`、`sfos-su`、`rpm`、`rpmdec`、`invoker`、`xdg-open` |
+| **Sailfish 用户空间** | 由 Sailfish OS 5.2.0.22 ARM64 制备 | Termux glibc 2.44、Qt 5.6.3、Lipstick、Silica、Gecko 115、ANGLE + Turnip Vulkan / Mesa llvmpipe、官方应用与字体 |
+| **APK 构建工具链** | `android/build-probe.py`、`android/native_payload.py` | 直接调用 `javac` + `d8` + `aapt2` + `zipalign`（16 KiB 对齐）+ `apksigner` 打包，无需 Gradle 或 NDK |
 
-```bash
-SFOS_WORK=/home/bird/data/tmp/sfos-live ./build.sh
-```
+---
 
-构建使用用户命名空间和子 UID/GID 映射。本机已具备所需权限和工具，依赖包含 `lxc-usernsexec`、`unshare`、GCC、Python 3、QEMU、7-Zip、rsync、SquashFS 工具。脚本在数据盘本地展开 fuse2fs，并在 Ubuntu 根文件系统内部安装制镜工具。
+## 编译指南
 
-基础输入固定版本并校验 SHA256。Ubuntu 软件包由 noble 软件源安装，实际版本记录在 `dist/ubuntu-packages.tsv`，Sailfish 软件包记录在 `dist/sailfish-packages.tsv`，下载输入记录在 `dist/inputs.json`。目标版本由 `config/release.json` 统一控制，各版本 rootfs 使用独立构建缓存。
+### 环境依赖
 
-Mesa 编译依赖在 `SFOS_WORK/build/graphics-sdk` 中安装，包含 amd64 和 i386 开发库。图形源码、构建参数与安装文件校验值记录在 `dist/graphics-amd64.json` 和 `dist/graphics-i386.json`；SDK 包版本记录在 `dist/graphics-sdk-packages.tsv`。首次构建需要下载编译依赖并完成两套 Mesa 编译。
+1. **Android APK 打包环境**（支持 Windows 与 Linux）：
+   - **Python 3.9+**
+   - **JDK 17+**（提供 `javac`、`java`、`keytool`）
+   - **Android SDK**：需安装 **Platform 36**（`platforms/android-36/android.jar`）和 **Build Tools 36.0.0**（`build-tools/36.0.0`）
+   - **ADB**（`platform-tools`），用于手机安装调试
+   - **不需要**安装 Gradle 或 Android NDK
 
-当前镜像使用 SDK 原有软件包集合，额外软件安装已停用。
+2. **原生套件制备与 ARM64 交叉编译环境**（Linux x86_64/ARM64 或 WSL）：
+   - Python 依赖：`pip install rpmfile zstandard pyelftools Pillow`（要求 `Pillow >= 9.1`）
+   - 交叉编译器：`aarch64-linux-gnu-gcc` 与 `aarch64-linux-gnu-g++`（也支持 `clang` 或 `zig cc` 指向 `aarch64-linux-gnu`）及 `binutils`
+   - `qemu-user`（`qemu-aarch64`）：仅在 x86_64 构建机编译时需要，用于在构建期运行与 Qt 5.6.3 匹配的 `moc`
+   - 基础镜像包：本地 Sailfish OS 5.2.0.22 ARM64 镜像压缩包（`sailfishos-vince-release-5.2.0.22-devel-20261030.zip`）
 
-2026-11-24 的 5.2.0.22 构建已验证 GPU 与软件回退启动、正常设置应用、沙箱
-计算器的 GPU 访问，以及开发者模式 SSH 开启、经宿主端口 2222 的密码登录和关闭。
-使用者在启用 3D 加速的 VMware 环境实测约 50 FPS。
+### 完整从零编译步骤
 
-## 启动
-
-将 `dist/sailfish-live-5.2.0.22-amd64.iso` 写入 U 盘，从 BIOS 或 UEFI 启动菜单选择该 U 盘。自建 GRUB 使用关闭 Secure Boot 的 UEFI 环境。
-
-启动菜单默认进入 `persistent` 模式，并提供持久化/临时会话各自的 basic graphics
-选项。basic graphics 携带 `nomodeset`，临时会话携带 `nopersistent`。
-
-## Live 持久化
-
-持久化需要两部分：ISO 以 `persistent` 参数启动，以及一个标签为 `writable`
-的 ext4 分区。没有持久化卷时，casper 会回退到 RAM，重启会丢失更改。
-
-VMware 可直接使用 `dist/sailfish-persistence-16G.vmdk`。关闭虚拟机，在硬件设置中
-添加硬盘，选择“使用现有虚拟磁盘”，挂载该文件；继续挂载 Live ISO，并选择
-`Sailfish OS Live (persistent)` 启动。磁盘虚拟容量为 16 GiB，初始文件很小，随
-写入增长。正常关机后保留这块磁盘，下次启动沿用同一块。
-
-也可以在构建主机创建不同容量的磁盘文件：
+在仓库根目录依次执行：
 
 ```bash
-python3 scripts/create-persistence-disk.py /path/to/sailfish-data.vmdk --size 32G
+# 1. 制备 Qt 5.6.3 头文件、编译工具及基础 ARM64 运行库
+python3 android/native-probe/quick/prepare.py \
+  /path/to/sailfishos-vince-release-5.2.0.22-devel-20261030.zip \
+  android/.probe-build/desktop
+
+# 2. 组装完整的 Sailfish 5.2 桌面会话与系统资源包
+python3 android/native-probe/quick/session-kit.py --desktop \
+  /path/to/sailfishos-vince-release-5.2.0.22-devel-20261030.zip \
+  android/.probe-build/desktop
+
+# 3. （可选，Adreno 手机强烈推荐）注入 ANGLE + Mesa Turnip Vulkan 硬件加速套件
+python3 android/native-probe/quick/gpu-kit.py android/.probe-build/desktop
+
+# 4. 交叉编译所有原生 ARM64 C/C++ 组件与动态库
+bash android/native-probe/quick/build.sh android/.probe-build/desktop
+
+# 5. 打包并签名 Release 版 APK
+export ANDROID_HOME=/path/to/Android/Sdk
+python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ```
 
-脚本只创建新的 VMDK 文件，包含 GPT 和 `writable` ext4 分区，不操作物理磁盘，
-也不覆盖已有输出文件。
+> **Windows PowerShell 快速重新打包**（已有制备并编译好的原生套件目录，如 `android/.probe-build/desk-26`）：
+>
+> ```powershell
+> $env:ANDROID_HOME = "C:\Users\<用户名>\AppData\Local\Android\Sdk"
+> python android/build-probe.py --quick android/.probe-build/desk-26 --release
+> ```
 
-启动后在 Ubuntu 控制台检查：
+### APK 输出命名规范与签名参数
+
+`android/build-probe.py` 会自动读取 [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) 中的 `android:versionName`，并在 `android/.probe-build/` 下按统一格式输出完成 16 KiB 对齐与签名的 APK：
+
+| 构建模式 | 命令行参数 | 输出文件名格式 | 当前版本示例（`0.7.7`） |
+| --- | --- | --- | --- |
+| **Release 发布版** | `--release` | `风味旗鱼_<版本号>_release.apk` | `风味旗鱼_0.7.7_release.apk` |
+| **Debug 调试版** | *（默认）* | `风味旗鱼_<版本号>_debug.apk` | `风味旗鱼_0.7.7_debug.apk` |
+
+- `--release` 模式会关闭 Java 调试符号（`javac -g:none`）、启用 `D8 --release` 优化，并在清单中写入 `android:debuggable="false"`。
+- 如需使用自有正式签名密钥，可追加 `--keystore <密钥路径> --ks-pass <密码参数> --ks-alias <别名>`；默认复用 `android/.probe-build/debug.jks`，方便日常使用 `adb install -r` 保留数据覆盖安装。
+
+### 安装与启动
 
 ```bash
-cat /run/sailfish-persistence/mode
-cat /run/sailfish-persistence/filesystem
+adb install -r android/.probe-build/风味旗鱼_0.7.7_release.apk
+adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
+adb logcat -s SailfishQuick
 ```
 
-模式为 `persistent`、文件系统为 `ext4` 时持久化有效；模式为 `temporary` 时仍是临时会话。启动日志也会报告
-实际使用的模式。持久化覆盖 Ubuntu 配置及 `/opt/sailfish/rootfs`，因此 Sailfish
-应用、用户文件、设置、开发者密码和 SSH 开关都会保留。`/run` 等运行时目录仍
-由系统在每次启动时创建。
+---
 
-持久化已通过 QEMU 两次完整启动与正常关机验证：Ubuntu 系统及用户文件、
-Sailfish 系统及用户文件、Sailfish 用户文件属主和 SSH 启用状态均在重启后保留。
-验证结果见 `dist/persistence-validation.json`。测试使用独立磁盘，交付的
-`sailfish-persistence-16G.vmdk` 保持初始状态。
+## 使用说明
 
-可使用独立测试盘重复验证（需要可访问的 `qemu:///system` libvirt 服务）：
+### 显示设置与手势操作
+- 在安卓桌面长按 **风味旗鱼** 图标进入 **显示设置**，可切换全屏显示，或分别设置避开顶部状态栏/挖孔区与底部手势导航栏。
+- 屏幕左右边缘向内滑动为旗鱼返回/切卡片手势；按 Android **Home** 键退至后台保持会话，按 **Back** 键唤出退出确认。
+
+### 开发者模式与 SSH 连接
+1. 在旗鱼系统内打开 **设置 → 系统 → 开发者工具**。
+2. 开启 **开发者模式** 与 **远程连接**（无需登录 Jolla 账号），设置连接密码，也可按需修改 SSH 端口（默认 `2222`）。
+3. 在电脑终端使用页面显示的手机 WLAN IP 连接：
 
 ```bash
-python3 scripts/create-persistence-disk.py /path/to/test-data.vmdk --size 2G
-python3 scripts/test-persistence-vm.py \
-  --iso dist/sailfish-live-5.2.0.22-amd64.iso \
-  --disk /path/to/test-data.vmdk --directory /path/to/new-test-results
+# 以普通旗鱼用户登录（登录后可用 devel-su 或 su 提权）
+ssh -p 2222 defaultuser@<手机WLAN_IP>
+
+# 直接以旗鱼内部虚拟 root 登录
+ssh -p 2222 root@<手机WLAN_IP>
 ```
 
-现有镜像也可在 GRUB 菜单按 `e`，在 `linux` 行追加 `persistent`，按 `Ctrl+X`
-启动。这只改变本次启动参数；新版 ISO 已自带相应启动项。
+> **说明**：此处的 `root` 与 `devel-su` 属于 Sailfish OS 沙箱内部的虚拟 `/` 根目录最高权限（容器内显示 `uid=0`），用于调试系统配置、安装软件和日常开发，**不会**破坏或获取 Android 宿主系统的内核 Root 权限。
 
-鼠标按住后水平拖动可解锁，按住屏幕底部向上拖动可打开应用列表。应用中从左侧或右侧边缘向内拖动可返回主屏幕。
+---
 
-纯 TCG 模拟下，首次图形初始化需要等待。Sailfish 显示进入空闲状态后，移动鼠标可以唤醒界面。
+## 延伸文档
 
-## 控制台和网络
+- 原生桌面技术细节与真机测试手册：[`android/native-probe/quick/README.md`](android/native-probe/quick/README.md)
+- 系统服务适配清单：[`android/native-probe/quick/SERVICES.md`](android/native-probe/quick/SERVICES.md)
+- ARM64 原生路线设计与历史性能验证：[`android/NATIVE-0.6.md`](android/NATIVE-0.6.md)
+- 旧版 ARM64 QEMU 虚拟机与 VirGL 方案说明：[`android/README.md`](android/README.md)
+- 旧版 x86 LiveCD 图形构建说明：[`GRAPHICS.md`](GRAPHICS.md)
 
-Ubuntu 控制台用户为 `live`，支持免密 sudo。Sailfish 用户为 `defaultuser`，密码为 `live`。
+---
 
-Sailfish SSH 默认关闭，可在开发者设置中启用远程登录。
+## 运行要求与注意事项
 
-在“设置 → 开发者模式”开启“允许远程连接”并设置登录密码后，通过 Ubuntu
-宿主的 IP 和端口 2222 连接 Sailfish：
-
-```bash
-ssh -p 2222 defaultuser@你的Ubuntu宿主IP
-```
-
-宿主 socket 将连接转发到 Sailfish 容器的端口 22。关闭远程连接开关后，Sailfish
-停止 SSH 服务。图形用户加入 `sailfish-system` 组，允许设置页调用密码管理服务；
-SSH 使用该服务管理的原生配置。
-
-可以通过 `Ctrl+Alt+F2` 进入 Ubuntu 控制台，使用 NetworkManager 配置无线网络。
-
-```bash
-nmcli device
-nmcli device wifi list
-sudo nmcli --ask device wifi connect "你的SSID"
-```
-
-查看启动日志和容器状态可以使用以下命令。
-
-```bash
-sudo journalctl -u sailfish-live.service -b
-sudo machinectl list
-sudo journalctl -M sailfish -b
-```
-
-## 已知适配范围
-
-本版本采用 64 位 Ubuntu 与 32 位 Sailfish 的混合架构。实机显卡、无线网卡、音频和触控兼容性仍需测试。Sailfish 的无线网络界面需要进一步适配到宿主 NetworkManager。
-
-商店下载需要登录 Jolla 账号，账号登录和应用下载尚未验证。
-
-## 验证
-
-早期镜像使用 QEMU 6.2、4 vCPU、4 GiB 内存和 TCG 模拟器取得以下验证记录。当前 5.2.0.22 图形改动通过 GPU 与软件渲染启动测试另行验证，流程见[图形构建和测试说明](GRAPHICS.md)。
-
-| 项目 | 结果 |
-| --- | --- |
-| BIOS 从 ISO 引导并显示 Sailfish 锁屏 | 通过 |
-| UEFI 从 ISO 引导并显示 Sailfish 锁屏 | 通过 |
-| 标准 VGA 与 nomodeset 图形输出 | 通过，使用生成的 kernel/initramfs 直接引导 |
-| 鼠标解锁、应用列表与设置应用 | 通过 |
-| 横屏锁屏、主屏幕与应用列表 | 通过 |
-| 浏览器加载 HTTPS 网页、商店启动与开发者模式设置页 | 通过 |
-| DNS 副本动态更新及应用沙箱启动 | 通过 |
-| timed 时钟服务 | 通过 |
-| 容器 DHCP、DNS 和 HTTPS 访问 | 通过 |
-| ConnMan 重启后的子网与联网状态 | 通过 |
-| 整个 Sailfish 会话重启后的网关与联网状态 | 通过 |
-| Sailfish 音频播放 | 通过，QEMU WAV 后端捕获到非零 PCM 数据 |
-| ISO SHA256 校验 | 通过 |
-
-界面截图保存在 `dist/sailfish-live.png`。
-
-基础镜像和兼容组件来自官方发布目录。[Ubuntu Base](https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/)、[Sailfish SDK 模拟器](https://releases.sailfishos.org/sdk/emulators/)、[Ubuntu Weston 软件包](https://archive.ubuntu.com/ubuntu/pool/universe/w/weston/)
+- **设备要求**：ARM64 架构 Android 手机，Android 9.0 及以上（`API 28+`，主要在 Android 14–15 真机实测），支持 OpenGL ES 3.0+。兼容 Adreno GPU 会自动开启 Turnip Vulkan 加速，其他 ARM64 机型自动以 Mesa `llvmpipe` 运行。
+- **通信与紧急呼叫**：当前未接管 Android 基带，电话与短信界面仅做原生 UI 与历史展示，**拨打电话与紧急呼叫请始终使用 Android 系统自带电话应用**。
+- **许可与合规**：请勿将编译产物 `.apk`、签名密钥或包含 Jolla 专有组件的镜像/软件包提交至公开仓库；对外分发前请自行核对 Sailfish OS / Jolla、Termux glibc、Mesa Turnip、ANGLE、Dropbear、BusyBox 及内置字体的开源与专有许可协议。

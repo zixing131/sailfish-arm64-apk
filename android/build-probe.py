@@ -6,6 +6,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -331,6 +332,8 @@ def main():
         '--out', 'probe-signed.apk', 'probe-aligned.apk')
     run(*signing, 'verify', 'probe-signed.apk')
     run(tool('zipalign'), '-c', '16384', 'probe-signed.apk')
+    version_match = re.search(r'android:versionName="([^"]+)"', manifest.read_text(encoding='utf-8'))
+    version = version_match.group(1) if version_match else '0.0.0'
     output = 'sailfish-arm64.apk' if args.image else 'sailfish-arm64-probe.apk'
     if args.boot_test:
         output = 'sailfish-native-boot-test.apk'
@@ -339,15 +342,19 @@ def main():
     elif args.test_profile:
         output = 'sailfish-native-profile.apk'
     elif args.quick:
-        if desktop and args.release:
-            output = 'sailfish-native-desktop-release.apk'
+        if desktop:
+            suffix = 'release' if args.release else 'debug'
+            output = f'风味旗鱼_{version}_{suffix}.apk'
         else:
-            output = 'sailfish-native-desktop.apk' if desktop else 'sailfish-native-quick.apk'
+            output = 'sailfish-native-quick.apk'
     elif args.vince:
         output = 'sailfish-native-glibc.apk' if args.termux_glibc else 'sailfish-native-test.apk'
     elif args.test_from:
         output = 'sailfish-vm-apps.apk' if args.image else 'sailfish-vm-test.apk'
-    print((WORK / 'probe-signed.apk').replace(WORK / output))
+    final_apk = (WORK / 'probe-signed.apk').replace(WORK / output)
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(errors='replace')
+    print(final_apk)
 
 
 if __name__ == '__main__':

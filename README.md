@@ -1,150 +1,166 @@
-# Sailfish OS x86 Live
+# Sailfish Native ARM64 for Android (风味旗鱼)
 
 English | [简体中文](README.zh-CN.md)
 
-**Android ARM64 work in progress:** see the [AArch64 package check and no-root APK probe](android/README.md). The instructions below describe the existing x86 LiveCD.
+**风味旗鱼 (Sailfish Native ARM64)** runs genuine **Sailfish OS 5.2.0.22 (Finlayson)** ARM64 natively inside a standard Android APK — **no Android root required, no QEMU virtualization, no kernel patching, and SELinux remains `Enforcing`**.
 
-This live image runs 32-bit Sailfish OS 5.2.0.22 (i486) in a container on 64-bit Ubuntu Base 24.04.5. The `amd64` suffix on the ISO and GitHub Actions artifact refers to the Ubuntu host. The Sailfish root filesystem starts from the official Sailfish SDK 5.1.0.11 emulator image and is upgraded using the official 5.2.0.22 repositories. The lock screen and home screen default to landscape. Normal boot tries GPU rendering and falls back to software rendering if the GPU or buffer sharing checks fail. The basic graphics boot option always uses software rendering.
+By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Wayland compositor, Silica UI framework, Gecko 115 browser, and core system daemons) directly on the Android ARM64 kernel through a compatible glibc 2.44 userspace and custom Wayland/D-Bus/hardware bridges, this project delivers a fast, authentic Sailfish OS experience on modern ARM64 Android phones.
 
-## How it works
+---
 
-- GRUB supports BIOS and x86_64 UEFI boot.
-- casper boots Ubuntu from SquashFS and saves changes to a persistence volume labeled `writable`. If that volume is absent, it keeps changes in RAM.
-- systemd-nspawn runs Sailfish and its user session in a container. The container has `CAP_SYS_TIME` so the Sailfish clock service can set the system time.
-- Xorg and Weston 9 display Lipstick's nested Wayland output. Weston 9 provides the legacy `wl_shell` protocol used by Qt 5.6.
-- Mesa 25.2.8 is built from a fixed source release for amd64 and i386, with `EGL_WL_bind_wayland_display` and `wl_drm` enabled for Qt 5.6. Weston uses the amd64 build; Lipstick and Sailfish apps use the i386 build.
-- [`src/wayland-parent.c`](src/wayland-parent.c) handles Lipstick's use of `WAYLAND_DISPLAY` as both a server and a client, including Wayland clients loaded on demand by GLVND. The launcher uses `sg` to preserve Lipstick's `privileged` group membership.
-- The container can access `/dev/dri`, and its hardware group IDs match the Ubuntu host's. The graphics library cache lets the app preloader and regular apps load the same Mesa build.
-- Ubuntu's NetworkManager manages physical network connections. Sailfish ConnMan connects automatically over virtual Ethernet. A systemd path unit syncs upstream DNS settings to a root-owned copy that Sailfish and sandboxed apps can read.
-- The container's Ethernet interface is named `wlan0` before ConnMan starts. It gets an address over wired DHCP, and the developer settings show its actual IPv4 address.
-- systemd-networkd manages the address pool, DHCP, and NAT for the dedicated `sfos0` bridge. The gateway address stays the same when the container reconnects.
+## Key Features
 
-## Build with GitHub Actions
+### 1. True Native ARM64 Execution (Unrooted)
+- Executes real **Sailfish OS 5.2.0.22 AArch64** ELF binaries directly on the host ARM64 CPU via Termux glibc 2.44 dynamic loader — zero CPU emulation overhead.
+- Targets `minSdkVersion=28` / `targetSdkVersion=28` so bundled and user-installed ARM64 Sailfish apps can be executed from the app's private data directory without requiring Android root.
+- Runs isolated private D-Bus (user & system/device buses), `dconf`, `timed`, `profiled`, `ambienced`, `ofonod`, `maliit-server`, and `Lipstick`.
 
-1. Open [Actions → Build Sailfish LiveCD](https://github.com/0312birdzhang/sailfish-x86-livecd/actions/workflows/build-livecd.yml) in this repository.
-2. Select **Run workflow**, choose the branch to build, and confirm.
-3. When the run succeeds, open it and download **sailfish-live-amd64** from **Artifacts**. The archive contains the bootable ISO, a 16 GiB VMware persistence disk, checksums, and build manifests. Artifacts are kept for up to 7 days.
+### 2. High-FPS Rendering & Adreno GPU Acceleration
+- **Hardware GPU Acceleration**: Bundles ANGLE (Wayland EGL) + Mesa Turnip Vulkan driver with an automatic cached runtime probe (`gpucheck`) that enables hardware Vulkan rendering on supported Adreno SoCs (verified on Snapdragon 8 Elite / Adreno 830 and Snapdragon 8 Gen 2 / Adreno 740) and falls back cleanly to Mesa `llvmpipe` on unsupported GPUs.
+- **Zero-Copy Compositor Pipeline**: Custom `libsfoscomp.so` BGRA texture pool, dirty-row incremental PBO asynchronous uploads, parallel Wayland frame callbacks, and idle VSync sleep — delivering **70–90+ FPS** across desktop transitions and inside native Sailfish apps.
+- **Authentic Sailfish Visuals**:
+  - Full official `sailfish-fonts` stack (`SailSansPro-Light/ExtraLight`, `WenQuanYi Zen Hei` for Simplified Chinese, `DejaVu`, `Liberation`, `NotoEmoji`, `Symbola`) plus automatic discovery of app-bundled icon fonts (such as FontAwesome).
+  - High-DPI scaling calibrated for modern high-resolution screens.
+  - Complete `ambienced` ambience engine with proper alpha inheritance across fullscreen apps and live home covers.
+  - Native Lipstick / Silica cutout and rounded-corner adaptation via `/desktop/sailfish/silica/cutouts` and `rounded_corners` dconf keys, plus a dedicated **Display Settings** launcher shortcut (long-press the app icon).
 
-After extracting the archive, verify the ISO and persistence disk from the extracted directory:
+### 3. App Ecosystem, Stores & Local RPM Support
+- **Jolla Account & Jolla Store**: Supports registering and signing in with a Jolla account, browsing, and downloading apps from the official Jolla Store.
+- **Built-in Sailfish Club Repository**: Pre-integrated **Sailfish Club Repo (`harbour-sailfishclub-repo`)** alongside core native Sailfish apps (Settings, Sailfish Browser / Gecko 115, Gallery, Camera, Clock, People/Contacts, Phone/Messages UI, MeeCalc, Tutorial, Silica Component Gallery).
+- **Local `.rpm` Installer & Auto Dependency Repair**: Built-in `rpm` / `rpmdec` compatibility layer installs both store and local ARM64 `.rpm` packages, automatically fetches missing shared libraries when needed, and supports `xdg-open` and `invoker` cross-app launching.
+- **Localization & Third-Party Input Methods**: Full Simplified Chinese system translations and POSIX path redirection (`libsfosfs.so`) enabling third-party keyboards (e.g., Souniao Chinese IME).
 
-```bash
-sha256sum -c SHA256SUMS sailfish-persistence-16G.vmdk.sha256
-```
+### 4. Built-in SSH, Developer Tools & Virtual Sailfish Rootfs
+- **Login-Free Developer Mode**: Open **Settings → System → Developer tools** without needing a Jolla account to toggle Developer Mode, SSH remote access, and the official Silica FPS overlay.
+- **Built-in Dropbear SSH Server**: Static ARM64 Dropbear SSH server (`sfos-sshd`, default port `2222`) with customizable port directly inside Developer Tools and live Android WLAN IP / USB address reporting.
+- **Virtual `/` Rootfs & Internal `root` / `devel-su`**: Ships an official Sailfish 5.2 dynamic `busybox` shell environment (`sfos-sh`, `sfos-su`, `libsfosroot.so`) presenting a complete virtual Sailfish `/` hierarchy (`/bin`, `/etc`, `/usr`, `/home/defaultuser`, `/root`, `/opt`, `/var`, `/tmp`, `/sdcard`). Supports both `defaultuser` + `devel-su`/`su` escalation and direct `root@` SSH login inside the Sailfish sandbox.
 
-## Build locally
+### 5. Android Hardware & System Bridges
+- **Networking**: `HostNetwork` monitors Android Wi-Fi/cellular/VPN state for ConnMan, forwards DNS resolution through Android's active network, and uses Android's trusted CA certificates for TLS validation.
+- **Audio**: Private PulseAudio FIFO bridge streaming 48 kHz stereo PCM16 directly to Android `AudioTrack`.
+- **Camera & Private Gallery**: Camera2 bridge supporting front/rear preview, tap-to-focus, JPEG capture, and up to 720p H.264/AAC recording into APK-private storage; TinySPARQL in-memory gallery indexer + Android `MediaPlayer` video playback.
+- **Power, Display & Bluetooth**: Synchronizes Android battery level/charging/power-save state and screen brightness via MCE, and displays Android paired Bluetooth devices with quick handoff to Android system settings.
 
-Run this from the repository root, using a work directory you can write to:
+---
 
-```bash
-SFOS_WORK="$HOME/sfos-live-work" ./build.sh
-```
+## Architecture Overview
 
-Downloads, caches, extracted files, and logs go under `SFOS_WORK`. If unset, the script uses `/home/bird/data/tmp/sfos-live`. The ISO is written to `dist/`.
+| Layer | Location | Key Components |
+| --- | --- | --- |
+| **Android Host App** | `android/native-probe/quick/java/` | `QuickActivity`, `QuickRuntime`, `DesktopFiles`, `HostNetwork`, `HostCamera`, `HostVideos`, `DisplaySettingsActivity` |
+| **Native Bridge & Compositor** | `android/native-probe/quick/*.cpp`, `*.c` | `quick` (session supervisor & Wayland compositor), `libsfoscomp.so`, `libsfosshm.so`, `libsfosdata.so`, `libsfosfs.so`, `libsfosroot.so`, `libsfoscamera.so`, `libsfoscontacts.so`, `sfos-sshd`, `sfos-sh`, `sfos-su`, `rpm`, `rpmdec`, `invoker`, `xdg-open` |
+| **Sailfish OS Userspace** | Prepared from Sailfish OS 5.2.0.22 ARM64 | Termux glibc 2.44, Qt 5.6.3, Lipstick, Silica, Gecko 115, ANGLE + Turnip Vulkan / Mesa llvmpipe, official Sailfish apps & fonts |
+| **APK Builder** | `android/build-probe.py`, `android/native_payload.py` | Direct `javac` + `d8` + `aapt2` + `zipalign` (16 KiB aligned) + `apksigner` pipeline (no Gradle or NDK required) |
 
-The build uses user namespaces and subordinate UID/GID mappings. The host needs `lxc-usernsexec`, `unshare`, GCC, Python 3, QEMU tools, 7-Zip, rsync, and SquashFS tools. The script extracts `fuse2fs` into the work directory and installs image creation tools inside the Ubuntu root filesystem.
+---
 
-Base image versions are pinned and verified by SHA256. Ubuntu packages come from the Noble repositories. The installed versions are listed in [`dist/ubuntu-packages.tsv`](dist/ubuntu-packages.tsv) and [`dist/sailfish-packages.tsv`](dist/sailfish-packages.tsv), and the downloaded inputs are recorded in [`dist/inputs.json`](dist/inputs.json). [`config/release.json`](config/release.json) sets the target version, and each version has a separate root filesystem cache.
+## Build Guide
 
-Mesa build dependencies, including amd64 and i386 development libraries, are installed in `$SFOS_WORK/build/graphics-sdk`. The graphics sources, build options, and file checksums are recorded in [`dist/graphics-amd64.json`](dist/graphics-amd64.json) and [`dist/graphics-i386.json`](dist/graphics-i386.json). The SDK package versions are listed in [`dist/graphics-sdk-packages.tsv`](dist/graphics-sdk-packages.tsv). The first build downloads the dependencies and compiles Mesa for both architectures.
+### Prerequisites
 
-The current image uses the SDK's original package set. Installation of extra packages is disabled.
+1. **Android Packaging Tools** (Windows or Linux):
+   - **Python 3.9+**
+   - **JDK 17+** (`javac`, `java`, `keytool`)
+   - **Android SDK** with **Platform 36** (`platforms/android-36/android.jar`) and **Build Tools 36.0.0** (`build-tools/36.0.0`)
+   - **ADB** (`platform-tools`) for installing on a phone
+   - No Gradle or Android NDK is needed.
 
-## Boot the image
+2. **Native Kit Preparation & ARM64 Cross-Compilation** (Linux x86_64/ARM64 or WSL):
+   - Python packages: `pip install rpmfile zstandard pyelftools Pillow` (`Pillow >= 9.1`)
+   - Cross-compiler: `aarch64-linux-gnu-gcc` & `aarch64-linux-gnu-g++` (or `clang` / `zig cc` targeting `aarch64-linux-gnu`) + `binutils`
+   - `qemu-user` (`qemu-aarch64`) when compiling on x86_64 hosts (used only at build time to run the matching Qt 5.6.3 `moc`)
+   - Base Sailfish OS 5.2.0.22 ARM64 image archive (`sailfishos-vince-release-5.2.0.22-devel-20261030.zip`)
 
-Write the generated `dist/sailfish-live-5.2.0.22-amd64.iso` to a USB drive and select it in the BIOS or UEFI boot menu. Disable Secure Boot when using UEFI to boot this image.
+### Full Build From Scratch
 
-The default GRUB entry requests persistence. The menu offers basic graphics entries for both persistent and temporary sessions. Basic graphics adds `nomodeset`; temporary sessions add `nopersistent`.
-
-Click and drag sideways to unlock the screen. Drag up from the bottom to open the app drawer, or swipe inward from either side of an app to return to the home screen.
-
-On QEMU with TCG, graphics initialization can take a while. If the display goes idle, move the mouse to wake it.
-
-## Save changes across reboots
-
-Persistence requires the `persistent` boot option and an ext4 partition labeled `writable`. If casper cannot find that partition, it keeps changes in RAM and discards them on reboot.
-
-For VMware, you can use `dist/sailfish-persistence-16G.vmdk` if you have a copy, or create a new VMDK on the build host:
-
-```bash
-python3 scripts/create-persistence-disk.py /path/to/sailfish-data.vmdk --size 32G
-```
-
-The script creates a new VMDK with a GPT partition table and a `writable` ext4 partition. It does not modify physical disks or overwrite existing files. With the VM powered off, add the VMDK as an existing virtual disk in the hardware settings. Keep the Live ISO attached and choose **Sailfish OS Live (persistent)**. Reuse the same virtual disk after a normal shutdown. The 16 GiB image starts small and grows as data is written.
-
-After booting, check the Ubuntu console:
-
-```bash
-cat /run/sailfish-persistence/mode
-cat /run/sailfish-persistence/filesystem
-```
-
-If the mode is `persistent` and the filesystem is `ext4`, changes are being saved. A mode of `temporary` means changes will be lost on reboot. The boot log also reports the active mode. Persistence covers Ubuntu configuration and `/opt/sailfish/rootfs`, including Sailfish apps, user files, settings, the developer password, and the SSH setting. Runtime directories such as `/run` are recreated on each boot.
-
-Persistence was verified across two complete QEMU boots and normal shutdowns. Ubuntu and Sailfish system and user files, Sailfish user file ownership, and the SSH enabled state all survived a reboot. See [`dist/persistence-validation.json`](dist/persistence-validation.json). The test used a separate disk and left the 16 GiB image in its initial state.
-
-To repeat the test with a separate disk, you need access to the `qemu:///system` libvirt service:
+Run from the repository root:
 
 ```bash
-python3 scripts/create-persistence-disk.py /path/to/test-data.vmdk --size 2G
-python3 scripts/test-persistence-vm.py \
-  --iso dist/sailfish-live-5.2.0.22-amd64.iso \
-  --disk /path/to/test-data.vmdk --directory /path/to/new-test-results
+# 1. Prepare Qt 5.6.3 headers, tools, and base ARM64 libraries
+python3 android/native-probe/quick/prepare.py \
+  /path/to/sailfishos-vince-release-5.2.0.22-devel-20261030.zip \
+  android/.probe-build/desktop
+
+# 2. Assemble the full Sailfish 5.2 desktop session & system assets
+python3 android/native-probe/quick/session-kit.py --desktop \
+  /path/to/sailfishos-vince-release-5.2.0.22-devel-20261030.zip \
+  android/.probe-build/desktop
+
+# 3. (Optional, recommended for Adreno GPUs) Add ANGLE + Mesa Turnip Vulkan GPU kit
+python3 android/native-probe/quick/gpu-kit.py android/.probe-build/desktop
+
+# 4. Cross-compile native ARM64 C/C++ binaries and libraries
+bash android/native-probe/quick/build.sh android/.probe-build/desktop
+
+# 5. Package & sign the Release APK
+export ANDROID_HOME=/path/to/Android/Sdk
+python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ```
 
-On older images, press `e` in GRUB, append `persistent` to the `linux` line, then press `Ctrl+X` to boot. This changes the options for that boot only. The current image already includes dedicated menu entries.
+> **Windows PowerShell quick repack** (when the prepared native kit directory, e.g. `android/.probe-build/desk-26`, is already present):
+>
+> ```powershell
+> $env:ANDROID_HOME = "C:\Users\<user>\AppData\Local\Android\Sdk"
+> python android/build-probe.py --quick android/.probe-build/desk-26 --release
+> ```
 
-## Console and networking
+### APK Naming Convention & Signing Options
 
-The Ubuntu console user is `live` and can run `sudo` without a password. The Sailfish user is `defaultuser`, with the default password `live`.
+`android/build-probe.py` automatically reads `android:versionName` from [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) and outputs signed, 16 KiB-aligned APKs into `android/.probe-build/` using a unified naming format:
 
-SSH access to Sailfish is off by default. In **Settings → Developer mode**, enable remote connections and set the login password. Connect to the Ubuntu host's IP address on port 2222:
+| Build Mode | Command Flag | Output Filename Format | Example (`0.7.7`) |
+| --- | --- | --- | --- |
+| **Release** | `--release` | `风味旗鱼_<version>_release.apk` | `风味旗鱼_0.7.7_release.apk` |
+| **Debug** | *(default)* | `风味旗鱼_<version>_debug.apk` | `风味旗鱼_0.7.7_debug.apk` |
+
+- `--release` compiles Java with `-g:none`, runs D8 with `--release`, and sets `android:debuggable="false"`.
+- Custom signing keystore is supported via `--keystore <path> --ks-pass <pass> --ks-alias <alias>`. Without `--keystore`, the script reuses `android/.probe-build/debug.jks` so incremental upgrades can install in place with `adb install -r`.
+
+### Install & Launch
 
 ```bash
-ssh -p 2222 defaultuser@<ubuntu-host-ip>
+adb install -r android/.probe-build/风味旗鱼_0.7.7_release.apk
+adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
+adb logcat -s SailfishQuick
 ```
 
-Replace `<ubuntu-host-ip>` with the host's actual IP address. The host socket forwards connections to port 22 in the container. Disabling remote connections stops the Sailfish SSH service. The graphical user belongs to the `sailfish-system` group so the settings app can use Sailfish's native password service, which manages the SSH configuration.
+---
 
-Press `Ctrl+Alt+F2` to switch to the Ubuntu console and configure Wi-Fi with NetworkManager:
+## Usage Tips
+
+### Display & Cutout Settings
+- Long-press the **风味旗鱼** icon on your Android home screen and open **Display Settings** (`显示设置`) to toggle fullscreen mode or independently avoid the top status bar/camera cutout and bottom navigation bar.
+- Swipe inward from the side edges for Sailfish gestures; use Android **Home** to background the session cleanly, and **Back** to access the exit prompt.
+
+### Developer Mode & SSH Access
+1. Inside Sailfish OS, open **Settings → System → Developer tools** (`设置 → 系统 → 开发者工具`).
+2. Enable **Developer mode** and **Remote connection** (no Jolla account required), set a password, and optionally edit the SSH port (default `2222`).
+3. Connect from your PC using the WLAN IP shown on the same page:
 
 ```bash
-nmcli device
-nmcli device wifi list
-sudo nmcli --ask device wifi connect "YOUR_SSID"
+# Standard Sailfish user (with devel-su / su escalation)
+ssh -p 2222 defaultuser@<PHONE_WLAN_IP>
+
+# Direct virtual root login inside the Sailfish sandbox
+ssh -p 2222 root@<PHONE_WLAN_IP>
 ```
 
-To inspect boot logs and container status:
+> **Note:** `root` and `devel-su` provide full root permissions inside the virtual Sailfish OS `/` environment (`uid=0` inside the sandbox) for system customization, package management, and debugging. They do **not** root your Android phone or bypass Android kernel/SELinux protections.
 
-```bash
-sudo journalctl -u sailfish-live.service -b
-sudo machinectl list
-sudo journalctl -M sailfish -b
-```
+---
 
-## Known limitations
+## Related Documentation
 
-The image combines 64-bit Ubuntu and 32-bit Sailfish. GPU, Wi-Fi, audio, and touchscreen compatibility on physical hardware still need testing. Sailfish's Wi-Fi settings still need to be integrated with NetworkManager on the host.
+- Detailed native desktop technical notes & device tests: [`android/native-probe/quick/README.md`](android/native-probe/quick/README.md)
+- Service inventory & implementation status: [`android/native-probe/quick/SERVICES.md`](android/native-probe/quick/SERVICES.md)
+- Native ARM64 architecture plan & benchmark history: [`android/NATIVE-0.6.md`](android/NATIVE-0.6.md)
+- Legacy ARM64 QEMU VM mode & VirGL notes: [`android/README.md`](android/README.md)
+- Legacy x86 LiveCD graphics notes: [`GRAPHICS.md`](GRAPHICS.md)
 
-Store downloads require a Jolla account. Account sign-in and app downloads have not been verified.
+---
 
-## Validation
+## Requirements & Disclaimers
 
-The November 24, 2026 build of 5.2.0.22 was tested with GPU rendering and software fallback. The Settings app, GPU access from the sandboxed calculator, and enabling and disabling SSH through Developer mode were verified, including a password login through host port 2222. A user reported about 50 FPS in VMware with 3D acceleration enabled. See the [graphics build and testing notes (Chinese)](GRAPHICS.md) for the test procedure.
-
-Earlier builds were tested with QEMU 6.2, 4 vCPUs, 4 GiB of RAM, and TCG:
-
-| Check | Result |
-| --- | --- |
-| BIOS and UEFI boot from the ISO to the Sailfish lock screen | Passed |
-| Standard VGA and `nomodeset` graphics | Passed using the generated kernel and initramfs directly |
-| Mouse unlock, app drawer, and Settings app | Passed |
-| Landscape lock screen, home screen, and app drawer | Passed |
-| HTTPS browsing, Store launch, and Developer mode settings | Passed |
-| Dynamic DNS updates and sandboxed app launch | Passed |
-| `timed` clock service | Passed |
-| Container DHCP, DNS, and HTTPS access | Passed |
-| Gateway and connectivity after restarting ConnMan or the entire Sailfish session | Passed |
-| Sailfish audio playback | Passed; QEMU's WAV backend captured nonzero PCM data |
-| ISO SHA256 verification | Passed |
-
-See the [Sailfish screenshot](dist/sailfish-live.png). The base images and compatibility components come from the official [Ubuntu Base](https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/), [Sailfish SDK emulator](https://releases.sailfishos.org/sdk/emulators/), and [Ubuntu Weston package](https://archive.ubuntu.com/ubuntu/pool/universe/w/weston/) archives.
+- **Device Requirements**: ARM64 Android phone, Android 9.0+ (`API 28+`, tested primarily on Android 14–15), OpenGL ES 3.0+. Turnip Vulkan acceleration is automatically enabled on compatible Adreno GPUs; other ARM64 devices automatically run with Mesa `llvmpipe`.
+- **Telephony**: Native Android cellular modem, voice calls, SMS, and emergency calls are **not** bridged. Always use the Android Phone app for calls and emergency services.
+- **Licensing & Redistribution**: Do **not** commit compiled `.apk` files, private signing keystores, or proprietary Sailfish OS system images/RPM archives to public repositories. Review upstream licenses (Sailfish OS / Jolla, Termux glibc, Mesa Turnip, ANGLE, Dropbear, BusyBox, and bundled fonts) before distributing binaries.
