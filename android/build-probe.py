@@ -228,7 +228,7 @@ def main():
     if args.boot_test:
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.sailfishos.nativeboot" android:versionCode="21" android:versionName="0.8.4-test">
+    package="org.sailfishos.nativeboot" android:versionCode="22" android:versionName="0.8.5-test">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
@@ -247,8 +247,13 @@ def main():
                           '    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>\n'
                           '    <uses-feature android:name="android.hardware.wifi" android:required="false"/>\n'
                           '    <uses-permission android:name="android.permission.BLUETOOTH"/>\n'
+                          '    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>\n'
                           '    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>\n'
+                          '    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>\n'
+                          '    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>\n'
+                          '    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>\n'
                           '    <uses-feature android:name="android.hardware.bluetooth" android:required="false"/>\n'
+                          '    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false"/>\n'
                           '    <uses-permission android:name="android.permission.CAMERA"/>\n'
                           '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'
                           '    <uses-feature android:name="android.hardware.microphone" android:required="false"/>\n'

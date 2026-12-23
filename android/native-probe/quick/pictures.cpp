@@ -129,6 +129,98 @@ void changed(GFileMonitor *, GFile *, GFile *, GFileMonitorEvent, gpointer data)
         return G_SOURCE_REMOVE;
     }, data);
 }
+
+struct DocumentFolder {
+    TrackerSparqlConnection *db;
+    QDir folder;
+    QString tag;
+    QMap<QString, QPair<qint64, qint64>> indexed;
+    guint pending = 0;
+
+    static const char *mimeForExt(const QString &ext, bool &isText) {
+        isText = false;
+        if (ext == "pdf") return "application/pdf";
+        if (ext == "doc") return "application/msword";
+        if (ext == "docx") return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        if (ext == "odt") return "application/vnd.oasis.opendocument.text";
+        if (ext == "rtf") return "application/rtf";
+        if (ext == "xls") return "application/vnd.ms-excel";
+        if (ext == "xlsx") return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        if (ext == "ods") return "application/vnd.oasis.opendocument.spreadsheet";
+        if (ext == "ppt") return "application/vnd.ms-powerpoint";
+        if (ext == "pptx") return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+        if (ext == "odp") return "application/vnd.oasis.opendocument.presentation";
+        if (ext == "txt") { isText = true; return "text/plain"; }
+        return nullptr;
+    }
+
+    bool add(const QFileInfo &entry, const char *mime, bool isText) {
+        const auto url = QUrl::fromLocalFile(entry.absoluteFilePath()).toEncoded();
+        auto *source = tracker_resource_new("urn:sfos:documents");
+        tracker_resource_set_uri(source, "rdf:type", "tracker:IndexedFolder");
+        tracker_resource_set_boolean(source, "tracker:available", TRUE);
+        auto *file = tracker_resource_new(url.constData());
+        tracker_resource_set_uri(file, "rdf:type", "nfo:FileDataObject");
+        tracker_resource_set_take_relation(file, "nie:dataSource", source);
+        tracker_resource_set_string(file, "nie:url", url.constData());
+        tracker_resource_set_string(file, "nfo:fileName", qPrintable(entry.fileName()));
+        tracker_resource_set_int64(file, "nfo:fileSize", entry.size());
+        auto *stamp = g_date_time_new_from_unix_utc(entry.lastModified().toMSecsSinceEpoch() / 1000);
+        tracker_resource_set_datetime(file, "nfo:fileLastModified", stamp);
+        const QByteArray urn = QByteArray("urn:sfos:doc:") + tag.toUtf8() + ":" + entry.fileName().toUtf8().toPercentEncoding();
+        auto *item = tracker_resource_new(urn.constData());
+        tracker_resource_set_uri(item, "rdf:type", isText ? "nfo:PlainTextDocument" : "nfo:PaginatedTextDocument");
+        tracker_resource_set_take_relation(item, "nie:isStoredAs", file);
+        tracker_resource_set_string(item, "nie:title", qPrintable(entry.completeBaseName()));
+        tracker_resource_set_string(item, "nie:mimeType", mime);
+        tracker_resource_set_datetime(item, "nie:contentCreated", stamp);
+        g_date_time_unref(stamp);
+        GError *error = nullptr;
+        const auto ok = tracker_sparql_connection_update_resource(db, TRACKER_PREFIX_TRACKER "Documents", item, nullptr, &error);
+        g_object_unref(item);
+        return ok || failed("doc-insert", error);
+    }
+
+    void refresh() {
+        auto removed = indexed.keys().toSet();
+        folder.refresh();
+        for (const auto &entry : folder.entryInfoList(QDir::Files | QDir::Readable | QDir::NoSymLinks)) {
+            const QString name = entry.fileName();
+            if (name.startsWith('.')) continue;
+            bool isText = false;
+            const char *mime = mimeForExt(entry.suffix().toLower(), isText);
+            if (!mime) continue;
+            const auto version = qMakePair(entry.size(), entry.lastModified().toMSecsSinceEpoch());
+            if (indexed.value(name) != version) {
+                if (!add(entry, mime, isText)) continue;
+                indexed.insert(name, version);
+            }
+            removed.remove(name);
+        }
+        for (const auto &name : removed) {
+            GError *error = nullptr;
+            const QByteArray urn = QByteArray("urn:sfos:doc:") + tag.toUtf8() + ":" + name.toUtf8().toPercentEncoding();
+            const auto uri = QUrl::fromLocalFile(folder.absoluteFilePath(name)).toEncoded();
+            const auto query = QString("DELETE WHERE { GRAPH tracker:Documents { <%1> ?p ?o } };"
+                                       "DELETE WHERE { GRAPH tracker:Documents { <%2> ?p ?o } }")
+                               .arg(QString::fromLatin1(urn), QString::fromLatin1(uri));
+            tracker_sparql_connection_update(db, qPrintable(query), nullptr, &error);
+            if (error) failed("doc-remove", error);
+            else indexed.remove(name);
+        }
+    }
+};
+
+void docsChanged(GFileMonitor *, GFile *, GFile *, GFileMonitorEvent, gpointer data) {
+    auto *docs = static_cast<DocumentFolder *>(data);
+    if (docs->pending) return;
+    docs->pending = g_timeout_add(150, [](gpointer data) -> gboolean {
+        auto *docs = static_cast<DocumentFolder *>(data);
+        docs->pending = 0;
+        docs->refresh();
+        return G_SOURCE_REMOVE;
+    }, data);
+}
 }
 
 int main(int argc, char **argv) {
@@ -147,8 +239,13 @@ int main(int argc, char **argv) {
     const char *services[] = {nullptr};
     tracker_endpoint_set_readonly(TRACKER_ENDPOINT(endpoint), TRUE);
     tracker_endpoint_set_allowed_services(TRACKER_ENDPOINT(endpoint), services);
+    tracker_sparql_connection_update(db, "CREATE SILENT GRAPH tracker:Documents", nullptr, &error);
+    if (error) g_clear_error(&error);
     Album photos{db, QDir(home + "/Pictures/Camera"), false, {}};
     Album videos{db, QDir(home + "/Videos/Camera"), true, {}};
+    DocumentFolder docHome{db, QDir(home + "/Documents"), "docs", {}};
+    DocumentFolder docDownloads{db, QDir(home + "/Downloads"), "dl", {}};
+    DocumentFolder docQuickShare{db, QDir(home + "/Downloads/QuickShare"), "qs", {}};
     for (auto *album : {&photos, &videos}) {
         const auto path = album->folder.absolutePath();
         if (!QDir().mkpath(path) || album->folder.canonicalPath() != path) return 2;
@@ -162,6 +259,19 @@ int main(int argc, char **argv) {
             static_cast<Album *>(data)->refresh();
             return G_SOURCE_REMOVE;
         }, album);
+    }
+    for (auto *docs : {&docHome, &docDownloads, &docQuickShare}) {
+        const auto path = docs->folder.absolutePath();
+        if (!QDir().mkpath(path)) continue;
+        auto *dir = g_file_new_for_path(qPrintable(path));
+        auto *monitor = g_file_monitor_directory(dir, G_FILE_MONITOR_NONE, nullptr, &error);
+        g_object_unref(dir);
+        if (monitor) {
+            g_signal_connect(monitor, "changed", G_CALLBACK(docsChanged), docs);
+        } else if (error) {
+            g_clear_error(&error);
+        }
+        docs->refresh();
     }
     auto *loop = g_main_loop_new(nullptr, FALSE);
     g_bus_own_name_on_connection(bus, service, G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE,

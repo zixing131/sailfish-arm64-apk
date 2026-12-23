@@ -350,17 +350,20 @@ final class DesktopFiles {
                     if (java.io.File.separatorChar == '/') { Files.createSymbolicLink(dst, src); count++; }
                 }
             }
-            for (String sub : new String[]{"qt5/qml", "qt5/plugins", "nemo-transferengine", "girepository-1.0", "python3.11"}) {
-                Path srcQt = srcLib.resolve(sub);
-                if (!Files.isDirectory(srcQt, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                try (var walk = Files.walk(srcQt)) {
-                    for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
-                        if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                        Path rel = srcLib.relativize(src);
-                        Path dst = root.resolve("usr/lib64").resolve(rel);
-                        if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                        ensureRealDir(root, dst.getParent());
-                        if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+            try (var subDirs = Files.list(srcLib)) {
+                for (Path srcSub : subDirs.collect(java.util.stream.Collectors.toList())) {
+                    if (!Files.isDirectory(srcSub, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    String dn = srcSub.getFileName().toString();
+                    if (dn.equals(".build-id") || dn.equals("pkgconfig") || dn.equals("cmake")) continue;
+                    try (var walk = Files.walk(srcSub)) {
+                        for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
+                            if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                            Path rel = srcLib.relativize(src);
+                            Path dst = root.resolve("usr/lib64").resolve(rel);
+                            if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                            ensureRealDir(root, dst.getParent());
+                            if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                        }
                     }
                 }
             }
@@ -463,18 +466,21 @@ final class DesktopFiles {
                     }
                 }
             }
-            for (String sub : new String[]{"qt5/qml", "qt5/plugins", "nemo-transferengine", "girepository-1.0", "python3.11"}) {
-                Path srcQt = srcLib.resolve(sub);
-                if (!Files.isDirectory(srcQt, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                try (var walk = Files.walk(srcQt)) {
-                    for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
-                        if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                        Path rel = srcLib.relativize(src);
-                        Path dst = root.resolve("usr/lib64").resolve(rel);
-                        if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                        ensureRealDir(root, dst.getParent());
-                        if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
-                        else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            try (var subDirs = Files.list(srcLib)) {
+                for (Path srcSub : subDirs.collect(java.util.stream.Collectors.toList())) {
+                    if (!Files.isDirectory(srcSub, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    String dn = srcSub.getFileName().toString();
+                    if (dn.equals(".build-id") || dn.equals("pkgconfig") || dn.equals("cmake")) continue;
+                    try (var walk = Files.walk(srcSub)) {
+                        for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
+                            if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                            Path rel = srcLib.relativize(src);
+                            Path dst = root.resolve("usr/lib64").resolve(rel);
+                            if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                            ensureRealDir(root, dst.getParent());
+                            if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                            else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        }
                     }
                 }
             }

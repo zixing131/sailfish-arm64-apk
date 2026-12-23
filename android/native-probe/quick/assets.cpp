@@ -26,6 +26,7 @@
 #include <QtCore/qtranslator.h>
 #include <QtCore/qurl.h>
 #include <QtDBus/qdbusconnection.h>
+#include <QtDBus/qdbusconnectioninterface.h>
 #include <QtDBus/qdbusmessage.h>
 #include <QtDBus/qdbuspendingcall.h>
 #include <QtGui/qdesktopservices.h>
@@ -1009,7 +1010,11 @@ public:
         QDesktopServices::setUrlHandler(QStringLiteral("mailto"), urlHandler, "openUrl");
         QDesktopServices::setUrlHandler(QStringLiteral("tel"), urlHandler, "openUrl");
         QDesktopServices::setUrlHandler(QStringLiteral("file"), urlHandler, "openUrl");
-        if (app == "jolla-gallery" && !index.start()) fprintf(stderr, "SFOS_PICTURES=unavailable\n");
+        if (app == "jolla-gallery") {
+            auto *ifc = QDBusConnection::sessionBus().interface();
+            if ((!ifc || !ifc->isServiceRegistered("org.freedesktop.Tracker3.Miner.Files")) && !index.start())
+                fprintf(stderr, "SFOS_PICTURES=unavailable\n");
+        }
         if (app == "jolla-camera") qmlRegisterType<CameraStorage>("Sailfish.Native", 1, 0, "CameraStorage");
         auto installQm = [this](const QString &path) {
             if (!QFileInfo(path).isFile()) return;

@@ -150,6 +150,8 @@ final class QuickRuntime {
     }
 
     static ProcessBuilder prepare(Context context, File work, boolean desktop) throws IOException, ErrnoException {
+        // Keep XDG_RUNTIME_DIR strictly 0700 so daemons enforcing 0700 runtime sockets (e.g. Quick Share) accept it.
+        Os.chmod(work.getPath(), 0700);
         File libraryDirectory = new File(context.getApplicationInfo().nativeLibraryDir);
         if (desktop) {
             var assetCache = assetCacheDir(context);

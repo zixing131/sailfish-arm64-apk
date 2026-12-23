@@ -45,10 +45,12 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     volatile HostCamera camera;
     private volatile HostVideos videos;
     private volatile HostNetwork network;
+    private volatile HostBluetooth bluetooth;
     private volatile long lastRelease;
     private long nextMove;
     private volatile boolean resumed;
     private boolean askedCamera, pairedRequested, pendingSoftware;
+    private long lastBtPermAsk;
     private volatile boolean focused;
     private volatile boolean closing;
     private volatile boolean vsyncPosted;
@@ -255,6 +257,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         resumed = !desktop || keyguard == 1;
         if (audio != null) audio.setResumed(resumed);
         if (network != null) network.refreshRadios();
+        if (bluetooth != null) bluetooth.sendAdapterState();
         if ((!desktop || keyguard == 1) && session.getState() == Thread.State.NEW) session.start();
         screen.onResume();
         idleTicks = 0;
@@ -301,6 +304,24 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         return false;
     }
 
+    void requestBluetoothPermissions() {
+        runOnUiThread(() -> {
+            if (!videoForeground() || deviceChecks || testPackage) return;
+            long now = SystemClock.uptimeMillis();
+            if (now - lastBtPermAsk < 10_000) return;
+            lastBtPermAsk = now;
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                requestPermissions(new String[]{
+                        android.Manifest.permission.BLUETOOTH_CONNECT,
+                        android.Manifest.permission.BLUETOOTH_SCAN,
+                        android.Manifest.permission.BLUETOOTH_ADVERTISE
+                }, 4);
+            } else {
+                requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION}, 4);
+            }
+        });
+    }
+
     private void openRadio(int message) {
         if (!resumed || !focused || keyguard != 1 || closing || lastRelease == 0
                 || SystemClock.uptimeMillis() - lastRelease > 1500) return;
@@ -314,7 +335,11 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             else if (message == -2) startActivity(new Intent(Settings.Panel.ACTION_WIFI));
             else if (message == -4) startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
             else if (android.os.Build.VERSION.SDK_INT >= 31 && HostNetwork.bluetooth(this) == 1)
-                requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 2);
+                requestPermissions(new String[]{
+                        android.Manifest.permission.BLUETOOTH_CONNECT,
+                        android.Manifest.permission.BLUETOOTH_SCAN,
+                        android.Manifest.permission.BLUETOOTH_ADVERTISE
+                }, 2);
             else if (message == -5) {
                 pairedRequested = true;
                 if (network != null) network.pairedDevices(true);
@@ -326,15 +351,20 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        boolean allowed = results.length == 1 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        boolean allowed = results.length > 0;
+        for (int r : results) {
+            if (r != android.content.pm.PackageManager.PERMISSION_GRANTED) { allowed = false; break; }
+        }
         if (request == 3) {
             android.widget.Toast.makeText(this, allowed ? "已授权麦克风，请重新按下录像键" : "未授权麦克风，没有开始录像",
                     android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
-        if (request == 2) {
+        if (request == 2 || request == 4) {
             if (network != null) network.refreshRadios();
-            if (!allowed) android.widget.Toast.makeText(this, "未授权附近设备，无法读取蓝牙状态", android.widget.Toast.LENGTH_SHORT).show();
+            if (bluetooth != null) bluetooth.sendAdapterState();
+            if (!allowed) android.widget.Toast.makeText(this, "未授权附近设备，蓝牙和 BLE 桥接不可用", android.widget.Toast.LENGTH_SHORT).show();
+            else if (request == 4) android.widget.Toast.makeText(this, "已授权附近设备，请重新开启蓝牙或 Quick Share", android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
         if (request != 1) return;
@@ -577,6 +607,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 if (deviceChecks) env.put("SFOS_DEVICE_TESTS", "1");
                 else if (testPackage) env.put("SFOS_TRACE_TIMERS", "1");
                 network = new HostNetwork(this, work, env);
+                if (!deviceChecks) {
+                    try { bluetooth = new HostBluetooth(this, work); }
+                    catch (IOException | RuntimeException e) { Log.w(TAG, "蓝牙桥接不可用", e); }
+                }
                 try { power = new HostPower(this, work, network.handler); }
                 catch (IOException | SecurityException e) { Log.w(TAG, "电池状态不可用", e); }
                 try { camera = new HostCamera(this, work); }
@@ -639,6 +673,9 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                                         || line.contains("Daemon") || line.contains("daemon")
                                         || line.contains("Failed to load") || line.contains("Failed to create")
                                         || line.contains("ASSERT") || line.contains("Fatal")
+                                        || line.contains("quickshare") || line.contains("QuickShare")
+                                        || line.contains("sailfish-office") || line.contains("Calligra")
+                                        || line.contains("Poppler") || line.contains("Traceback")
                                         || line.contains("Cannot load") || line.contains("Pragma") || line.contains("file:///"))
                                     && !line.toLowerCase(java.util.Locale.ROOT).contains("token")
                                     && !line.toLowerCase(java.util.Locale.ROOT).contains("password")
@@ -707,6 +744,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             if (videos != null) videos.close();
             if (audio != null) audio.close();
             if (power != null) power.close();
+            if (bluetooth != null) bluetooth.close();
             if (network != null) network.close();
             if (work != null) QuickRuntime.clean(work);
         }

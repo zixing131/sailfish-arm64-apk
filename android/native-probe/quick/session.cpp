@@ -269,7 +269,8 @@ bool SessionBus::start() {
             return svc.open(QIODevice::WriteOnly | QIODevice::Truncate) && svc.write(body) == body.size() && svc.flush();
         };
         if (!addService("org.nemomobile.FileOperations", "fileoperationsd")
-                || !addService("com.google.code.AccountsSSO.SingleSignOn", "signond-bin"))
+                || !addService("com.google.code.AccountsSSO.SingleSignOn", "signond-bin")
+                || !addService("org.freedesktop.Tracker3.Miner.Files", "pictures"))
             return false;
         syncInstalledDbusServices(false);
         xml.replace("</busconfig>", "<servicedir>" + dir.absoluteFilePath("dbus-services").toUtf8() + "</servicedir></busconfig>");

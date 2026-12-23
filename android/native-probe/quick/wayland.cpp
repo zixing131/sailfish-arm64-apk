@@ -28,8 +28,10 @@
 #include <QtCore/qregularexpression.h>
 #include <QtCore/qdiriterator.h>
 #include <QtCore/qdatetime.h>
+#include <QtCore/qset.h>
 #include <QtCore/qthread.h>
 #include <cstdio>
+#include <elf.h>
 #include <thread>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -1449,9 +1451,94 @@ int runQmlApp(QGuiApplication &app, const QString &name, const QString &qmlRelPa
     return app.exec();
 }
 
-std::function<void(const QStringList &, std::function<void()>)> &repairHandler() {
-    static std::function<void(const QStringList &, std::function<void()>)> h;
+std::function<void(const QString &, const QStringList &, std::function<void()>)> &repairHandler() {
+    static std::function<void(const QString &, const QStringList &, std::function<void()>)> h;
     return h;
+}
+
+QStringList elfNeededSonames(const QString &filePath) {
+    QStringList needed;
+    QFile f(filePath);
+    if (!f.open(QIODevice::ReadOnly)) return needed;
+    Elf64_Ehdr eh{};
+    if (f.read(reinterpret_cast<char *>(&eh), sizeof(eh)) != qint64(sizeof(eh))) return needed;
+    if (std::memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != ELFCLASS64
+            || eh.e_ident[EI_DATA] != ELFDATA2LSB || eh.e_phentsize != sizeof(Elf64_Phdr)
+            || eh.e_phnum == 0 || eh.e_phnum > 128) return needed;
+    if (!f.seek(qint64(eh.e_phoff))) return needed;
+    QVector<Elf64_Phdr> phdrs(eh.e_phnum);
+    const qint64 phBytes = qint64(eh.e_phnum) * qint64(sizeof(Elf64_Phdr));
+    if (f.read(reinterpret_cast<char *>(phdrs.data()), phBytes) != phBytes) return needed;
+    Elf64_Phdr dynPh{};
+    bool hasDyn = false;
+    for (const auto &ph : phdrs) {
+        if (ph.p_type == PT_DYNAMIC) { dynPh = ph; hasDyn = true; break; }
+    }
+    if (!hasDyn || dynPh.p_filesz < sizeof(Elf64_Dyn) || dynPh.p_filesz > 4 * 1024 * 1024) return needed;
+    if (!f.seek(qint64(dynPh.p_offset))) return needed;
+    const int dynCount = int(dynPh.p_filesz / sizeof(Elf64_Dyn));
+    QVector<Elf64_Dyn> dyns(dynCount);
+    if (f.read(reinterpret_cast<char *>(dyns.data()), qint64(dynCount) * qint64(sizeof(Elf64_Dyn)))
+            != qint64(dynCount) * qint64(sizeof(Elf64_Dyn))) return needed;
+    Elf64_Addr strtabVaddr = 0;
+    quint64 strtabSize = 0;
+    QVector<quint64> neededOffs;
+    for (const auto &d : dyns) {
+        if (d.d_tag == DT_NULL) break;
+        if (d.d_tag == DT_STRTAB) strtabVaddr = d.d_un.d_ptr;
+        else if (d.d_tag == DT_STRSZ) strtabSize = d.d_un.d_val;
+        else if (d.d_tag == DT_NEEDED) neededOffs.append(d.d_un.d_val);
+    }
+    if (!strtabVaddr || neededOffs.isEmpty()) return needed;
+    qint64 strOff = -1;
+    quint64 maxAvail = 0;
+    for (const auto &ph : phdrs) {
+        if (ph.p_type == PT_LOAD && strtabVaddr >= ph.p_vaddr && strtabVaddr < ph.p_vaddr + ph.p_filesz) {
+            strOff = qint64(ph.p_offset + (strtabVaddr - ph.p_vaddr));
+            maxAvail = ph.p_filesz - (strtabVaddr - ph.p_vaddr);
+            break;
+        }
+    }
+    if (strOff < 0) return needed;
+    const quint64 toRead = qMin<quint64>(strtabSize ? qMin(strtabSize, maxAvail) : maxAvail, 4 * 1024 * 1024);
+    if (toRead == 0 || !f.seek(strOff)) return needed;
+    const QByteArray strtab = f.read(qint64(toRead));
+    for (quint64 off : neededOffs) {
+        if (off >= quint64(strtab.size())) continue;
+        const int end = strtab.indexOf('\0', int(off));
+        if (end > int(off)) needed.append(QString::fromLatin1(strtab.constData() + off, end - int(off)));
+    }
+    return needed;
+}
+
+QStringList scanElfMissingLibs(const QString &absBin, const QProcessEnvironment &env) {
+    QStringList searchDirs = env.value("LD_LIBRARY_PATH").split(':', QString::SkipEmptyParts);
+    const QString cwd = QDir::currentPath();
+    if (!searchDirs.contains(cwd)) searchDirs.append(cwd);
+    QStringList queue{absBin};
+    QSet<QString> visited{absBin};
+    QStringList missing;
+    int scanned = 0;
+    while (!queue.isEmpty() && scanned < 256) {
+        const QString cur = queue.takeFirst();
+        ++scanned;
+        for (const QString &so : elfNeededSonames(cur)) {
+            if (so.isEmpty() || so.startsWith("ld-linux") || so.startsWith("linux-vdso")) continue;
+            QString found;
+            for (const QString &d : searchDirs) {
+                const QString cand = d + "/" + so;
+                if (QFileInfo::exists(cand)) { found = cand; break; }
+            }
+            if (found.isEmpty()) {
+                missing.append(so);
+            } else if (!visited.contains(found)) {
+                visited.insert(found);
+                queue.append(found);
+            }
+        }
+    }
+    missing.removeDuplicates();
+    return missing;
 }
 
 QStringList findMissingLibs(const QString &binary, const QProcessEnvironment &env) {
@@ -1460,24 +1547,35 @@ QStringList findMissingLibs(const QString &binary, const QProcessEnvironment &en
     const QString absBin = dir.absoluteFilePath(binary);
     const qint64 mtime = QFileInfo(absBin).lastModified().toMSecsSinceEpoch();
     if (mtime > 0 && verifiedMtime.value(binary, -1) == mtime) return {};
+    auto probeEnv = env;
+    probeEnv.remove("LD_PRELOAD");
     QProcess probe;
-    probe.setProcessEnvironment(env);
+    probe.setProcessEnvironment(probeEnv);
     probe.setProcessChannelMode(QProcess::MergedChannels);
     probe.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
                 {"--inhibit-cache", "--list", absBin});
     if (!probe.waitForFinished(3000)) return {};
     const QString out = QString::fromUtf8(probe.readAllStandardOutput());
     QStringList missing;
-    static const QRegularExpression re("(?m)^\\s*([A-Za-z0-9_+.-]+\\.so[0-9.]*)\\s+=>\\s+not found");
-    auto it = re.globalMatch(out);
+    static const QRegularExpression reNotFound("(?m)^\\s*([A-Za-z0-9_+.-]+\\.so[0-9.]*)\\s+=>\\s+not found");
+    auto it = reNotFound.globalMatch(out);
     while (it.hasNext()) missing.append(it.next().captured(1));
+    static const QRegularExpression reLoadErr("(?m)error while loading shared libraries:\\s*([A-Za-z0-9_+.-]+\\.so[0-9.]*):");
+    auto it2 = reLoadErr.globalMatch(out);
+    while (it2.hasNext()) missing.append(it2.next().captured(1));
+    if (probe.exitCode() != 0 || !missing.isEmpty()) {
+        for (const QString &so : scanElfMissingLibs(absBin, env)) missing.append(so);
+    }
     missing.removeDuplicates();
     fprintf(stderr, "SFOS_LDD_CHECK=%s exit=%d missing=%d\n", qPrintable(binary), probe.exitCode(), missing.size());
+    if (probe.exitCode() != 0 && missing.isEmpty()) {
+        fprintf(stderr, "SFOS_LDD_OUT=%s\n", qPrintable(out.simplified().left(240)));
+    }
     if (probe.exitCode() == 0 && missing.isEmpty() && mtime > 0) verifiedMtime.insert(binary, mtime);
     return missing;
 }
 
-void setMissingLibRepairHandler(std::function<void(const QStringList &, std::function<void()>)> handler) {
+void setMissingLibRepairHandler(std::function<void(const QString &, const QStringList &, std::function<void()>)> handler) {
     repairHandler() = std::move(handler);
 }
 
@@ -1670,28 +1768,34 @@ void Session::launch(QProcess &process, const QString &binary) {
     env.insert("MALIIT_SERVER_ADDRESS", address);
     process.setProcessEnvironment(env);
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    auto startNow = [&process, binary]() {
+    static QSet<QString> repairing;
+    if (repairing.contains(binary)) {
+        fprintf(stderr, "SFOS_AUTO_LIBS=%s in-progress\n", qPrintable(binary));
+        return;
+    }
+    auto tryLaunch = std::make_shared<std::function<void(int)>>();
+    QPointer<QProcess> proc(&process);
+    *tryLaunch = [proc, binary, env, tryLaunch](int pass) {
+        if (!proc || proc->state() != QProcess::NotRunning) return;
+        if (pass < 3 && localApps().contains(binary) && localApps().value(binary).mode == "elf" && repairHandler()) {
+            const QStringList missing = findMissingLibs(binary, env);
+            if (!missing.isEmpty()) {
+                fprintf(stderr, "SFOS_AUTO_LIBS=%s pass=%d missing=%s\n",
+                        qPrintable(binary), pass, qPrintable(missing.join(",")));
+                repairing.insert(binary);
+                repairHandler()(binary, missing, [binary, tryLaunch, pass]() {
+                    repairing.remove(binary);
+                    (*tryLaunch)(pass + 1);
+                });
+                return;
+            }
+        }
         auto command = commandFor(binary);
         const auto executable = command.takeFirst();
-        process.start(executable, command);
+        proc->start(executable, command);
         fprintf(stderr, "SFOS_APP_START=%s\n", qPrintable(binary));
     };
-    if (localApps().contains(binary) && localApps().value(binary).mode == "elf" && repairHandler()) {
-        const QStringList missing = findMissingLibs(binary, env);
-        if (!missing.isEmpty()) {
-            fprintf(stderr, "SFOS_AUTO_LIBS=%s missing=%s\n", qPrintable(binary), qPrintable(missing.join(",")));
-            repairHandler()(missing, [&process, binary]() {
-                if (process.state() == QProcess::NotRunning) {
-                    auto command = commandFor(binary);
-                    const auto executable = command.takeFirst();
-                    process.start(executable, command);
-                    fprintf(stderr, "SFOS_APP_START=%s\n", qPrintable(binary));
-                }
-            });
-            return;
-        }
-    }
-    startNow();
+    (*tryLaunch)(0);
 }
 
 bool Session::openApplication(const QString &entry) {

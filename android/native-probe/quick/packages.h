@@ -471,18 +471,22 @@ class InstalledApps final : public QDBusVirtualObject {
         if (packages.contains(req)) return true;
         // Core runtime libs & host-bridged packages already satisfied in work directory.
         static const QStringList prefixes = {
-            "libc.so", "libm.so", "libdl.so", "libpthread.so", "librt.so", "libstdc++", "libgcc_s", "ld-linux",
+            "libc.so", "libm.so", "libdl.so", "libpthread.so", "librt.so", "libstdc++", "libgcc", "ld-linux",
             "libGLESv2", "libEGL", "libwayland", "libQt5Core", "libQt5Gui", "libQt5Qml", "libQt5Quick",
             "libQt5Network", "libQt5DBus", "libQt5Sql", "libQt5Xml", "libQt5Concurrent", "libQt5Multimedia",
             "libz.so", "libglib-2.0", "libgobject-2.0", "libgio-2.0", "libsqlite3", "libssl.so", "libcrypto.so",
             "libicu", "libmdeclarativecache5", "libkeepalive", "libsailfishapp", "libsailfishsilica",
             "python3", "libpython3", "pyotherside", "gobject-introspection", "libgirepository", "libcrypt.so",
-            "xulrunner-qt5", "qtmozembed-qt5", "embedlite-components-qt5", "sailfish-browser", "sailfish-components-",
+            "xulrunner-qt5", "qtmozembed-qt5", "embedlite-components-qt5", "sailfish-browser",
+            "sailfish-components-media-qt5", "sailfish-components-telephony-qt5", "sailfish-components-accounts-qt5",
+            "sailfish-components-textlinking", "sailfish-components-pickers-qt5", "sailfish-components-gallery-qt5",
+            "sailfish-components-contacts-qt5", "sailfish-components-timezone-qt5", "sailfish-components-webview-qt5",
             "nemo-transferengine-qt5", "declarative-transferengine-qt5", "libnemotransferengine",
             "nemo-qml-plugin-filemanager", "nemo-qml-plugin-folderlistmodel", "nemo-qml-plugin-models",
             "nemo-qml-plugin-social", "nemo-qml-plugin-contextkit", "nemo-qml-plugin-devicelock",
             "nemo-qml-plugin-policy", "nemo-qml-plugin-signon", "nemo-qml-plugin-accounts",
-            "ambienced", "qt5-qtdeclarative", "qt5-qtmultimedia", "qt5-qtgraphicaleffects", "qt5-qtsvg",
+            "ambienced", "qt5-qtcore", "qt5-qtgui", "qt5-qtnetwork", "qt5-qtdbus", "qt5-qtsql", "qt5-qtxml",
+            "qt5-qtconcurrent", "qt5-qtdeclarative", "qt5-qtmultimedia", "qt5-qtgraphicaleffects", "qt5-qtsvg",
             "qt5-qtxmlpatterns", "qt5-qtpositioning", "qt5-qtsensors", "qt5-qtquickcontrols", "qt5-qtfeedback",
             "sailfish-access-control", "libngf-qt5", "libmlite5", "libmpris-qt5", "libcontentaction5",
             "libsignon-qt5", "libaccounts-qt5", "libdbus-glib", "libpulse", "libgstreamer", "gstreamer1.0",
@@ -491,10 +495,10 @@ class InstalledApps final : public QDBusVirtualObject {
             "nemo-qml-plugin-configuration", "nemo-qml-plugin-connectivity", "nemo-qml-plugin-systemsettings",
             "nemo-qml-plugin-dbus", "nemo-qml-plugin-notifications", "nemo-qml-plugin-time", "nemo-qml-plugin-thumbnailer",
             "nemo-qml-plugin-contacts-qt5", "nemo-qml-plugin-messages-internal-qt5", "libcommhistory-qt5",
-            "maliit-framework-wayland", "sailfish-components-media-qt5", "sailfish-components-telephony-qt5",
-            "voicecall-qt5", "qtcontacts-sqlite-qt5", "qt5-qtdeclarative-import-qtquick2plugin",
-            "qt5-qtdeclarative-import-localstorageplugin", "qt5-plugin-sqldriver-sqlite",
-            "oneshot", "shadow-utils", "systemd", "coreutils", "glibc", "sailfish-version", "dconf", "ca-certificates"
+            "maliit-framework-wayland", "voicecall-qt5", "qtcontacts-sqlite-qt5",
+            "qt5-qtdeclarative-import-qtquick2plugin", "qt5-qtdeclarative-import-localstorageplugin", "qt5-plugin-sqldriver-sqlite",
+            "oneshot", "shadow-utils", "systemd", "coreutils", "glibc", "sailfish-version", "dconf", "ca-certificates",
+            "zlib", "glib2", "freetype", "mesa-", "libxml2", "sqlite", "openssl"
         };
         for (const auto &p : prefixes) if (req.startsWith(p)) return true;
         if (req.startsWith("lib") && req.contains(".so")) {
@@ -509,7 +513,7 @@ class InstalledApps final : public QDBusVirtualObject {
         QStringList plan;
         QSet<QString> seen;
         QStringList queue{mainPkg};
-        while (!queue.isEmpty() && plan.size() < 20) {
+        while (!queue.isEmpty() && plan.size() < 48) {
             const QString name = queue.takeFirst();
             if (seen.contains(name) || !repoByName.contains(name)) continue;
             seen.insert(name);
@@ -758,10 +762,10 @@ class InstalledApps final : public QDBusVirtualObject {
                         ::symlink(fi.absoluteFilePath().toUtf8().constData(), dst.toUtf8().constData());
                     }
                 }
-                for (const QString &sub : {"qt5/qml", "qt5/plugins", "nemo-transferengine", "girepository-1.0", "python3.11"}) {
-                    const QString srcQt = srcLib + "/" + sub;
-                    if (!QDir(srcQt).exists()) continue;
-                    QDirIterator it(srcQt, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+                for (const auto &subInfo : QDir(srcLib).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                    const QString dn = subInfo.fileName();
+                    if (dn == ".build-id" || dn == "pkgconfig" || dn == "cmake") continue;
+                    QDirIterator it(subInfo.absoluteFilePath(), QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
                     while (it.hasNext()) {
                         const QString src = it.next();
                         const QString rel = QDir(srcLib).relativeFilePath(src);
@@ -1012,10 +1016,10 @@ class InstalledApps final : public QDBusVirtualObject {
                     ::symlink(fi.absoluteFilePath().toUtf8().constData(), (work + "/" + fi.fileName()).toUtf8().constData());
                 }
             }
-            for (const QString &sub : {"qt5/qml", "qt5/plugins"}) {
-                const QString srcQt = srcLib + "/" + sub;
-                if (!QDir(srcQt).exists()) continue;
-                QDirIterator it(srcQt, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+            for (const auto &subInfo : QDir(srcLib).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                const QString dn = subInfo.fileName();
+                if (dn == ".build-id" || dn == "pkgconfig" || dn == "cmake") continue;
+                QDirIterator it(subInfo.absoluteFilePath(), QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
                 while (it.hasNext()) {
                     const QString src = it.next();
                     const QString rel = QDir(srcLib).relativeFilePath(src);
@@ -1112,7 +1116,7 @@ class InstalledApps final : public QDBusVirtualObject {
                     }
                     const QByteArray body = reply->readAll();
                     state->totalBytes += body.size();
-                    if (body.size() < 112 || state->totalBytes > 64 * 1024 * 1024) {
+                    if (body.size() < 112 || state->totalBytes > 96 * 1024 * 1024) {
                         failTx(txPath, PK_ERR_INTERNAL, "RPM download invalid or too large");
                         return;
                     }
@@ -1136,11 +1140,107 @@ class InstalledApps final : public QDBusVirtualObject {
 public:
     explicit InstalledApps(QObject *parent) : QDBusVirtualObject(parent) {}
 
-    void repairMissingLibs(const QStringList &missingSonames, std::function<void()> onDone) {
-        auto run = [this, missingSonames, onDone](bool ok, const QString &) {
+    void bindSharedTreeToWork(const QString &sharedRoot) {
+        const QString work = QDir::currentPath();
+        for (const QString &libName : {"usr/lib64", "usr/lib"}) {
+            const QString srcLib = sharedRoot + "/" + libName;
+            if (!QDir(srcLib).exists()) continue;
+            for (const auto &fi : QDir(srcLib).entryInfoList(QDir::Files | QDir::System | QDir::NoDotAndDotDot)) {
+                const QString dst = work + "/" + fi.fileName();
+                if (QFileInfo::exists(dst)) continue;
+                QFile::remove(dst);
+                ::symlink(fi.absoluteFilePath().toUtf8().constData(), dst.toUtf8().constData());
+            }
+            for (const auto &subInfo : QDir(srcLib).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                const QString dn = subInfo.fileName();
+                if (dn == ".build-id" || dn == "pkgconfig" || dn == "cmake") continue;
+                QDirIterator it(subInfo.absoluteFilePath(), QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+                while (it.hasNext()) {
+                    const QString src = it.next();
+                    const QString rel = QDir(srcLib).relativeFilePath(src);
+                    const QString dst = work + "/usr/lib64/" + rel;
+                    if (QFileInfo::exists(dst)) continue;
+                    QDir().mkpath(QFileInfo(dst).absolutePath());
+                    QFile::remove(dst);
+                    ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                }
+            }
+        }
+        const QString srcBin = sharedRoot + "/usr/bin";
+        if (QDir(srcBin).exists()) {
+            QDir().mkpath(work + "/bin");
+            for (const auto &fi : QDir(srcBin).entryInfoList(QDir::Files | QDir::System | QDir::NoDotAndDotDot)) {
+                const QString src = fi.absoluteFilePath();
+                const QString dst = work + "/bin/" + fi.fileName();
+                if (!fi.isSymLink()) ::chmod(src.toUtf8().constData(), 0755);
+                if (QFileInfo::exists(dst)) continue;
+                QFile::remove(dst);
+                ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+            }
+        }
+        const QString srcLibexec = sharedRoot + "/usr/libexec";
+        if (QDir(srcLibexec).exists()) {
+            QDirIterator it(srcLibexec, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QString src = it.next();
+                const QString rel = QDir(sharedRoot).relativeFilePath(src);
+                const QString dst = work + "/" + rel;
+                if (QFileInfo::exists(dst)) continue;
+                QDir().mkpath(QFileInfo(dst).absolutePath());
+                if (!QFileInfo(src).isSymLink()) ::chmod(src.toUtf8().constData(), 0755);
+                QFile::remove(dst);
+                ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+            }
+        }
+        const QString srcEtc = sharedRoot + "/etc";
+        if (QDir(srcEtc).exists()) {
+            QDirIterator it(srcEtc, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QString src = it.next();
+                const QString rel = QDir(sharedRoot).relativeFilePath(src);
+                const QString dst = work + "/" + rel;
+                if (QFileInfo::exists(dst)) continue;
+                QDir().mkpath(QFileInfo(dst).absolutePath());
+                QFile::remove(dst);
+                ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+            }
+        }
+        const QString srcShare = sharedRoot + "/usr/share";
+        if (QDir(srcShare).exists()) {
+            QDirIterator it(srcShare, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QString src = it.next();
+                const QString rel = QDir(sharedRoot).relativeFilePath(src);
+                if (rel.startsWith("usr/share/applications/") && rel.endsWith(".desktop")) continue;
+                const QString dst = work + "/" + rel;
+                if (QFileInfo::exists(dst)) continue;
+                QDir().mkpath(QFileInfo(dst).absolutePath());
+                QFile::remove(dst);
+                ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+            }
+        }
+        SessionBus::syncInstalledDbusServices(true);
+    }
+
+    void repairMissingLibs(const QString &appBinary, const QStringList &missingSonames, std::function<void()> onDone) {
+        auto run = [this, appBinary, missingSonames, onDone](bool ok, const QString &) {
             if (!ok) { onDone(); return; }
+            const QString sharedDir = QDir::homePath() + "/local-apps/_shared-libs";
+            const QString sharedRoot = sharedDir + "/root";
+            const QString markerPath = sharedDir + "/pkgs.txt";
+            QSet<QString> alreadyShared;
+            {
+                QFile mf(markerPath);
+                if (mf.open(QIODevice::ReadOnly)) {
+                    while (!mf.atEnd()) {
+                        const QString ln = QString::fromUtf8(mf.readLine()).trimmed();
+                        if (!ln.isEmpty()) alreadyShared.insert(ln);
+                    }
+                }
+            }
             QStringList plan;
             QSet<QString> seen;
+            if (!appBinary.isEmpty()) seen.insert(appBinary);
             QStringList queue;
             for (const QString &so : missingSonames) {
                 const QString key = so + "()(64bit)";
@@ -1155,59 +1255,64 @@ public:
                     queue.append(target);
                 }
             }
-            while (!queue.isEmpty() && plan.size() < 32) {
+            // Also pull non-ELF runtime plugins / QML modules / translations declared by the app's RPM.
+            if (!appBinary.isEmpty() && repoByName.contains(appBinary)) {
+                const auto &appPkg = repoByName[appBinary];
+                for (const QString &req : appPkg.requiresList) {
+                    if (shouldSkipReq(req)) continue;
+                    QString target = repoByName.contains(req) ? req : provideToPkg.value(req);
+                    if (!target.isEmpty() && !seen.contains(target) && !bundledPkgs.contains(target)
+                            && !alreadyShared.contains(target)) {
+                        seen.insert(target);
+                        queue.append(target);
+                    }
+                }
+                for (const QString &suffix : {"-all-translations-pack", "-l10n-all-translations"}) {
+                    const QString trPkg = appBinary + suffix;
+                    if (repoByName.contains(trPkg) && !seen.contains(trPkg) && !bundledPkgs.contains(trPkg)
+                            && !alreadyShared.contains(trPkg)) {
+                        seen.insert(trPkg);
+                        queue.append(trPkg);
+                    }
+                }
+            }
+            while (!queue.isEmpty() && plan.size() < 48) {
                 const QString pkg = queue.takeFirst();
                 if (!repoByName.contains(pkg)) continue;
                 plan.append(pkg);
                 for (const QString &req : repoByName[pkg].requiresList) {
                     if (shouldSkipReq(req)) continue;
                     QString t = repoByName.contains(req) ? req : provideToPkg.value(req);
-                    if (!t.isEmpty() && !seen.contains(t) && !bundledPkgs.contains(t)) {
+                    if (!t.isEmpty() && !seen.contains(t) && !bundledPkgs.contains(t) && !alreadyShared.contains(t)) {
                         seen.insert(t);
                         queue.append(t);
                     }
                 }
             }
-            if (plan.isEmpty()) { onDone(); return; }
+            if (plan.isEmpty()) {
+                bindSharedTreeToWork(sharedRoot);
+                onDone();
+                return;
+            }
             fprintf(stderr, "SFOS_AUTO_LIBS_PLAN=%s\n", qPrintable(plan.join(",")));
             auto idx = std::make_shared<int>(0);
+            auto unpacked = std::make_shared<QSet<QString>>(alreadyShared);
             auto nextPkg = std::make_shared<std::function<void()>>();
-            const QString sharedRoot = QDir::homePath() + "/local-apps/_shared-libs/root";
             QDir().mkpath(sharedRoot);
-            *nextPkg = [this, plan, idx, sharedRoot, nextPkg, onDone]() {
+            *nextPkg = [this, plan, idx, unpacked, sharedRoot, markerPath, nextPkg, onDone]() {
                 if (*idx >= plan.size()) {
-                    const QString work = QDir::currentPath();
-                    for (const QString &libName : {"usr/lib64", "usr/lib"}) {
-                        const QString srcLib = sharedRoot + "/" + libName;
-                        if (!QDir(srcLib).exists()) continue;
-                        for (const auto &fi : QDir(srcLib).entryInfoList(QDir::Files | QDir::System | QDir::NoDotAndDotDot)) {
-                            const QString dst = work + "/" + fi.fileName();
-                            if (QFileInfo::exists(dst)) continue;
-                            QFile::remove(dst);
-                            ::symlink(fi.absoluteFilePath().toUtf8().constData(), dst.toUtf8().constData());
-                        }
-                        for (const QString &sub : {"qt5/qml", "qt5/plugins"}) {
-                            const QString srcQt = srcLib + "/" + sub;
-                            if (!QDir(srcQt).exists()) continue;
-                            QDirIterator it(srcQt, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-                            while (it.hasNext()) {
-                                const QString src = it.next();
-                                const QString rel = QDir(srcLib).relativeFilePath(src);
-                                const QString dst = work + "/usr/lib64/" + rel;
-                                if (QFileInfo::exists(dst)) continue;
-                                QDir().mkpath(QFileInfo(dst).absolutePath());
-                                QFile::remove(dst);
-                                ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
-                            }
-                        }
+                    QFile mf(markerPath);
+                    if (mf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        for (const QString &p : *unpacked) mf.write((p + "\n").toUtf8());
                     }
-                    fprintf(stderr, "SFOS_AUTO_LIBS=ready\n");
+                    bindSharedTreeToWork(sharedRoot);
+                    fprintf(stderr, "SFOS_AUTO_LIBS=ready count=%d\n", plan.size());
                     onDone();
                     return;
                 }
                 const auto &dp = repoByName[plan[*idx]];
                 auto *reply = net.get(makeRequest(dp.baseUrl + dp.href + dp.query, dp.useStoreAuth));
-                connect(reply, &QNetworkReply::finished, this, [this, reply, dp, idx, sharedRoot, nextPkg]() {
+                connect(reply, &QNetworkReply::finished, this, [this, reply, dp, idx, unpacked, sharedRoot, nextPkg]() {
                     reply->deleteLater();
                     if (reply->error() != QNetworkReply::NoError) {
                         fprintf(stderr, "SFOS_AUTO_LIBS_DL_ERR=%s %s\n", qPrintable(dp.name), qPrintable(reply->errorString()));
@@ -1216,7 +1321,9 @@ public:
                         QStringList bins, desktops;
                         QString err;
                         if (body.size() >= 112 && body.size() <= 32 * 1024 * 1024) {
-                            if (!unpackRpmInto(body, sharedRoot, bins, desktops, err))
+                            if (unpackRpmInto(body, sharedRoot, bins, desktops, err))
+                                unpacked->insert(dp.name);
+                            else
                                 fprintf(stderr, "SFOS_AUTO_LIBS_UNPACK_ERR=%s %s\n", qPrintable(dp.name), qPrintable(err));
                         }
                     }
@@ -1226,8 +1333,13 @@ public:
             };
             (*nextPkg)();
         };
-        if (jollaLoaded) run(true, {});
-        else fetchRepo("jolla", jollaBase, QString(), false, false, run);
+        auto afterJolla = [this, run](bool ok, const QString &err) {
+            if (!ok) { run(false, err); return; }
+            if (appsLoaded) run(true, {});
+            else fetchRepo("apps", appsBase, QString(), false, false, [run](bool, const QString &) { run(true, {}); });
+        };
+        if (jollaLoaded) afterJolla(true, {});
+        else fetchRepo("jolla", jollaBase, QString(), false, false, afterJolla);
     }
 
     bool start(QDBusConnection bus) {
@@ -1274,8 +1386,8 @@ public:
                 packages.size(), desktopApps, entries.size());
         auto *ssu = new SsuRepoManager(this);
         if (!ssu->start(bus)) fprintf(stderr, "SFOS_SSU_DBUS=unavailable\n");
-        setMissingLibRepairHandler([this](const QStringList &missing, std::function<void()> done) {
-            repairMissingLibs(missing, std::move(done));
+        setMissingLibRepairHandler([this](const QString &app, const QStringList &missing, std::function<void()> done) {
+            repairMissingLibs(app, missing, std::move(done));
         });
         return !packages.isEmpty() && entries.size() >= desktopApps
             && bus.registerVirtualObject(root, this, QDBusConnection::SubPath) && bus.registerService(service);
@@ -1365,7 +1477,7 @@ public:
                         }
                         const QByteArray data = f.readAll();
                         totalBytes += data.size();
-                        if (data.size() < 112 || totalBytes > 64 * 1024 * 1024) {
+                        if (data.size() < 112 || totalBytes > 96 * 1024 * 1024) {
                             failTx(path, PK_ERR_INTERNAL, "RPM file invalid or too large: " + fp);
                             return;
                         }
@@ -1407,7 +1519,7 @@ public:
                                 queue.append(target);
                             }
                         }
-                        while (!queue.isEmpty() && depPlan.size() < 20) {
+                        while (!queue.isEmpty() && depPlan.size() < 48) {
                             const QString dep = queue.takeFirst();
                             if (!repoByName.contains(dep)) continue;
                             depPlan.append(dep);
