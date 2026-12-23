@@ -4,7 +4,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
+import android.provider.OpenableColumns;
 import android.view.ViewTreeObserver;
 
 import java.io.FilterInputStream;
@@ -110,9 +112,32 @@ final class SoftwareDialog {
         return true;
     }
 
+    private static String[] queryFileInfo(QuickActivity a, Uri uri) {
+        String name = uri.getLastPathSegment();
+        long size = -1;
+        try (Cursor c = a.getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni);
+                int si = c.getColumnIndex(OpenableColumns.SIZE);
+                if (si >= 0 && !c.isNull(si)) size = c.getLong(si);
+            }
+        } catch (RuntimeException ignored) {}
+        if (name == null || name.isEmpty()) name = "未知文件";
+        String sizeText = size < 0 ? ""
+                : size >= 1024L * 1024 ? String.format(java.util.Locale.ROOT, "%.1f MB", size / (1024.0 * 1024.0))
+                : size >= 1024L ? String.format(java.util.Locale.ROOT, "%.1f KB", size / 1024.0)
+                : (size + " B");
+        return new String[]{name, sizeText};
+    }
+
     private static void confirmInstall(QuickActivity a, Uri uri) {
+        String[] fi = queryFileInfo(a, uri);
+        final String displayName = fi[0];
+        String fileLine = "已选文件：" + displayName + (fi[1].isEmpty() ? "" : "（" + fi[1] + "）") + "\n\n";
         var dialog = new AlertDialog.Builder(a).setTitle("安装本地 RPM？")
-                .setMessage(INFO + "\n确认后将解析并校验 ARM64/noarch 架构，同名应用将更新。")
+                .setMessage(fileLine + INFO + "\n确认后将解析并校验 ARM64/noarch 架构，同名应用将更新。")
                 .setNegativeButton("取消", null).setPositiveButton("确认安装", null).show();
         var button = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         button.setOnClickListener(v -> {
@@ -148,7 +173,7 @@ final class SoftwareDialog {
                                 && new java.io.File(work, "sfos-cli").exists()
                                 && new java.io.File(work, "device-bus").exists();
                         if (live) {
-                            msg = installLiveViaPackageKit(a, work, checkedIn);
+                            msg = installLiveViaPackageKit(a, work, checkedIn, displayName);
                         } else {
                             var info = LocalRpm.installRpm(home, checkedIn, LocalRpm.nativeDecompressor(a));
                             String kind = info.mode.equals("elf") ? "ARM64 原生程序"
@@ -170,7 +195,8 @@ final class SoftwareDialog {
         });
     }
 
-    private static String installLiveViaPackageKit(QuickActivity a, java.io.File work, java.io.InputStream in)
+    private static String installLiveViaPackageKit(QuickActivity a, java.io.File work, java.io.InputStream in,
+                                                   String displayName)
             throws IOException {
         java.io.File tmpDir = new java.io.File(work, "tmp");
         if (!tmpDir.isDirectory() && !tmpDir.mkdirs()) throw new IOException("无法创建临时目录");
@@ -178,13 +204,35 @@ final class SoftwareDialog {
         try {
             byte[] buf = new byte[65536];
             long total = 0;
+            byte[] head = new byte[4];
+            int headLen = 0;
+            boolean magicChecked = false;
             try (var out = new java.io.FileOutputStream(tmpRpm)) {
                 for (int n; (n = in.read(buf)) != -1; ) {
+                    if (headLen < 4) {
+                        int take = Math.min(4 - headLen, n);
+                        System.arraycopy(buf, 0, head, headLen, take);
+                        headLen += take;
+                    }
+                    if (!magicChecked && headLen == 4) {
+                        magicChecked = true;
+                        int m0 = head[0] & 0xff, m1 = head[1] & 0xff, m2 = head[2] & 0xff, m3 = head[3] & 0xff;
+                        if (m0 != 0xed || m1 != 0xab || m2 != 0xee || m3 != 0xdb) {
+                            String kind = (m0 == 0x50 && m1 == 0x4b && m2 == 0x03 && m3 == 0x04)
+                                    ? "检测到 ZIP 压缩包而非 RPM"
+                                    : String.format(java.util.Locale.ROOT, "文件头 0x%02x%02x%02x%02x 非 RPM 魔数", m0, m1, m2, m3);
+                            throw new IOException("所选文件不是有效的 RPM 安装包（" + kind + "）：" + displayName);
+                        }
+                    }
                     total += n;
                     if (total > 2048L * 1024 * 1024) throw new IOException("RPM 文件超过 2 GB 限制");
                     out.write(buf, 0, n);
                 }
             }
+            if (headLen < 4) throw new IOException("所选文件过小，不是有效的 RPM 安装包：" + displayName);
+            android.util.Log.i(QuickActivity.TAG, String.format(java.util.Locale.ROOT,
+                    "SFOS_LOCAL_RPM_PICK bytes=%d head=%02x%02x%02x%02x name=%s file=%s",
+                    total, head[0] & 0xff, head[1] & 0xff, head[2] & 0xff, head[3] & 0xff, displayName, tmpRpm.getName()));
             var pb = new ProcessBuilder(
                     new java.io.File(work, "ld-linux-aarch64.so.1").getPath(),
                     "--inhibit-cache",

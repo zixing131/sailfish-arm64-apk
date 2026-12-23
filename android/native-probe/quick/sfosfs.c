@@ -20,6 +20,8 @@
 
 static char g_root[PATH_MAX];
 static size_t g_root_len = 0;
+static char g_home[PATH_MAX];
+static size_t g_home_len = 0;
 static char g_parent_share[PATH_MAX];
 static size_t g_parent_share_len = 0;
 static int g_root_inited = 0;
@@ -27,6 +29,14 @@ static int g_root_inited = 0;
 static void init_root(void) {
     if (g_root_inited) return;
     g_root_inited = 1;
+    const char *home = getenv("HOME");
+    if (home && home[0] == '/') {
+        size_t hlen = strlen(home);
+        if (hlen < sizeof(g_home)) {
+            memcpy(g_home, home, hlen + 1);
+            g_home_len = hlen;
+        }
+    }
     const char *env = getenv("XDG_RUNTIME_DIR");
     if (env && env[0]) {
         size_t len = strlen(env);
@@ -73,6 +83,16 @@ static const char *map_path(const char *path, char *buf, size_t sz) {
             && (path[g_parent_share_len] == '/' || path[g_parent_share_len] == '\0')) {
         int n = snprintf(buf, sz, "%s/usr/share%s", g_root, path + g_parent_share_len);
         return (n > 0 && (size_t)n < sz) ? buf : path;
+    }
+    if (g_home_len > 0 && path[1] == 'h') {
+        if (strncmp(path, "/home/defaultuser", 17) == 0 && (path[17] == '/' || path[17] == '\0')) {
+            int n = snprintf(buf, sz, "%s%s", g_home, path + 17);
+            return (n > 0 && (size_t)n < sz) ? buf : path;
+        }
+        if (strncmp(path, "/home/nemo", 10) == 0 && (path[10] == '/' || path[10] == '\0')) {
+            int n = snprintf(buf, sz, "%s%s", g_home, path + 10);
+            return (n > 0 && (size_t)n < sz) ? buf : path;
+        }
     }
     if (path[1] != 'u' && path[1] != 'e' && path[1] != 'd' && path[1] != 'v' && path[1] != 'o') return path;
     if (path[1] == 'o') {

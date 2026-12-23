@@ -353,16 +353,18 @@ public:
 class Capture final : public QCameraImageCaptureControl {
     int sequence = 0;
     bool active = false;
+    QString requestedPath;
 public:
     int pending = 0;
     bool isReadyForCapture() const override { return active && !pending; }
     QCameraImageCapture::DriveMode driveMode() const override { return QCameraImageCapture::SingleImageCapture; }
     void setDriveMode(QCameraImageCapture::DriveMode) override {}
-    int capture(const QString &) override {
+    int capture(const QString &location) override {
         if (!isReadyForCapture()) {
             emit error(-1, QCameraImageCapture::NotReadyError, "Camera not ready");
             return -1;
         }
+        requestedPath = location.trimmed();
         pending = ++sequence;
         emit readyForCaptureChanged(false);
         return pending;
@@ -371,6 +373,7 @@ public:
         if (!pending) return;
         int id = pending;
         pending = 0;
+        requestedPath.clear();
         emit error(id, QCameraImageCapture::ResourceError, "Capture interrupted");
         if (active) emit readyForCaptureChanged(true);
     }
@@ -389,9 +392,32 @@ public:
         const QFileInfo file(path);
         if (!file.isFile() || file.isSymLink() || file.size() == 0
                 || file.canonicalPath() != QDir::home().canonicalPath() + "/Pictures/Camera") return false;
+        QString finalPath = path;
+        const QString want = requestedPath;
+        requestedPath.clear();
+        if (!want.isEmpty()) {
+            QString dest = want;
+            if (QFileInfo(dest).isDir() || dest.endsWith('/')) {
+                dest = QDir(dest).absoluteFilePath(leaf);
+            } else if (!dest.startsWith('/')) {
+                dest = QDir::home().absoluteFilePath("Pictures/Camera/" + dest);
+            }
+            if (!dest.endsWith(".jpg", Qt::CaseInsensitive) && !dest.endsWith(".jpeg", Qt::CaseInsensitive))
+                dest += ".jpg";
+            if (dest != path) {
+                QDir().mkpath(QFileInfo(dest).absolutePath());
+                QFile::remove(dest);
+                if (QFile::rename(path, dest)) {
+                    finalPath = dest;
+                } else if (QFile::copy(path, dest)) {
+                    QFile::remove(path);
+                    finalPath = dest;
+                }
+            }
+        }
         pending = 0;
         emit imageExposed(id);
-        emit imageSaved(id, path);
+        emit imageSaved(id, finalPath);
         emit readyForCaptureChanged(isReadyForCapture());
         return true;
     }
@@ -450,7 +476,7 @@ class CameraService final : public QMediaService {
     Control control;
     QLocalSocket socket;
     QTimer timeout;
-    int length = 0, still = 0, command = 0, focusResult = 0;
+    int length = 0, still = 0, command = 0, focusResult = 0, previewsSinceCapture = 0;
     bool streaming = false;
 
     void updateMode() {
@@ -464,7 +490,7 @@ class CameraService final : public QMediaService {
         streaming = false;
         timeout.stop();
         socket.abort();
-        length = still = command = 0;
+        length = still = command = previewsSinceCapture = 0;
         capture.setActive(false);
         locks.setActive(false, false);
         recorder.available(false);
@@ -497,7 +523,9 @@ class CameraService final : public QMediaService {
     }
     void request() {
         if (!streaming) return;
-        still = capture.pending;
+        // Interleave at least 5 live preview frames between continuous still captures (e.g. SailAuth QR scan loop)
+        // so synchronous captureToLocation() in onReadyForCaptureChanged never starves the viewfinder.
+        still = (capture.pending && previewsSinceCapture >= 5) ? capture.pending : 0;
         length = 0;
         command = flash.takeCommand();
         if (!command) command = locks.takeCommand();
@@ -535,11 +563,13 @@ class CameraService final : public QMediaService {
         } else if (command >= 2) {
             if (!recorder.reply(command, socket.read(length))) return failed();
         } else if (still) {
+            previewsSinceCapture = 0;
             if (!capture.saved(socket.read(length), still)) return failed();
         } else {
             const auto &lens = selector.current();
             const bool mirrored = (lens.face == QCamera::FrontFace);
             if (!renderer.present(socket, size, length, QVideoFrame::Format_YUV420P, lens.rawOrientation, mirrored, &probes)) return failed();
+            if (previewsSinceCapture < 1000) previewsSinceCapture++;
             locks.result(focusResult);
             if (control.status() != QCamera::ActiveStatus) {
                 fprintf(stderr, "SFOS_CAMERA_PREVIEW=%dx%d fmt=%d probes=%d\n",

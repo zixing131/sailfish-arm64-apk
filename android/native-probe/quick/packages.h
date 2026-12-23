@@ -1130,26 +1130,71 @@ class InstalledApps final : public QDBusVirtualObject {
         return true;
     }
 
+    static bool readFullFd(int fd, void *buf, size_t len) {
+        auto *p = static_cast<char *>(buf);
+        size_t got = 0;
+        while (got < len) {
+            const ssize_t n = ::read(fd, p + got, len - got);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return false;
+            got += size_t(n);
+        }
+        return true;
+    }
+
     static bool readRpmHeaderFromFile(const QString &filePath, QString &pkg, QString &ver, QString &arch,
                                       QString *compressorOut = nullptr, qint64 *payloadOffOut = nullptr,
-                                      QStringList *reqs = nullptr, QStringList *recommends = nullptr) {
-        QFile f(filePath);
-        if (!f.open(QIODevice::ReadOnly)) return false;
-        const qint64 fileSize = f.size();
-        if (fileSize < 112) return false;
-        const QByteArray lead = f.read(96);
-        if (lead.size() != 96 || readBe32(lead, 0) != 0xedabeedb) return false;
-        auto readHeader = [&](qint64 start, bool parse) -> qint64 {
-            if (start < 0 || start + 16 > fileSize || !f.seek(start)) return -1;
-            const QByteArray intro = f.read(16);
-            if (intro.size() != 16 || readBe32(intro, 0) != 0x8eade801 || readBe32(intro, 4) != 0) return -1;
+                                      QStringList *reqs = nullptr, QStringList *recommends = nullptr,
+                                      QString *reasonOut = nullptr) {
+        auto fail = [&](const QString &r) -> bool {
+            if (reasonOut) *reasonOut = r;
+            fprintf(stderr, "SFOS_PK_HDR_ERR=%s file=%s\n", qPrintable(r), qPrintable(filePath));
+            return false;
+        };
+        const QByteArray pathUtf8 = filePath.toUtf8();
+        const int fd = ::open(pathUtf8.constData(), O_RDONLY);
+        if (fd < 0) return fail(QString("open-errno=%1").arg(errno));
+        struct AutoClose {
+            int fd;
+            ~AutoClose() { if (fd >= 0) ::close(fd); }
+        } closer{fd};
+        struct stat st;
+        if (::fstat(fd, &st) != 0) return fail(QString("fstat-errno=%1").arg(errno));
+        const qint64 fileSize = qint64(st.st_size);
+        if (fileSize < 112) return fail(QString("too-small=%1").arg(fileSize));
+        QByteArray lead(96, Qt::Uninitialized);
+        if (!readFullFd(fd, lead.data(), 96)) return fail("lead-read");
+        const quint32 leadMagic = readBe32(lead, 0);
+        if (leadMagic != 0xedabeedb)
+            return fail(QString("bad-lead=0x%1 size=%2").arg(leadMagic, 8, 16, QChar('0')).arg(fileSize));
+        auto readHeader = [&](qint64 start, bool parse, const char *which) -> qint64 {
+            if (start < 0 || start + 16 > fileSize || ::lseek(fd, off_t(start), SEEK_SET) < 0) {
+                if (reasonOut) *reasonOut = QString("%1-seek=%2").arg(which).arg(start);
+                return -1;
+            }
+            QByteArray intro(16, Qt::Uninitialized);
+            if (!readFullFd(fd, intro.data(), 16)) {
+                if (reasonOut) *reasonOut = QString("%1-intro-read").arg(which);
+                return -1;
+            }
+            const quint32 magic = readBe32(intro, 0), res = readBe32(intro, 4);
+            if (magic != 0x8eade801 || res != 0) {
+                if (reasonOut) *reasonOut = QString("%1-magic=0x%2/%3").arg(which).arg(magic, 8, 16, QChar('0')).arg(res);
+                return -1;
+            }
             const quint32 count = readBe32(intro, 8), size = readBe32(intro, 12);
             const qint64 bodyBytes = qint64(count) * 16 + qint64(size);
             const qint64 end = start + 16 + bodyBytes;
-            if (bodyBytes < 0 || bodyBytes > 32LL * 1024 * 1024 || end > fileSize) return -1;
+            if (bodyBytes < 0 || bodyBytes > 64LL * 1024 * 1024 || end > fileSize) {
+                if (reasonOut) *reasonOut = QString("%1-bounds=cnt:%2,sz:%3,end:%4,fsz:%5").arg(which).arg(count).arg(size).arg(end).arg(fileSize);
+                return -1;
+            }
             if (parse) {
-                const QByteArray body = f.read(bodyBytes);
-                if (body.size() != bodyBytes) return -1;
+                QByteArray body(int(bodyBytes), Qt::Uninitialized);
+                if (!readFullFd(fd, body.data(), size_t(bodyBytes))) {
+                    if (reasonOut) *reasonOut = QString("%1-body-read=%2").arg(which).arg(bodyBytes);
+                    return -1;
+                }
                 const int store = int(count) * 16;
                 QString v, r;
                 if (compressorOut) *compressorOut = QStringLiteral("gzip");
@@ -1185,10 +1230,12 @@ class InstalledApps final : public QDBusVirtualObject {
             }
             return end;
         };
-        const qint64 sigEnd = readHeader(96, false);
-        if (sigEnd < 0) return false;
-        const qint64 payload = readHeader((sigEnd + 7) & ~qint64(7), true);
-        if (payload < 0 || !validId(pkg) || ver.isEmpty()) return false;
+        const qint64 sigEnd = readHeader(96, false, "sig");
+        if (sigEnd < 0) return fail(reasonOut ? *reasonOut : "sig-fail");
+        const qint64 payload = readHeader((sigEnd + 7) & ~qint64(7), true, "main");
+        if (payload < 0) return fail(reasonOut ? *reasonOut : "main-fail");
+        if (!validId(pkg) || ver.isEmpty())
+            return fail(QString("bad-meta=pkg:%1,ver:%2,arch:%3").arg(pkg, ver, arch));
         if (payloadOffOut) *payloadOffOut = payload;
         return true;
     }
@@ -2235,9 +2282,9 @@ public:
                             failTx(path, PK_ERR_INTERNAL, "RPM file invalid or too large: " + fp);
                             return;
                         }
-                        QString p, v, a;
-                        if (!readRpmHeaderFromFile(fp, p, v, a, nullptr, nullptr, &reqs, &recs)) {
-                            failTx(path, PK_ERR_INTERNAL, "Invalid RPM header: " + fp);
+                        QString p, v, a, hdrReason;
+                        if (!readRpmHeaderFromFile(fp, p, v, a, nullptr, nullptr, &reqs, &recs, &hdrReason)) {
+                            failTx(path, PK_ERR_INTERNAL, "Invalid RPM header (" + hdrReason + "): " + fp);
                             return;
                         }
                         if (mainPkg.isEmpty()) { mainPkg = p; ver = v; arch = a; }
