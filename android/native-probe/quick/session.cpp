@@ -19,6 +19,7 @@
 #include <QtGui/qopenglcontext.h>
 #include <QtGui/qoffscreensurface.h>
 #include <cstdio>
+#include <elf.h>
 #include <unistd.h>
 
 namespace {
@@ -252,14 +253,15 @@ bool SessionBus::start() {
             "<allow own=\"com.jolla.PinQuery\"/><allow own=\"com.jolla.lipstick\"/><allow own=\"com.nokia.mce\"/>"
             "<allow own=\"org.sailfishos.lipstick\"/><allow own=\"org.nemomobile.lipstick.screenlock\"/>"
             "<allow own=\"org.nemomobile.devicelock\"/><allow own=\"org.ofono\"/><allow own=\"net.connman\"/><allow own=\"org.bluez\"/>"
-            "<allow send_destination=\"*\"/><allow receive_sender=\"*\"/>"
+            "<allow own=\"*\"/><allow send_destination=\"*\"/><allow receive_sender=\"*\"/>"
             "<deny send_path=\"/com/nokia/time\" send_member=\"wall_clock_settings\"/></policy>");
     }
-    const QByteArray deviceXml = xml;
+    QByteArray deviceXml = xml;
     if (qEnvironmentVariableIsSet("SFOS_DESKTOP")) {
+        dir.mkpath("dbus-services");
+        dir.mkpath("system-dbus-services");
         auto addService = [&](const QString &serviceName, const QString &binary) {
             if (!dir.exists(binary)) return true;
-            if (!dir.mkpath("dbus-services")) return false;
             QFile svc(dir.absoluteFilePath("dbus-services/" + serviceName + ".service"));
             const QByteArray body = "[D-BUS Service]\nName=" + serviceName.toUtf8() + "\nExec="
                     + dir.absoluteFilePath("ld-linux-aarch64.so.1").toUtf8() + " --inhibit-cache "
@@ -269,8 +271,9 @@ bool SessionBus::start() {
         if (!addService("org.nemomobile.FileOperations", "fileoperationsd")
                 || !addService("com.google.code.AccountsSSO.SingleSignOn", "signond-bin"))
             return false;
-        if (dir.exists("dbus-services"))
-            xml.replace("</busconfig>", "<servicedir>" + dir.absoluteFilePath("dbus-services").toUtf8() + "</servicedir></busconfig>");
+        syncInstalledDbusServices(false);
+        xml.replace("</busconfig>", "<servicedir>" + dir.absoluteFilePath("dbus-services").toUtf8() + "</servicedir></busconfig>");
+        deviceXml.replace("</busconfig>", "<servicedir>" + dir.absoluteFilePath("system-dbus-services").toUtf8() + "</servicedir></busconfig>");
     }
     auto writeConfig = [](const QString &name, const QByteArray &data) {
         QFile f(name);
@@ -286,9 +289,15 @@ bool SessionBus::start() {
                        "--config-file=" + configFile, "--address=" + QString::fromUtf8(endpoint), "--print-address=1"});
         return process.waitForReadyRead(5000) && process.readLine().startsWith(endpoint);
     };
+    const QByteArray sysAddr = "unix:path=" + dir.absoluteFilePath("device-bus").toUtf8();
+    if (qEnvironmentVariableIsSet("SFOS_DESKTOP")) {
+        // Export system bus address BEFORE launching the session bus so session-activated
+        // daemons (e.g. org.sailfishos.QuickShare) inherit DBUS_SYSTEM_BUS_ADDRESS.
+        if (!qputenv("DBUS_SYSTEM_BUS_ADDRESS", sysAddr)) return false;
+    }
     if (!startBus(daemon, "DBUS_SESSION_BUS_ADDRESS", "user-bus.conf", address)) return false;
     if (qEnvironmentVariableIsSet("SFOS_DESKTOP") && !startBus(system, "DBUS_SYSTEM_BUS_ADDRESS", "device-bus.conf",
-            "unix:path=" + dir.absoluteFilePath("device-bus").toUtf8())) return false;
+            sysAddr)) return false;
     auto bus = QDBusConnection::sessionBus();
     if (!bus.isConnected() || !bus.registerService(name)) {
         fprintf(stderr, "Session registration failed: %s\n", qPrintable(bus.lastError().message()));
@@ -471,6 +480,108 @@ bool SessionBus::checkOwner() {
     fprintf(stderr, "SFOS_DBUS_CLIENT=%s owner=%s\n", qPrintable(bus.baseService()), qPrintable(owner));
     checkGraphics();
     return !owner.isEmpty() && owner != bus.baseService();
+}
+
+void SessionBus::syncInstalledDbusServices(bool reloadDaemons) {
+    const auto dir = QDir::current();
+    const QString work = dir.absolutePath();
+    auto syncDir = [&](const QString &srcRel, const QString &dstRel) {
+        QDir srcDir(work + "/" + srcRel);
+        if (!srcDir.exists()) return;
+        dir.mkpath(dstRel);
+        int synced = 0;
+        for (const auto &fi : srcDir.entryInfoList({"*.service"}, QDir::Files | QDir::Readable)) {
+            QFile f(fi.absoluteFilePath());
+            if (!f.open(QIODevice::ReadOnly)) continue;
+            QString svcName, execLine;
+            while (!f.atEnd()) {
+                const QString line = QString::fromUtf8(f.readLine()).trimmed();
+                if (line.startsWith("Name=")) svcName = line.mid(5).trimmed();
+                else if (line.startsWith("Exec=")) execLine = line.mid(5).trimmed();
+            }
+            if (svcName.isEmpty() || execLine.isEmpty()) continue;
+            if (svcName == "org.nemomobile.FileOperations"
+                    || svcName == "com.google.code.AccountsSSO.SingleSignOn") continue;
+            const QStringList parts = execLine.split(QRegularExpression("\\s+"), QString::SkipEmptyParts);
+            if (parts.isEmpty()) continue;
+            QString exe = parts.first();
+            const QStringList tail = parts.mid(1);
+            if (exe == "/bin/false" || exe == "/usr/bin/false") continue;
+            if (exe.startsWith("/usr/bin/")) {
+                const QString cand = work + "/bin/" + exe.mid(9);
+                if (QFileInfo::exists(cand)) exe = cand;
+            } else if (exe.startsWith("/usr/libexec/")) {
+                const QString cand = work + exe;
+                if (QFileInfo::exists(cand)) exe = cand;
+            }
+            if (!QFileInfo::exists(exe)) continue;
+            QString wrapped;
+            QFile ef(exe);
+            QByteArray head;
+            if (ef.open(QIODevice::ReadOnly)) head = ef.read(160);
+            if (head.startsWith("#!")) {
+                const int nl = head.indexOf('\n');
+                const QByteArray sh = (nl > 0 ? head.left(nl) : head);
+                if (sh.contains("python") && QFileInfo::exists(work + "/bin/python3")) {
+                    wrapped = work + "/bin/python3 " + exe;
+                } else if ((sh.contains("/sh") || sh.contains("bash")) && QFileInfo::exists(work + "/bin/sh")) {
+                    wrapped = work + "/bin/sh " + exe;
+                } else {
+                    wrapped = exe;
+                }
+            } else if (head.size() >= int(sizeof(Elf64_Ehdr)) && head.at(0) == 0x7f && head.at(1) == 'E'
+                       && head.at(2) == 'L' && head.at(3) == 'F') {
+                // Check ELF64 PT_INTERP header to distinguish glibc dynamic ELFs from static musl binaries (e.g. invoker).
+                Elf64_Ehdr eh{};
+                memcpy(&eh, head.constData(), sizeof(eh));
+                bool isGlibcDyn = false;
+                if (eh.e_ident[EI_CLASS] == ELFCLASS64 && eh.e_machine == EM_AARCH64
+                        && eh.e_phnum > 0 && eh.e_phnum <= 64 && eh.e_phentsize >= sizeof(Elf64_Phdr)) {
+                    for (uint16_t i = 0; i < eh.e_phnum; ++i) {
+                        Elf64_Phdr ph{};
+                        if (!ef.seek(qint64(eh.e_phoff + uint64_t(i) * eh.e_phentsize))
+                                || ef.read(reinterpret_cast<char *>(&ph), sizeof(ph)) != sizeof(ph)) break;
+                        if (ph.p_type == PT_INTERP && ph.p_filesz > 0 && ph.p_filesz < 256) {
+                            if (ef.seek(qint64(ph.p_offset)) && ef.read(qint64(ph.p_filesz)).contains("ld-linux-aarch64"))
+                                isGlibcDyn = true;
+                            break;
+                        }
+                    }
+                }
+                if (isGlibcDyn) {
+                    wrapped = work + "/ld-linux-aarch64.so.1 --inhibit-cache";
+                    if (QFileInfo::exists(work + "/libsfosfs.so"))
+                        wrapped += " --preload " + work + "/libsfosfs.so";
+                    wrapped += " " + exe;
+                } else {
+                    wrapped = exe;
+                }
+            } else {
+                wrapped = exe;
+            }
+            if (!tail.isEmpty()) wrapped += " " + tail.join(' ');
+            QFile out(work + "/" + dstRel + "/" + svcName + ".service");
+            const QByteArray body = "[D-BUS Service]\nName=" + svcName.toUtf8() + "\nExec=" + wrapped.toUtf8() + "\n";
+            if (out.open(QIODevice::WriteOnly | QIODevice::Truncate) && out.write(body) == body.size()) {
+                ++synced;
+                fprintf(stderr, "SFOS_DBUS_SVC=%s exec=%s\n", qPrintable(svcName), qPrintable(wrapped));
+            }
+        }
+        if (synced > 0) fprintf(stderr, "SFOS_DBUS_SYNC=%s count=%d\n", qPrintable(dstRel), synced);
+    };
+    syncDir("usr/share/dbus-1/services", "dbus-services");
+    syncDir("usr/share/dbus-1/system-services", "system-dbus-services");
+    if (reloadDaemons) {
+        auto reload = [](QDBusConnection conn) {
+            if (!conn.isConnected()) return;
+            auto m = QDBusMessage::createMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                                    "org.freedesktop.DBus", "ReloadConfig");
+            conn.asyncCall(m, 3000);
+        };
+        reload(QDBusConnection::sessionBus());
+        const QString sysAddr = QString::fromUtf8(qgetenv("DBUS_SYSTEM_BUS_ADDRESS"));
+        if (!sysAddr.isEmpty()) reload(QDBusConnection::connectToBus(sysAddr, "sfos-dbus-reload"));
+    }
 }
 
 SessionBus::~SessionBus() {

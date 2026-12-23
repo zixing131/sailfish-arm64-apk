@@ -19,6 +19,47 @@ final class DesktopFiles {
     private static final Pattern LOCAL_IMPORT = Pattern.compile("(?m)^import \"([a-zA-Z0-9_./-]+)\"");
     private DesktopFiles() {}
 
+    /**
+     * Ensures {@code dir} exists as a real writable directory under {@code root}. If any ancestor
+     * between {@code root} and {@code dir} is a symlink to a static-cache directory, materializes it
+     * in place as a real directory containing symlinks to its original children so subsequent writes
+     * or subdirectories never throw FileAlreadyExistsException or pollute the static cache.
+     */
+    static void ensureRealDir(Path root, Path dir) throws IOException {
+        Path normRoot = root.normalize();
+        Path normDir = dir.normalize();
+        if (!normDir.startsWith(normRoot)) {
+            Files.createDirectories(normDir);
+            return;
+        }
+        Path cur = normRoot;
+        Path rel = normRoot.relativize(normDir);
+        for (int i = 0; i < rel.getNameCount(); i++) {
+            String part = rel.getName(i).toString();
+            if (part.isEmpty() || part.equals(".")) continue;
+            cur = cur.resolve(part);
+            if (Files.isSymbolicLink(cur)) {
+                Path target = cur.toRealPath();
+                if (Files.isDirectory(target)) {
+                    Files.delete(cur);
+                    Files.createDirectory(cur);
+                    try (var list = Files.list(target)) {
+                        for (Path child : list.collect(java.util.stream.Collectors.toList())) {
+                            Path dst = cur.resolve(child.getFileName());
+                            if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                                Files.createSymbolicLink(dst, child);
+                        }
+                    }
+                } else {
+                    Files.delete(cur);
+                    Files.createDirectory(cur);
+                }
+            } else if (!Files.exists(cur, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                Files.createDirectory(cur);
+            }
+        }
+    }
+
     private static String patchBrowserAsset(String name, String txt) {
         if (name.endsWith("prefs.js")) {
             if (!txt.contains("general.useragent.override")) {
@@ -57,7 +98,7 @@ final class DesktopFiles {
     }
 
     private static void extract(InputStream stream, Path root, Path libraries, String appId) throws IOException {
-        long budget = appId == null ? 300L << 20 : 1L << 20;
+        long budget = appId == null ? 480L << 20 : 1L << 20;
         byte[] chunk = new byte[65536];
         try (var zip = new ZipInputStream(new BufferedInputStream(stream))) {
             for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
@@ -67,13 +108,14 @@ final class DesktopFiles {
                         || (name.startsWith("usr/share/icons/hicolor/") && name.endsWith("/apps/" + appId + ".png")))))
                     throw new IOException("软件包资源超出应用目录");
                 if (!(name.startsWith("usr/share/") || name.startsWith("usr/lib64/qt5/") || name.startsWith("etc/dconf/db/")
-                        || name.startsWith("usr/lib64/mozembedlite/") || NSS_CHECK.matcher(name).matches()
+                        || name.startsWith("usr/lib64/mozembedlite/") || name.startsWith("usr/lib64/python3.11/")
+                        || name.startsWith("usr/lib64/girepository-1.0/") || NSS_CHECK.matcher(name).matches()
                         || name.equals(XUL + "omni.ja") || name.equals(XUL + "dependentlibs.list") || name.equals(XUL + "platform.ini")
                         || name.equals("usr/lib64/maliit/plugins/jolla-keyboard.qml"))
                         || name.contains("..") || name.contains("\\") || entry.isDirectory())
                     throw new IOException("非法资源路径: " + name);
                 Path file = root.resolve(name);
-                Files.createDirectories(file.getParent());
+                ensureRealDir(root, file.getParent());
                 if (name.endsWith(".so")) {
                     int n = 0;
                     for (int r; n < 16 && (r = zip.read(chunk, n, 16 - n)) > 0;) n += r;
@@ -160,6 +202,57 @@ final class DesktopFiles {
                 (app + "\t" + app + "\t" + version + "\n").getBytes(StandardCharsets.US_ASCII), java.nio.file.StandardOpenOption.APPEND);
     }
 
+    private static void bindHelperBinsAndEtc(Path root, Path pkgRoot) throws IOException {
+        Path srcBin = pkgRoot.resolve("usr/bin");
+        if (Files.isDirectory(srcBin, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            Path dstBin = root.resolve("bin");
+            ensureRealDir(root, dstBin);
+            try (var files = Files.list(srcBin)) {
+                for (Path src : files.collect(java.util.stream.Collectors.toList())) {
+                    if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    Path dst = dstBin.resolve(src.getFileName());
+                    if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    if (!Files.isSymbolicLink(src)) {
+                        try { android.system.Os.chmod(src.toString(), 0755); } catch (Throwable ignored) {}
+                    }
+                    if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                    else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+        Path srcLibexec = pkgRoot.resolve("usr/libexec");
+        if (Files.isDirectory(srcLibexec, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            try (var walk = Files.walk(srcLibexec)) {
+                for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
+                    if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    Path rel = pkgRoot.relativize(src);
+                    Path dst = root.resolve(rel);
+                    ensureRealDir(root, dst.getParent());
+                    Files.deleteIfExists(dst);
+                    if (!Files.isSymbolicLink(src)) {
+                        try { android.system.Os.chmod(src.toString(), 0755); } catch (Throwable ignored) {}
+                    }
+                    if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                    else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+        Path srcEtc = pkgRoot.resolve("etc");
+        if (Files.isDirectory(srcEtc, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            try (var walk = Files.walk(srcEtc)) {
+                for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
+                    if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    Path rel = pkgRoot.relativize(src);
+                    Path dst = root.resolve(rel);
+                    ensureRealDir(root, dst.getParent());
+                    if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                    else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+    }
+
     static void bindLibraryPackages(Path root, Path localAppsDir) throws IOException {
         if (!Files.isDirectory(localAppsDir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
         int libCount = 0;
@@ -170,49 +263,72 @@ final class DesktopFiles {
                 if (Files.isRegularFile(dir.resolve("meta.tsv"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                 Path pkgRoot = dir.resolve("root");
                 if (!Files.isDirectory(pkgRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                libCount += bindSharedLibs(root, pkgRoot);
-                Path srcShare = pkgRoot.resolve("usr/share");
-                if (Files.isDirectory(srcShare, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                    try (var walk = Files.walk(srcShare)) {
-                        for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
-                            if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                            Path rel = pkgRoot.relativize(src);
-                            Path dst = root.resolve(rel);
-                            String relUnix = rel.toString().replace('\\', '/');
-                            if (relUnix.startsWith("usr/share/applications/") && relUnix.endsWith(".desktop")) continue;
-                            Files.createDirectories(dst.getParent());
-                            Path qmlBase = qmlRelocationRoot(root, name, relUnix);
-                            if (Files.isSymbolicLink(src)) {
-                                Files.deleteIfExists(dst);
-                                Files.createSymbolicLink(dst, Files.readSymbolicLink(src));
-                            } else if (qmlBase != null) {
-                                String qml = new String(Files.readAllBytes(src), StandardCharsets.UTF_8);
-                                String qdir = dst.getParent().toUri().toASCIIString();
-                                var imports = LOCAL_IMPORT.matcher(qml);
-                                var relocated = new StringBuffer();
-                                while (imports.find()) {
-                                    Path target = dst.getParent().resolve(imports.group(1)).normalize();
-                                    if (target.startsWith(qmlBase))
-                                        imports.appendReplacement(relocated, Matcher.quoteReplacement("import \"" + target.toUri().toASCIIString() + "\""));
-                                    else
-                                        imports.appendReplacement(relocated, Matcher.quoteReplacement(imports.group(0)));
+                try {
+                    libCount += bindSharedLibs(root, pkgRoot);
+                    bindHelperBinsAndEtc(root, pkgRoot);
+                    Path srcShare = pkgRoot.resolve("usr/share");
+                    if (Files.isDirectory(srcShare, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        try (var walk = Files.walk(srcShare)) {
+                            for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
+                                if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                                Path rel = pkgRoot.relativize(src);
+                                Path dst = root.resolve(rel);
+                                String relUnix = rel.toString().replace('\\', '/');
+                                if (relUnix.startsWith("usr/share/applications/") && relUnix.endsWith(".desktop")) continue;
+                                ensureRealDir(root, dst.getParent());
+                                Path qmlBase = qmlRelocationRoot(root, name, relUnix);
+                                if (Files.isSymbolicLink(src)) {
+                                    Files.deleteIfExists(dst);
+                                    Files.createSymbolicLink(dst, Files.readSymbolicLink(src));
+                                } else if (qmlBase != null) {
+                                    String qml = new String(Files.readAllBytes(src), StandardCharsets.UTF_8);
+                                    String qdir = dst.getParent().toUri().toASCIIString();
+                                    var imports = LOCAL_IMPORT.matcher(qml);
+                                    var relocated = new StringBuffer();
+                                    while (imports.find()) {
+                                        Path target = dst.getParent().resolve(imports.group(1)).normalize();
+                                        if (target.startsWith(qmlBase))
+                                            imports.appendReplacement(relocated, Matcher.quoteReplacement("import \"" + target.toUri().toASCIIString() + "\""));
+                                        else
+                                            imports.appendReplacement(relocated, Matcher.quoteReplacement(imports.group(0)));
+                                    }
+                                    String header = "import \"" + qdir + "\"\n";
+                                    String body = imports.appendTail(relocated).toString();
+                                    var pragma = Pattern.compile("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?").matcher(body);
+                                    int insertPos = 0;
+                                    while (pragma.find()) insertPos = pragma.end();
+                                    String content = insertPos > 0
+                                            ? (body.substring(0, insertPos) + header + body.substring(insertPos))
+                                            : (header + body);
+                                    Files.write(dst, content.getBytes(StandardCharsets.UTF_8),
+                                            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+                                } else if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                                    if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
+                                    else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                                 }
-                                String header = "import \"" + qdir + "\"\n";
-                                String body = imports.appendTail(relocated).toString();
-                                var pragma = Pattern.compile("(?m)^\\s*pragma\\s+[^\\r\\n]+\\r?\\n?").matcher(body);
-                                int insertPos = 0;
-                                while (pragma.find()) insertPos = pragma.end();
-                                String content = insertPos > 0
-                                        ? (body.substring(0, insertPos) + header + body.substring(insertPos))
-                                        : (header + body);
-                                Files.write(dst, content.getBytes(StandardCharsets.UTF_8),
-                                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
-                            } else if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                                if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
-                                else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                             }
                         }
                     }
+                    Path libMeta = dir.resolve("libmeta.tsv");
+                    if (!Files.isRegularFile(libMeta, java.nio.file.LinkOption.NOFOLLOW_LINKS) && !name.equals("_shared-libs")) {
+                        Files.write(libMeta, (name + "\t0\taarch64\n").getBytes(StandardCharsets.UTF_8),
+                                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+                    }
+                    if (Files.isRegularFile(libMeta, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        String line = new String(Files.readAllBytes(libMeta), StandardCharsets.UTF_8).replaceAll("[\\r\\n]+$", "");
+                        String[] cols = line.split("\t", -1);
+                        if (cols.length >= 3 && !cols[0].isEmpty()) {
+                            Path tsv = root.resolve("usr/share/sailfish-native/applications.tsv");
+                            var lines = Files.isRegularFile(tsv) ? new java.util.ArrayList<>(Files.readAllLines(tsv, StandardCharsets.US_ASCII))
+                                    : new java.util.ArrayList<String>();
+                            lines.removeIf(l -> l.startsWith(cols[0] + "\t"));
+                            lines.add(cols[0] + "\t" + cols[0] + "\t" + cols[1] + "\t" + cols[2]);
+                            Files.write(tsv, (String.join("\n", lines) + "\n").getBytes(StandardCharsets.US_ASCII),
+                                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+                        }
+                    }
+                } catch (Exception e) {
+                    android.util.Log.w(QuickActivity.TAG, "加载本地组件失败 " + name + ": " + e);
                 }
             }
         }
@@ -234,7 +350,7 @@ final class DesktopFiles {
                     if (java.io.File.separatorChar == '/') { Files.createSymbolicLink(dst, src); count++; }
                 }
             }
-            for (String sub : new String[]{"qt5/qml", "qt5/plugins"}) {
+            for (String sub : new String[]{"qt5/qml", "qt5/plugins", "nemo-transferengine", "girepository-1.0", "python3.11"}) {
                 Path srcQt = srcLib.resolve(sub);
                 if (!Files.isDirectory(srcQt, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                 try (var walk = Files.walk(srcQt)) {
@@ -243,7 +359,7 @@ final class DesktopFiles {
                         Path rel = srcLib.relativize(src);
                         Path dst = root.resolve("usr/lib64").resolve(rel);
                         if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                        Files.createDirectories(dst.getParent());
+                        ensureRealDir(root, dst.getParent());
                         if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
                     }
                 }
@@ -257,6 +373,7 @@ final class DesktopFiles {
         if (relUnix.startsWith("usr/share/" + appId + "/")) return root.resolve("usr/share").resolve(appId);
         if (relUnix.startsWith("usr/share/maliit/plugins/")) return root.resolve("usr/share/maliit/plugins");
         if (relUnix.startsWith("usr/share/jolla-settings/")) return root.resolve("usr/share/jolla-settings");
+        if (relUnix.startsWith("usr/share/nemo-transferengine/")) return root.resolve("usr/share/nemo-transferengine");
         return null;
     }
 
@@ -268,7 +385,7 @@ final class DesktopFiles {
                     if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                     Path rel = appRoot.relativize(src);
                     Path dst = root.resolve(rel);
-                    Files.createDirectories(dst.getParent());
+                    ensureRealDir(root, dst.getParent());
                     String relUnix = rel.toString().replace('\\', '/');
                     Path qmlBase = qmlRelocationRoot(root, info.app, relUnix);
                     if (Files.isSymbolicLink(src)) {
@@ -316,7 +433,8 @@ final class DesktopFiles {
                         else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                         String lower = relUnix.toLowerCase(java.util.Locale.ROOT);
                         if (lower.endsWith(".ttf") || lower.endsWith(".otf")) {
-                            Path appFonts = Files.createDirectories(root.resolve("usr/share/fonts/app-fonts"));
+                            Path appFonts = root.resolve("usr/share/fonts/app-fonts");
+                            ensureRealDir(root, appFonts);
                             Path fontDst = appFonts.resolve(info.app + "-" + src.getFileName().toString());
                             Files.deleteIfExists(fontDst);
                             if (java.io.File.separatorChar == '/') Files.createSymbolicLink(fontDst, src);
@@ -345,7 +463,7 @@ final class DesktopFiles {
                     }
                 }
             }
-            for (String sub : new String[]{"qt5/qml", "qt5/plugins"}) {
+            for (String sub : new String[]{"qt5/qml", "qt5/plugins", "nemo-transferengine", "girepository-1.0", "python3.11"}) {
                 Path srcQt = srcLib.resolve(sub);
                 if (!Files.isDirectory(srcQt, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                 try (var walk = Files.walk(srcQt)) {
@@ -354,31 +472,15 @@ final class DesktopFiles {
                         Path rel = srcLib.relativize(src);
                         Path dst = root.resolve("usr/lib64").resolve(rel);
                         if (Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                        Files.createDirectories(dst.getParent());
+                        ensureRealDir(root, dst.getParent());
                         if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
                         else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                     }
                 }
             }
         }
-        // Link bundled helper executables under usr/libexec/ (e.g. musicfox-daemon) and ensure +x.
-        Path srcLibexec = appRoot.resolve("usr/libexec");
-        if (Files.isDirectory(srcLibexec, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            try (var walk = Files.walk(srcLibexec)) {
-                for (Path src : walk.collect(java.util.stream.Collectors.toList())) {
-                    if (Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                    Path rel = appRoot.relativize(src);
-                    Path dst = root.resolve(rel);
-                    Files.createDirectories(dst.getParent());
-                    Files.deleteIfExists(dst);
-                    if (!Files.isSymbolicLink(src)) {
-                        try { android.system.Os.chmod(src.toString(), 0755); } catch (Throwable ignored) {}
-                    }
-                    if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
-                    else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                }
-            }
-        }
+        // Link bundled helper executables under usr/bin/, usr/libexec/, and etc/ (e.g. musicfox-daemon).
+        bindHelperBinsAndEtc(root, appRoot);
         // Locate highest-resolution icon for Silica theme lookup.
         Path icon = null;
         String iconBase = info.iconName.isEmpty() ? info.app : info.iconName;
@@ -502,6 +604,8 @@ final class DesktopFiles {
                 || name.startsWith("usr/share/themes/")
                 || name.startsWith("usr/lib64/mozembedlite/")
                 || name.startsWith("usr/lib64/xulrunner-qt5-115.40.0/")
+                || name.startsWith("usr/lib64/python3.11/")
+                || name.startsWith("usr/lib64/girepository-1.0/")
                 || name.startsWith("etc/dconf/db/");
     }
 
@@ -520,17 +624,19 @@ final class DesktopFiles {
     private static void linkStaticAssets(Path staticRoot, Path work) throws IOException {
         // Direct directory symlinks for completely immutable asset subtrees.
         for (String rel : new String[]{
-                "usr/share/ambience", "usr/share/fonts", "usr/share/sailfish-tutorial", "usr/share/sounds",
-                "usr/share/ngfd", "usr/lib64/mozembedlite", "etc/dconf/db",
+                "usr/share/ambience", "usr/share/sailfish-tutorial", "usr/share/sounds",
+                "usr/share/ngfd", "usr/lib64/mozembedlite", "usr/lib64/girepository-1.0",
+                "usr/lib64/python3.11", "etc/dconf/db",
                 "usr/share/themes/sailfish-default/meegotouch"}) {
             Path src = staticRoot.resolve(rel);
             if (!Files.isDirectory(src, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
             Path dst = work.resolve(rel);
-            Files.createDirectories(dst.getParent());
+            ensureRealDir(work, dst.getParent());
             if (!Files.exists(dst, java.nio.file.LinkOption.NOFOLLOW_LINKS))
                 Files.createSymbolicLink(dst, src);
         }
-        // Directories where session setup adds companion symlinks/files: create real dir, symlink static children.
+        // Directories where session setup or local apps add files/subdirs: real dir with symlinked static children.
+        linkDirChildren(staticRoot.resolve("usr/share/fonts"), work.resolve("usr/share/fonts"));
         linkDirChildren(staticRoot.resolve("usr/share/zoneinfo"), work.resolve("usr/share/zoneinfo"));
         linkDirChildren(staticRoot.resolve("usr/lib64/xulrunner-qt5-115.40.0"), work.resolve("usr/lib64/xulrunner-qt5-115.40.0"));
         Path silicaSrc = staticRoot.resolve("usr/share/themes/sailfish-default/silica");
@@ -596,7 +702,7 @@ final class DesktopFiles {
         if (Files.exists(assetCache)) QuickRuntime.clean(assetCache.toFile());
         Files.createDirectories(staticRoot);
         Path tmpDyn = assetCache.resolve("dynamic.zip.tmp");
-        long budget = 320L << 20;
+        long budget = 480L << 20;
         byte[] chunk = new byte[65536];
         try (var zin = new ZipInputStream(new BufferedInputStream(stream));
              var zout = new ZipOutputStream(new java.io.BufferedOutputStream(Files.newOutputStream(tmpDyn)))) {
@@ -604,7 +710,8 @@ final class DesktopFiles {
             for (var entry = zin.getNextEntry(); entry != null; entry = zin.getNextEntry()) {
                 String name = entry.getName();
                 if (!(name.startsWith("usr/share/") || name.startsWith("usr/lib64/qt5/") || name.startsWith("etc/dconf/db/")
-                        || name.startsWith("usr/lib64/mozembedlite/") || NSS_CHECK.matcher(name).matches()
+                        || name.startsWith("usr/lib64/mozembedlite/") || name.startsWith("usr/lib64/python3.11/")
+                        || name.startsWith("usr/lib64/girepository-1.0/") || NSS_CHECK.matcher(name).matches()
                         || name.equals(XUL + "omni.ja") || name.equals(XUL + "dependentlibs.list") || name.equals(XUL + "platform.ini")
                         || name.equals("usr/lib64/maliit/plugins/jolla-keyboard.qml"))
                         || name.contains("..") || name.contains("\\") || entry.isDirectory())

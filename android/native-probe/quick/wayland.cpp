@@ -138,6 +138,7 @@ public:
         return QDBusVirtualObject::event(e);
     }
     std::function<bool(const QString &)> open;
+    std::function<qint64(const QString &)> appPid;
     std::function<bool(uint, int)> radio;
     QProcess sshd;
     bool devModeEnabled = false;
@@ -301,7 +302,9 @@ public:
 
     QString introspect(const QString &) const override {
         return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"Open\">"
-                              "<arg type=\"s\" direction=\"in\"/></method><method name=\"SetLocale\">"
+                              "<arg type=\"s\" direction=\"in\"/></method><method name=\"OpenUrl\">"
+                              "<arg type=\"s\" direction=\"in\"/></method><signal name=\"activatePid\">"
+                              "<arg type=\"i\" name=\"pid\"/></signal><method name=\"SetLocale\">"
                               "<arg type=\"s\" direction=\"in\"/></method><method name=\"GetStorage\">"
                               "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"GetDevMode\">"
                               "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"SetDevMode\">"
@@ -314,6 +317,50 @@ public:
                               "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"Wifi\"/>"
                               "<method name=\"Bluetooth\"/><method name=\"ManageBluetooth\"/><method name=\"PairedDevices\"/>"
                               "<method name=\"Internet\"/></interface>");
+    }
+    void emitActivatePid(qint64 pid, const QDBusConnection &bus) const {
+        if (pid <= 0) return;
+        auto sig = QDBusMessage::createSignal(QStringLiteral("/apps"),
+                                              QStringLiteral("org.sailfishos.NativeQuick"),
+                                              QStringLiteral("activatePid"));
+        sig << int(pid);
+        bus.send(sig);
+    }
+    void openInBrowser(const QString &url, const QDBusConnection &bus) {
+        if (!open(QStringLiteral("sailfish-browser.desktop"))) return;
+        const qint64 existingPid = appPid ? appPid(QStringLiteral("sailfish-browser.desktop")) : 0;
+        if (existingPid > 0) emitActivatePid(existingPid, bus);
+        auto attempts = std::make_shared<int>(0);
+        auto *timer = new QTimer(this);
+        timer->setInterval(150);
+        QObject::connect(timer, &QTimer::timeout, this, [this, timer, attempts, url, bus]() {
+            (*attempts)++;
+            const bool uiReady = bus.interface()
+                && bus.interface()->isServiceRegistered(QStringLiteral("org.sailfishos.browser.ui"));
+            const bool baseReady = !uiReady && bus.interface()
+                && bus.interface()->isServiceRegistered(QStringLiteral("org.sailfishos.browser"));
+            if (uiReady || baseReady) {
+                timer->stop();
+                timer->deleteLater();
+                const QString svc = uiReady ? QStringLiteral("org.sailfishos.browser.ui")
+                                            : QStringLiteral("org.sailfishos.browser");
+                const QString path = uiReady ? QStringLiteral("/ui") : QStringLiteral("/");
+                auto call = QDBusMessage::createMethodCall(svc, path, svc, QStringLiteral("openUrl"));
+                call << QStringList{url};
+                bus.asyncCall(call, 5000);
+                const qint64 pid = appPid ? appPid(QStringLiteral("sailfish-browser.desktop")) : 0;
+                if (pid > 0) emitActivatePid(pid, bus);
+                fprintf(stderr, "SFOS_BROWSER_OPEN_URL=%s svc=%s attempts=%d\n",
+                        qPrintable(url), qPrintable(svc), *attempts);
+                return;
+            }
+            if (*attempts >= 55) {
+                timer->stop();
+                timer->deleteLater();
+                fprintf(stderr, "SFOS_BROWSER_OPEN_URL_TIMEOUT=%s\n", qPrintable(url));
+            }
+        });
+        timer->start();
     }
     static double dirSizeBytes(const QString &rootPath) {
         double total = 0;
@@ -329,7 +376,23 @@ public:
         if (message.interface() != "org.sailfishos.NativeQuick") return false;
         const auto method = message.member();
         if (method == "Open" && message.signature() == "s") {
-            if (!open(message.arguments().first().toString())) return false;
+            const QString entry = message.arguments().first().toString();
+            if (!open(entry)) return false;
+        } else if (method == "OpenUrl" && message.signature() == "s") {
+            const QString target = message.arguments().first().toString().trimmed();
+            if (target.isEmpty()) return false;
+            fprintf(stderr, "SFOS_SUPERVISOR_OPEN_URL=%s\n", qPrintable(target));
+            if (target.endsWith(".desktop") || (target.startsWith("file://") && target.endsWith(".desktop"))) {
+                const QString local = target.startsWith("file://") ? QUrl(target).toLocalFile() : target;
+                open(QFileInfo(local).fileName());
+            } else if (target.startsWith("http://", Qt::CaseInsensitive)
+                       || target.startsWith("https://", Qt::CaseInsensitive)) {
+                openInBrowser(target, bus);
+            } else if (target.startsWith("tel:", Qt::CaseInsensitive)) {
+                open(QStringLiteral("voicecall-ui.desktop"));
+            } else if (target.startsWith("file://", Qt::CaseInsensitive) && target.endsWith(".html", Qt::CaseInsensitive)) {
+                openInBrowser(target, bus);
+            }
         } else if (method == "GetStorage" && message.arguments().isEmpty()) {
             const QString home = QDir::homePath();
             const QString cachePath = QString::fromUtf8(qgetenv("XDG_CACHE_HOME"));
@@ -499,6 +562,19 @@ void configureCommands() {
         service: "org.sailfishos.NativeQuick"
         path: "/apps"
         iface: "org.sailfishos.NativeQuick"
+        signalsEnabled: true
+        function activatePid(pid) {
+            if (!pid || !Desktop.instance || !Desktop.instance.switcher) return
+            var sm = Desktop.instance.switcher.model
+            for (var i = 0; i < sm.itemCount; i++) {
+                var wid = sm.windowId(i)
+                var w = Lipstick.compositor.windowForId(wid)
+                if (w && w.processId === pid) {
+                    Lipstick.compositor.goToApplication(wid)
+                    return
+                }
+            }
+        }
     }
     function launch(item, arguments) {
         if (item && (!arguments || !arguments.length)) {
@@ -1336,20 +1412,15 @@ int runXdgOpen(const QString &target) {
         fprintf(stderr, "SFOS_XDG_OPEN=%s ok=%d\n", qPrintable(entry), int(reply.type() == QDBusMessage::ReplyMessage));
         return reply.type() == QDBusMessage::ReplyMessage ? 0 : 3;
     }
-    if (arg.startsWith("http://") || arg.startsWith("https://")) {
-        auto launch = QDBusMessage::createMethodCall("org.sailfishos.NativeQuick", "/apps",
-                                                     "org.sailfishos.NativeQuick", "Open");
-        launch << QStringLiteral("sailfish-browser.desktop");
-        bus.call(launch, QDBus::Block, 2000);
-        auto openUrl = QDBusMessage::createMethodCall("org.sailfishos.browser.ui", "/ui",
-                                                      "org.sailfishos.browser.ui", "openUrl");
-        openUrl << QStringList{arg};
-        for (int i = 0; i < 15; ++i) {
-            const auto reply = bus.call(openUrl, QDBus::Block, 500);
-            if (reply.type() == QDBusMessage::ReplyMessage) return 0;
-            usleep(200000);
-        }
-        return 0;
+    if (arg.startsWith("http://", Qt::CaseInsensitive) || arg.startsWith("https://", Qt::CaseInsensitive)
+            || arg.startsWith("mailto:", Qt::CaseInsensitive) || arg.startsWith("tel:", Qt::CaseInsensitive)
+            || arg.startsWith("file://", Qt::CaseInsensitive)) {
+        auto call = QDBusMessage::createMethodCall("org.sailfishos.NativeQuick", "/apps",
+                                                   "org.sailfishos.NativeQuick", "OpenUrl");
+        call << arg;
+        const auto reply = bus.call(call, QDBus::Block, 3000);
+        fprintf(stderr, "SFOS_XDG_OPEN_URL=%s ok=%d\n", qPrintable(arg), int(reply.type() == QDBusMessage::ReplyMessage));
+        return reply.type() == QDBusMessage::ReplyMessage ? 0 : 3;
     }
     return 0;
 }
@@ -1478,6 +1549,12 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
 #ifdef SFOS_SESSION
         auto *launcher = new Launcher(&client);
         launcher->open = [this](const QString &entry) { return openApplication(entry); };
+        launcher->appPid = [this](const QString &entry) -> qint64 {
+            auto it = applications.find(entry);
+            if (it != applications.end() && it->second.state() != QProcess::NotRunning)
+                return it->second.processId();
+            return 0;
+        };
         launcher->radio = [this](uint pid, int action) {
             auto it = applications.find("jolla-settings.desktop");
             if (!pid || it == applications.end() || it->second.processId() != pid || !focus) return false;
@@ -1577,8 +1654,7 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("HOME", dir.absoluteFilePath("gallery-test"));
     if (dir.exists("local-libs/" + binary))
         env.insert("LD_LIBRARY_PATH", env.value("LD_LIBRARY_PATH") + ":" + dir.absoluteFilePath("local-libs/" + binary));
-    if ((localApps().contains(binary) || binary == "jolla-settings" || binary == "sailfish-browser")
-            && dir.exists("libsfosfs.so") && !env.contains("LD_PRELOAD"))
+    if (dir.exists("libsfosfs.so") && !env.contains("LD_PRELOAD"))
         env.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
     if (binary == "harbour-musicfox" && dir.exists("usr/libexec/musicfox-daemon"))
         env.insert("MUSICFOX_DAEMON", dir.absoluteFilePath("usr/libexec/musicfox-daemon"));
@@ -1661,8 +1737,19 @@ bool Session::openApplication(const QString &entry) {
                 fprintf(stderr, "SFOS_APP_EXIT=%s code=%d crashed=%d\n", qPrintable(entry), code, status == QProcess::CrashExit);
             });
     }
-    // Lipstick's switcher activates existing windows. Ignore repeated requests during startup.
-    if (process.state() == QProcess::NotRunning) launch(process, binary);
+    // Lipstick's switcher activates existing windows; emit activatePid so apps opened from
+    // Store / Sailfish Club / OpenUrl also come to the foreground when already running.
+    if (process.state() == QProcess::NotRunning) {
+        launch(process, binary);
+    } else if (process.processId() > 0) {
+#ifdef SFOS_SESSION
+        auto sig = QDBusMessage::createSignal(QStringLiteral("/apps"),
+                                              QStringLiteral("org.sailfishos.NativeQuick"),
+                                              QStringLiteral("activatePid"));
+        sig << int(process.processId());
+        QDBusConnection::sessionBus().send(sig);
+#endif
+    }
     return true;
 }
 

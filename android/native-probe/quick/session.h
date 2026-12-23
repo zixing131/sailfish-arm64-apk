@@ -10,4 +10,5 @@ public:
     bool start();
     ~SessionBus();
     static bool checkOwner();
+    static void syncInstalledDbusServices(bool reloadDaemons = false);
 };

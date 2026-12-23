@@ -27,7 +27,7 @@
 ### 3. 应用生态、商店与本地 RPM 安装
 - **Jolla 账号与官方商店**：支持注册和登录 Jolla 账号，直连 Jolla 官方商店浏览、下载和安装应用。
 - **内置社区仓库与系统应用**：内置 **旗鱼俱乐部仓库（`harbour-sailfishclub-repo`）** 及全套原版系统应用（设置、原生 Gecko 115 浏览器——支持手机/桌面模式切换与 FFmpeg 5.1 H.264/AAC HTML5 音视频解码、图库、相机、时钟、联系人、电话/消息界面、计算器 MeeCalc、教程、Silica 组件库等）。
-- **本地 `.rpm` 安装与缺失依赖自动补齐**：内置原生 `rpm` / `rpmdec` 兼容工具链，支持商店在线安装与本地 `.rpm` 软件包安装/卸载，遇到缺少的共享库时自动下载补齐，并完整支持 `xdg-open` 与 `invoker` 跨应用拉起。
+- **本地 `.rpm` 安装、Python 运行时与跨应用外链**：内置原生 `rpm` / `rpmdec` 兼容工具链，支持商店在线安装、本地 `.rpm` 安装/卸载及重启持久化恢复，遇到缺少的共享库自动下载补齐；内置官方 Sailfish 5.2 **Python 3.11 + `pyotherside` + `python3-dbus` + `python3-gobject` + GLib typelibs**（支持 WunderFTP、Quick Share 等 Python/QML 应用与 D-Bus 守护进程自动激活），并完整支持应用内 `Qt.openUrlExternally()` / `xdg-open` 自动跳转旗鱼浏览器与 `invoker` 跨应用拉起。
 - **完整简体中文与第三方输入法**：内置全套简体中文系统翻译，结合 `libsfosfs.so` POSIX 路径重定向库，支持安装和启用搜鸟输入法等第三方中文输入法。
 
 ### 4. 免登录开发者模式、内置 SSH 与虚拟 Rootfs 环境
@@ -48,8 +48,8 @@
 | 层级 | 目录位置 | 核心组件 |
 | --- | --- | --- |
 | **Android 宿主层** | `android/native-probe/quick/java/` | `QuickActivity`、`QuickRuntime`、`DesktopFiles`、`HostNetwork`、`HostCamera`、`HostVideos`、`DisplaySettingsActivity` |
-| **原生桥接与合成层** | `android/native-probe/quick/*.cpp`、`*.c` | `quick`（会话监督与 Wayland 合成器）、`libsfoscomp.so`、`libsfosshm.so`、`libsfosdata.so`、`libsfosfs.so`、`libsfosroot.so`、`libsfoscamera.so`、`libsfoscontacts.so`、`sfos-sshd`、`sfos-sh`、`sfos-su`、`rpm`、`rpmdec`、`invoker`、`xdg-open` |
-| **Sailfish 用户空间** | 由 Sailfish OS 5.2.0.22 ARM64 制备 | Termux glibc 2.44、Qt 5.6.3、Lipstick、Silica、Gecko 115、ANGLE + Turnip Vulkan / Mesa llvmpipe、官方应用与字体 |
+| **原生桥接与合成层** | `android/native-probe/quick/*.cpp`、`*.c` | `quick`（会话监督与 Wayland 合成器）、`libsfoscomp.so`、`libsfosshm.so`、`libsfosdata.so`、`libsfosfs.so`、`libsfosroot.so`、`libsfoscamera.so`、`libsfoscontacts.so`、`sfos-sshd`、`sfos-sh`、`sfos-su`、`sfos-cli`、`python3wrap`、`rpm`、`rpmdec`、`invoker`、`xdg-open` |
+| **Sailfish 用户空间** | 由 Sailfish OS 5.2.0.22 ARM64 制备 | Termux glibc 2.44、Qt 5.6.3、Python 3.11 + PyOtherSide、Lipstick、Silica、Gecko 115、ANGLE + Turnip Vulkan / Mesa llvmpipe、官方应用与字体 |
 | **APK 构建工具链** | `android/build-probe.py`、`android/native_payload.py` | 直接调用 `javac` + `d8` + `aapt2` + `zipalign`（16 KiB 对齐）+ `apksigner` 打包，无需 Gradle 或 NDK |
 
 ---
@@ -108,10 +108,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` 会自动读取 [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) 中的 `android:versionName`，并在 `android/.probe-build/` 下按统一格式输出完成 16 KiB 对齐与签名的 APK：
 
-| 构建模式 | 命令行参数 | 输出文件名格式 | 当前版本示例（`0.8.3`） |
+| 构建模式 | 命令行参数 | 输出文件名格式 | 当前版本示例（`0.8.4`） |
 | --- | --- | --- | --- |
-| **Release 发布版** | `--release` | `凤尾鱼_<版本号>_release.apk` | `凤尾鱼_0.8.3_release.apk` |
-| **Debug 调试版** | *（默认）* | `凤尾鱼_<版本号>_debug.apk` | `凤尾鱼_0.8.3_debug.apk` |
+| **Release 发布版** | `--release` | `凤尾鱼_<版本号>_release.apk` | `凤尾鱼_0.8.4_release.apk` |
+| **Debug 调试版** | *（默认）* | `凤尾鱼_<版本号>_debug.apk` | `凤尾鱼_0.8.4_debug.apk` |
 
 - `--release` 模式会关闭 Java 调试符号（`javac -g:none`）、启用 `D8 --release` 优化，并在清单中写入 `android:debuggable="false"`。
 - 如需使用自有正式签名密钥，可追加 `--keystore <密钥路径> --ks-pass <密码参数> --ks-alias <别名>`；默认复用 `android/.probe-build/debug.jks`，方便日常使用 `adb install -r` 保留数据覆盖安装。
@@ -119,7 +119,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### 安装与启动
 
 ```bash
-adb install -r android/.probe-build/凤尾鱼_0.8.3_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.8.4_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```

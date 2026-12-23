@@ -24,6 +24,11 @@
 #include <QtGui/qpa/qplatformnativeinterface.h>
 #include <QtCore/qtimer.h>
 #include <QtCore/qtranslator.h>
+#include <QtCore/qurl.h>
+#include <QtDBus/qdbusconnection.h>
+#include <QtDBus/qdbusmessage.h>
+#include <QtDBus/qdbuspendingcall.h>
+#include <QtGui/qdesktopservices.h>
 #include <QtCompositor/qwaylandcompositor.h>
 #include <QtCompositor/qwaylandoutput.h>
 #include <wayland-client.h>
@@ -806,6 +811,13 @@ struct PathMap {
     QString map(const QString &file) const {
         const auto path = QDir::cleanPath(file);
         if (path == "/usr/bin/invoker") return root + "/bin/invoker";
+        if (path.startsWith("/usr/bin/")) {
+            const QString name = path.mid(9);
+            if (!name.isEmpty() && !name.contains('/')) {
+                const QString cand = root + "/bin/" + name;
+                if (QFileInfo::exists(cand)) return cand;
+            }
+        }
         if (path == "/usr/libexec/ambience-wallpaper-tool") return root + "/ambience-wallpaper-tool";
         if (path.startsWith("/usr/libexec/")) return root + path;
         if (path.startsWith("/usr/local/bin/")) {
@@ -813,12 +825,13 @@ struct PathMap {
             if (!path.mid(15).contains('/') && QFileInfo::exists(cand)) return cand;
         }
         if (path.startsWith("/usr/share/") || path.startsWith("/usr/lib64/qt5/")
-                || path.startsWith("/usr/lib64/maliit/"))
+                || path.startsWith("/usr/lib64/maliit/") || path.startsWith("/usr/lib64/nemo-transferengine/"))
             return root + path;
         if (path == "/etc/os-release" || path == "/etc/hw-release" || path == "/etc/machine-id"
                 || path == "/etc/unique-id" || path == "/etc/signond.conf" || path == "/etc/locale.conf"
                 || path == "/var/lib/dbus/machine-id" || path.startsWith("/etc/ssu/")
-                || path.startsWith("/etc/zypp/") || path.startsWith("/var/cache/ssu/"))
+                || path.startsWith("/etc/zypp/") || path.startsWith("/etc/dbus-1/")
+                || path.startsWith("/var/cache/ssu/"))
             return root + path;
         if (!argShare.isEmpty() && path.startsWith(argShare))
             return root + "/usr/share/" + path.mid(argShare.size());
@@ -871,6 +884,75 @@ public:
     }
 };
 
+// Hand-written Qt 5.6.3 QMetaObject for QDesktopServices::setUrlHandler so Qt.openUrlExternally()
+// routes links from any Sailfish app directly to sailfish-browser via org.sailfishos.NativeQuick.
+class ExternalUrlHandler final : public QObject {
+public:
+    explicit ExternalUrlHandler(QObject *parent = nullptr) : QObject(parent) {}
+    static const QMetaObject staticMetaObject;
+    const QMetaObject *metaObject() const override { return &staticMetaObject; }
+    void *qt_metacast(const char *_clname) override {
+        if (!_clname) return nullptr;
+        if (std::strcmp(_clname, "ExternalUrlHandler") == 0) return static_cast<void *>(this);
+        return QObject::qt_metacast(_clname);
+    }
+    int qt_metacall(QMetaObject::Call _c, int _id, void **_a) override {
+        _id = QObject::qt_metacall(_c, _id, _a);
+        if (_id < 0) return _id;
+        if (_c == QMetaObject::InvokeMetaMethod) {
+            if (_id == 0) openUrl(*reinterpret_cast<const QUrl *>(_a[1]));
+            _id -= 1;
+        }
+        return _id;
+    }
+    static void qt_static_metacall(QObject *_o, QMetaObject::Call _c, int _id, void **_a) {
+        if (_c == QMetaObject::InvokeMetaMethod && _id == 0)
+            static_cast<ExternalUrlHandler *>(_o)->openUrl(*reinterpret_cast<const QUrl *>(_a[1]));
+    }
+    void openUrl(const QUrl &url) {
+        const QString s = url.toString().trimmed();
+        if (s.isEmpty()) return;
+        auto bus = QDBusConnection::sessionBus();
+        if (!bus.isConnected()) return;
+        auto call = QDBusMessage::createMethodCall(
+            QStringLiteral("org.sailfishos.NativeQuick"),
+            QStringLiteral("/apps"),
+            QStringLiteral("org.sailfishos.NativeQuick"),
+            QStringLiteral("OpenUrl"));
+        call << s;
+        bus.asyncCall(call, 5000);
+        fprintf(stderr, "SFOS_OPEN_URL=%s\n", qPrintable(s));
+    }
+};
+
+struct qt_meta_stringdata_ExternalUrlHandler_t {
+    QByteArrayData data[4];
+    char stringdata0[32];
+};
+#define SFOS_URL_MOC_LIT(idx, ofs, len) \
+    Q_STATIC_BYTE_ARRAY_DATA_HEADER_INITIALIZER_WITH_OFFSET(len, \
+    qptrdiff(offsetof(qt_meta_stringdata_ExternalUrlHandler_t, stringdata0) + ofs - idx * sizeof(QByteArrayData)))
+static const qt_meta_stringdata_ExternalUrlHandler_t qt_meta_stringdata_ExternalUrlHandler = {
+    {
+        SFOS_URL_MOC_LIT(0, 0, 18), // "ExternalUrlHandler"
+        SFOS_URL_MOC_LIT(1, 19, 7), // "openUrl"
+        SFOS_URL_MOC_LIT(2, 27, 0), // ""
+        SFOS_URL_MOC_LIT(3, 28, 3)  // "url"
+    },
+    "ExternalUrlHandler\0openUrl\0\0url"
+};
+#undef SFOS_URL_MOC_LIT
+static const uint qt_meta_data_ExternalUrlHandler[] = {
+    7, 0, 0, 0, 1, 14, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 19, 2, 0x0a,
+    QMetaType::Void, QMetaType::QUrl, 3,
+    0
+};
+const QMetaObject ExternalUrlHandler::staticMetaObject = {
+    { &QObject::staticMetaObject, qt_meta_stringdata_ExternalUrlHandler.data,
+      qt_meta_data_ExternalUrlHandler, ExternalUrlHandler::qt_static_metacall, nullptr, nullptr }
+};
+
 // The platform supplies read-only desktop resources under the app's private session root.
 class Resources final : public QObject, public QAbstractFileEngineHandler {
     const PathMap paths;
@@ -918,6 +1000,15 @@ public:
         // Load fallback catalogs from their real path so qtTrId does not show untranslated keys.
         const auto app = QFileInfo(QCoreApplication::arguments().first()).fileName();
         browser = app == "sailfish-browser";
+        // QtWayland's generic plugin has no QPlatformServices::openUrl(); handle external URLs via supervisor D-Bus.
+        auto *urlHandler = new ExternalUrlHandler(this);
+        if (!browser) {
+            QDesktopServices::setUrlHandler(QStringLiteral("http"), urlHandler, "openUrl");
+            QDesktopServices::setUrlHandler(QStringLiteral("https"), urlHandler, "openUrl");
+        }
+        QDesktopServices::setUrlHandler(QStringLiteral("mailto"), urlHandler, "openUrl");
+        QDesktopServices::setUrlHandler(QStringLiteral("tel"), urlHandler, "openUrl");
+        QDesktopServices::setUrlHandler(QStringLiteral("file"), urlHandler, "openUrl");
         if (app == "jolla-gallery" && !index.start()) fprintf(stderr, "SFOS_PICTURES=unavailable\n");
         if (app == "jolla-camera") qmlRegisterType<CameraStorage>("Sailfish.Native", 1, 0, "CameraStorage");
         auto installQm = [this](const QString &path) {

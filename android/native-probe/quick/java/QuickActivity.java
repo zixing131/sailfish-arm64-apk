@@ -56,6 +56,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     QuickSurface screen;
     private TextView status;
     Button retry;
+    private android.app.AlertDialog exitDialog;
     private boolean desktop, testPackage;
     private DisplayPolicy displayPolicy;
     private int gestureInset, preferredRefreshMhz = 120000;
@@ -369,6 +370,17 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 return;
             }
         }
+        if (desktop && !deviceChecks && !testPackage) {
+            if (exitDialog != null && exitDialog.isShowing()) return;
+            exitDialog = new android.app.AlertDialog.Builder(this)
+                    .setTitle("离开凤尾鱼")
+                    .setMessage("确定要离开凤尾鱼吗？")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("确定", (d, w) -> finish())
+                    .create();
+            exitDialog.show();
+            return;
+        }
         finish();
     }
 
@@ -457,6 +469,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
 
     @Override public void onDestroy() {
         closing = true;
+        if (exitDialog != null) {
+            try { exitDialog.dismiss(); } catch (Throwable ignored) {}
+            exitDialog = null;
+        }
         session.interrupt();
         Process p = child;
         if (p != null) new Thread(() -> {

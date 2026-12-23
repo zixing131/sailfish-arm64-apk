@@ -264,12 +264,23 @@ final class QuickRuntime {
             if (weather != null) DesktopFiles.bind(root, LocalRpm.APP, "1.0.3-1\tnoarch", root.resolve("quick"), weather);
             try {
                 DesktopFiles.bindLibraryPackages(root, context.getFilesDir().toPath().resolve("local-apps"));
+            } catch (Exception e) {
+                Log.w(QuickActivity.TAG, "加载本地运行库失败: " + e);
+            }
+            try {
+                int loadedApps = 0;
                 for (var local : LocalRpm.listInstalled(context.getFilesDir().toPath())) {
                     if (local.app.equals(LocalRpm.APP) && weather != null) continue;
-                    DesktopFiles.bindLocalApp(root, local, LocalRpm.appRoot(context.getFilesDir().toPath(), local.app));
+                    try {
+                        DesktopFiles.bindLocalApp(root, local, LocalRpm.appRoot(context.getFilesDir().toPath(), local.app));
+                        loadedApps++;
+                    } catch (Exception e) {
+                        Log.w(QuickActivity.TAG, "加载本地软件失败 " + local.app + ": " + e);
+                    }
                 }
-            } catch (IOException e) {
-                Log.w(QuickActivity.TAG, "加载本地安装软件失败: " + e.getMessage());
+                if (loadedApps > 0) Log.i(QuickActivity.TAG, "SFOS_LOCAL_APPS_RESTORED=" + loadedApps);
+            } catch (Exception e) {
+                Log.w(QuickActivity.TAG, "扫描本地安装软件失败: " + e);
             }
             var xul = root.resolve(DesktopFiles.XUL);
             Files.createSymbolicLink(root.resolve("mozembed"), root.resolve("usr/lib64/mozembedlite"));
@@ -320,12 +331,21 @@ final class QuickRuntime {
                 String[] cliTools = {
                         "sfos-cli", "ssu", "pk", "pkcon", "zypper", "systemctl",
                         "mcetool", "timedclient-qt5", "timedclient", "dbus-send",
-                        "curl", "wget", "sailfish-qml", "journalctl"
+                        "curl", "wget", "sailfish-qml", "journalctl", "ip"
                 };
                 for (String tool : cliTools) {
                     var link = bin.resolve(tool);
                     Files.deleteIfExists(link);
                     Files.createSymbolicLink(link, cli);
+                }
+            }
+            if (Files.exists(root.resolve("python3wrap"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                var bin = Files.createDirectories(root.resolve("bin"));
+                var pyw = root.resolve("python3wrap");
+                for (String py : new String[]{"python3", "python3.11", "python"}) {
+                    var link = bin.resolve(py);
+                    Files.deleteIfExists(link);
+                    Files.createSymbolicLink(link, pyw);
                 }
             }
             if (Files.exists(root.resolve("busybox"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
@@ -531,6 +551,11 @@ final class QuickRuntime {
             env.put("SSO_CONFIG_FILE_DIR", work + "/etc");
             env.put("SSU_SANDBOX_DIR", work.getPath());
             env.put("PATH", work + "/bin");
+            env.put("PYTHONHOME", work + "/usr");
+            env.put("PYTHONPATH", work + "/usr/lib64/python3.11:" + work + "/usr/lib64/python3.11/lib-dynload:"
+                    + work + "/usr/lib64/python3.11/site-packages:" + work + "/usr/lib/python3.11/site-packages");
+            env.put("PYTHONDONTWRITEBYTECODE", "1");
+            env.put("GI_TYPELIB_PATH", work + "/usr/lib64/girepository-1.0");
             env.put("GIO_EXTRA_MODULES", gio.getPath());
             env.put("QT_LOGGING_TO_CONSOLE", "1");
             var profile = new File(work, "profile");

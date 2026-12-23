@@ -25,6 +25,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <unistd.h>
 
 /* Hand-written Qt 5.6.3 QMetaObject for PkRunner::onSignal(QDBusMessage) so sfos-cli needs no external moc. */
@@ -999,6 +1003,185 @@ int runSailfishQml(const QStringList &args) {
     return p.exitCode();
 }
 
+/* ================= IP (-j JSON support for Quick Share & Sailfish scripts) ================= */
+static int maskPrefixLen(const struct sockaddr *mask, int family) {
+    if (!mask) return family == AF_INET6 ? 64 : 24;
+    const unsigned char *bytes = nullptr;
+    int len = 0;
+    if (family == AF_INET) {
+        bytes = reinterpret_cast<const unsigned char *>(&reinterpret_cast<const struct sockaddr_in *>(mask)->sin_addr);
+        len = 4;
+    } else if (family == AF_INET6) {
+        bytes = reinterpret_cast<const unsigned char *>(&reinterpret_cast<const struct sockaddr_in6 *>(mask)->sin6_addr);
+        len = 16;
+    } else {
+        return 0;
+    }
+    int bits = 0;
+    for (int i = 0; i < len; ++i) {
+        unsigned char b = bytes[i];
+        while (b & 0x80) { ++bits; b <<= 1; }
+        if (b != 0) break;
+    }
+    return bits;
+}
+
+static QString jsonEsc(const QString &s) {
+    QString out;
+    out.reserve(s.size() + 4);
+    for (QChar c : s) {
+        if (c == '\\') out += "\\\\";
+        else if (c == '"') out += "\\\"";
+        else if (c.unicode() >= 0x20) out += c;
+    }
+    return out;
+}
+
+int runIp(const QStringList &args) {
+    bool jsonMode = false;
+    QStringList rest;
+    for (const auto &a : args) {
+        if (a == "-j" || a == "-json" || a == "--json" || a == "-j4" || a == "-j6") {
+            jsonMode = true;
+            continue;
+        }
+        if (a == "-4" || a == "-6" || a == "-o" || a == "-br" || a == "-p" || a == "-pretty") continue;
+        rest.append(a);
+    }
+    if (!jsonMode) {
+        const QString bb = runtimeDir().isEmpty() ? QStringLiteral("busybox") : (runtimeDir() + "/busybox");
+        QProcess p;
+        p.setProcessChannelMode(QProcess::ForwardedChannels);
+        p.start(bb, QStringList{"ip"} + args);
+        if (!p.waitForStarted(3000)) return 127;
+        p.waitForFinished(15000);
+        return p.exitCode();
+    }
+
+    QString hostWlanIp;
+    if (!runtimeDir().isEmpty()) {
+        QFile wf(runtimeDir() + "/connectivity/wlan-ip");
+        if (wf.open(QIODevice::ReadOnly)) hostWlanIp = QString::fromUtf8(wf.read(128)).trimmed();
+    }
+
+    struct AddrRec { QString family, local, scope; int prefixlen; };
+    struct IfRec { int index = 0; QString name; unsigned flags = 0; QList<AddrRec> addrs; };
+    QList<IfRec> ifaces;
+    QMap<QString, int> ifMap;
+    auto getIf = [&](const QString &name, unsigned flags) -> IfRec & {
+        if (!ifMap.contains(name)) {
+            ifMap[name] = ifaces.size();
+            IfRec r;
+            r.index = ifaces.size() + 1;
+            r.name = name;
+            r.flags = flags;
+            ifaces.append(r);
+        }
+        return ifaces[ifMap[name]];
+    };
+
+    struct ifaddrs *ifaddr = nullptr;
+    if (getifaddrs(&ifaddr) == 0 && ifaddr) {
+        for (auto *ifa = ifaddr; ifa; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_name || !ifa->ifa_addr) continue;
+            const int fam = ifa->ifa_addr->sa_family;
+            if (fam != AF_INET && fam != AF_INET6) continue;
+            char buf[INET6_ADDRSTRLEN] = {};
+            const void *src = (fam == AF_INET)
+                ? static_cast<const void *>(&reinterpret_cast<struct sockaddr_in *>(ifa->ifa_addr)->sin_addr)
+                : static_cast<const void *>(&reinterpret_cast<struct sockaddr_in6 *>(ifa->ifa_addr)->sin6_addr);
+            if (!inet_ntop(fam, src, buf, sizeof(buf))) continue;
+            const QString ip = QString::fromLatin1(buf);
+            const QString name = QString::fromLatin1(ifa->ifa_name);
+            auto &rec = getIf(name, ifa->ifa_flags);
+            QString scope = QStringLiteral("global");
+            if (ifa->ifa_flags & IFF_LOOPBACK) scope = QStringLiteral("host");
+            else if (fam == AF_INET6 && ip.startsWith("fe80:")) scope = QStringLiteral("link");
+            rec.addrs.append({fam == AF_INET ? QStringLiteral("inet") : QStringLiteral("inet6"),
+                              ip, scope, maskPrefixLen(ifa->ifa_netmask, fam)});
+        }
+        freeifaddrs(ifaddr);
+    }
+
+    QString defaultDev, defaultIp;
+    bool hostIpPresent = false;
+    for (const auto &iface : ifaces) {
+        for (const auto &a : iface.addrs) {
+            if (a.family != "inet" || a.scope == "host") continue;
+            if (!hostWlanIp.isEmpty() && a.local == hostWlanIp) {
+                hostIpPresent = true;
+                defaultDev = iface.name;
+                defaultIp = a.local;
+            } else if (defaultIp.isEmpty() && (iface.flags & IFF_UP)) {
+                if (iface.name.startsWith("wlan") || iface.name.startsWith("swlan") || iface.name.startsWith("eth")) {
+                    defaultDev = iface.name;
+                    defaultIp = a.local;
+                }
+            }
+        }
+    }
+    if (!hostWlanIp.isEmpty() && !hostIpPresent) {
+        auto &wlan = getIf(QStringLiteral("wlan0"), IFF_UP | IFF_BROADCAST | IFF_MULTICAST | IFF_RUNNING);
+        wlan.addrs.append({QStringLiteral("inet"), hostWlanIp, QStringLiteral("global"), 24});
+        defaultDev = QStringLiteral("wlan0");
+        defaultIp = hostWlanIp;
+    }
+    if (defaultIp.isEmpty()) {
+        for (const auto &iface : ifaces) {
+            if (!(iface.flags & IFF_UP) || (iface.flags & IFF_LOOPBACK)) continue;
+            for (const auto &a : iface.addrs) {
+                if (a.family == "inet") { defaultDev = iface.name; defaultIp = a.local; break; }
+            }
+            if (!defaultIp.isEmpty()) break;
+        }
+    }
+
+    const QString obj = rest.value(0);
+    if (obj == "route" || obj == "ro" || obj == "r") {
+        if (defaultDev.isEmpty() || defaultIp.isEmpty()) {
+            std::printf("[]\n");
+            return 0;
+        }
+        QString gw = defaultIp;
+        const int lastDot = gw.lastIndexOf('.');
+        if (lastDot > 0) gw = gw.left(lastDot) + ".1";
+        std::printf("[{\"dst\":\"default\",\"gateway\":\"%s\",\"dev\":\"%s\",\"protocol\":\"dhcp\",\"prefsrc\":\"%s\"}]\n",
+                    qPrintable(jsonEsc(gw)), qPrintable(jsonEsc(defaultDev)), qPrintable(jsonEsc(defaultIp)));
+        return 0;
+    }
+
+    QString filterDev;
+    for (int i = 0; i + 1 < rest.size(); ++i) {
+        if (rest[i] == "dev") { filterDev = rest[i + 1]; break; }
+    }
+    std::printf("[");
+    bool firstIf = true;
+    for (const auto &iface : ifaces) {
+        if (!filterDev.isEmpty() && iface.name != filterDev) continue;
+        if (!firstIf) std::printf(",");
+        firstIf = false;
+        QStringList fl;
+        if (iface.flags & IFF_LOOPBACK) fl << "\"LOOPBACK\"";
+        if (iface.flags & IFF_BROADCAST) fl << "\"BROADCAST\"";
+        if (iface.flags & IFF_MULTICAST) fl << "\"MULTICAST\"";
+        if (iface.flags & IFF_UP) fl << "\"UP\"";
+        if (iface.flags & IFF_RUNNING) fl << "\"LOWER_UP\"";
+        const char *state = (iface.flags & IFF_LOOPBACK) ? "UNKNOWN" : ((iface.flags & IFF_UP) ? "UP" : "DOWN");
+        std::printf("{\"ifindex\":%d,\"ifname\":\"%s\",\"flags\":[%s],\"operstate\":\"%s\",\"addr_info\":[",
+                    iface.index, qPrintable(jsonEsc(iface.name)), qPrintable(fl.join(",")), state);
+        bool firstA = true;
+        for (const auto &a : iface.addrs) {
+            if (!firstA) std::printf(",");
+            firstA = false;
+            std::printf("{\"family\":\"%s\",\"local\":\"%s\",\"prefixlen\":%d,\"scope\":\"%s\"}",
+                        qPrintable(a.family), qPrintable(jsonEsc(a.local)), a.prefixlen, qPrintable(a.scope));
+        }
+        std::printf("]}");
+    }
+    std::printf("]\n");
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1020,6 +1203,7 @@ int main(int argc, char **argv) {
     if (prog == "curl" || prog == "wget") return runHttpClient(prog, args);
     if (prog == "journalctl") return runJournalctl(args);
     if (prog == "sailfish-qml") return runSailfishQml(args);
+    if (prog == "ip") return runIp(args);
 
     std::printf(
         "Sailfish Native CLI Suite (sfos-cli)\n"

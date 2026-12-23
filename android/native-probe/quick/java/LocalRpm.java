@@ -209,10 +209,10 @@ final class LocalRpm {
                     if (name.startsWith(".") || !Files.isDirectory(dir, NOFOLLOW_LINKS)) continue;
                     Path meta = dir.resolve("meta.tsv");
                     if (!Files.isRegularFile(meta, NOFOLLOW_LINKS)) continue;
-                    String line = new String(Files.readAllBytes(meta), StandardCharsets.UTF_8).trim();
+                    String line = new String(Files.readAllBytes(meta), StandardCharsets.UTF_8).replaceAll("[\\r\\n]+$", "");
                     String[] p = line.split("\t", -1);
                     if (p.length != 8 || !p[0].equals(name) || !validId(p[0])) continue;
-                    if (!Files.isRegularFile(dir.resolve("root").resolve(p[5]), NOFOLLOW_LINKS)) continue;
+                    if (!Files.exists(dir.resolve("root").resolve(p[5]))) continue;
                     result.add(new PackageInfo(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]));
                 }
             }
@@ -437,7 +437,7 @@ final class LocalRpm {
             int kind = mode & 0170000;
             if (kind == 0040000) continue; // directory
             if (!(rel.startsWith("usr/bin/") || rel.startsWith("usr/libexec/") || rel.startsWith("usr/lib64/")
-                    || rel.startsWith("usr/lib/") || rel.startsWith("usr/share/"))) continue;
+                    || rel.startsWith("usr/lib/") || rel.startsWith("usr/share/") || rel.startsWith("etc/"))) continue;
 
             Path target = root.resolve(rel).normalize();
             if (!target.startsWith(root)) throw new IOException("RPM 文件路径越界: " + rawName);

@@ -29,8 +29,12 @@ if [[ -f $kit/desktop.zip ]]; then
         "$source_dir/xdgopen.c" -o "$kit/lib/xdg-open"
     "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -static -Wl,-z,max-page-size=16384 \
         "$source_dir/invoker.c" -o "$kit/lib/invoker"
+    "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -static -Wl,-z,max-page-size=16384 \
+        "$source_dir/python3wrap.c" -o "$kit/lib/python3wrap"
+    "${cxx[@]}" -pie -I"$qt/QtNetwork" -I"$qt/QtDBus" "$source_dir/sfos-cli.cpp" \
+        -l:libQt5Network.so.5 -l:libQt5DBus.so.5 -l:libQt5Core.so.5 -o "$kit/lib/sfos-cli"
     "${cxx[@]}" -shared -Wl,-z,defs -pthread "$source_dir/contacts-ipc.cpp" -o "$kit/lib/libsfoscontacts.so"
-    "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -fPIC -shared -Wl,-z,max-page-size=16384 \
+    "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -fPIC -shared -pthread -Wl,-z,max-page-size=16384 \
         "$source_dir/sfosfs.c" -ldl -o "$kit/lib/libsfosfs.so"
     "${cxx[@]}" -shared -Wl,-z,defs -pthread "$source_dir/fastcomp.cpp" \
         -l:libQt5Quick.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -l:libEGL.so.1 -l:libGLESv2.so.2 -ldl -o "$kit/lib/libsfoscomp.so"
@@ -57,13 +61,13 @@ if [[ -f $kit/desktop.zip ]]; then
         "${cxx[@]}" -pie -I"$qt/QtNetwork" "$source_dir/$check.cpp" \
             -l:libQt5Qml.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -o "$kit/tools/$check"
     done
-    paths=(-I"$qt/QtNetwork" -I"$kit/mkspecs/linux-g++" -I"$qt/QtCore/5.6.3" -I"$qt/QtCore/5.6.3/QtCore" -I"$qt/QtGui/5.6.3")
+    paths=(-I"$qt/QtNetwork" -I"$qt/QtDBus" -I"$kit/mkspecs/linux-g++" -I"$qt/QtCore/5.6.3" -I"$qt/QtCore/5.6.3/QtCore" -I"$qt/QtGui/5.6.3")
     "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
         "${includes[@]}" "${paths[@]}" "$source_dir/assets.cpp" -o "$kit/assets.moc"
     "${cxx[@]}" -shared -Wl,-z,defs "${paths[@]}" -I"$kit" "$source_dir/assets.cpp" \
         -l:liblipstick-qt5.so.0 -l:libQt5Compositor.so.5 -l:libwayland-server.so.0 \
         -l:libQt5Quick.so.5 -l:libQt5Qml.so.5 -l:libwayland-client.so.0 -l:libQt5Gui.so.5 -l:libQt5Network.so.5 \
-        -l:libmlite5.so.0 -l:libGLESv2.so.2 -l:libQt5Core.so.5 -ldl -o "$kit/lib/libsfosdata.so"
+        -l:libQt5DBus.so.5 -l:libmlite5.so.0 -l:libGLESv2.so.2 -l:libQt5Core.so.5 -ldl -o "$kit/lib/libsfosdata.so"
 fi
 session=()
 if [[ -f $kit/lib/dbus-daemon ]]; then
