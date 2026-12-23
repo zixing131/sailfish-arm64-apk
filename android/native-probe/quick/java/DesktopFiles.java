@@ -19,6 +19,36 @@ final class DesktopFiles {
     private static final Pattern LOCAL_IMPORT = Pattern.compile("(?m)^import \"([a-zA-Z0-9_./-]+)\"");
     private DesktopFiles() {}
 
+    private static String patchBrowserAsset(String name, String txt) {
+        if (name.endsWith("prefs.js")) {
+            if (!txt.contains("general.useragent.override")) {
+                txt += "\nuser_pref(\"general.useragent.override\", \"Mozilla/5.0 (Android 13; Mobile; rv:115.0) Gecko/115.0 Firefox/115.0\");\n";
+            }
+            return txt;
+        }
+        txt = txt.replace(
+                "let tab = UserAgent.getTabForWindow(aSubject);\n        if (tab) {\n          tab.desktopMode = (aData === \"true\");\n        }",
+                "let tab = UserAgent.getTabForWindow(aSubject);\n        if (!tab && UserAgent._tabs.length > 0) tab = UserAgent._tabs[UserAgent._tabs.length - 1];\n        if (tab) {\n          tab.desktopMode = (aData === \"true\");\n          UserAgent.applyMode(tab.desktopMode);\n        }"
+        );
+        txt = txt.replace(
+                "this.DESKTOP_UA = \"Mozilla/5.0 (X11; Linux x86_64; rv:\" + version + \") Gecko/20100101 Firefox/\" + version;",
+                "this.DESKTOP_UA = \"Mozilla/5.0 (X11; Linux x86_64; rv:\" + version + \") Gecko/20100101 Firefox/\" + version;\n    this.MOBILE_UA = \"Mozilla/5.0 (Android 13; Mobile; rv:\" + version + \") Gecko/\" + version + \" Firefox/\" + version;\n    this._activeDesktopMode = false;\n    this.applyMode = function(isDesktop) {\n      this._activeDesktopMode = !!isDesktop;\n      try {\n        let ua = isDesktop ? this.DESKTOP_UA : this.MOBILE_UA;\n        Services.prefs.setCharPref(PREF_OVERRIDE, ua);\n        this._customUA = ua;\n      } catch (e) {}\n    };\n    this.applyMode(false);"
+        );
+        txt = txt.replace(
+                "  getDefaultUserAgent : function ua_getDefaultUserAgent() {\n    if (this._customUA) {\n      return this._customUA;\n    } else if (this.userAgent) {\n      return this.userAgent;\n    }\n    return this.DESKTOP_UA;\n  },",
+                "  getDefaultUserAgent : function ua_getDefaultUserAgent() {\n    if (this._activeDesktopMode) return this.DESKTOP_UA;\n    if (this._customUA && this._customUA !== this.DESKTOP_UA && this._customUA.indexOf(\"X11; Linux\") === -1) {\n      return this._customUA;\n    }\n    return this.MOBILE_UA || \"Mozilla/5.0 (Android 13; Mobile; rv:115.0) Gecko/115.0 Firefox/115.0\";\n  },"
+        );
+        txt = txt.replace(
+                "      if (tabs[i].contentWindow == aWindow) {",
+                "      if (tabs[i].contentWindow == aWindow || (aWindow && aWindow.top == tabs[i].contentWindow)) {"
+        );
+        txt = txt.replace(
+                "    let tab = this.getTabForWindow(channelWindow);",
+                "    let tab = this.getTabForWindow(channelWindow) || (this._tabs.length === 1 ? this._tabs[0] : null);"
+        );
+        return txt;
+    }
+
     private static void extract(InputStream stream, Path root, Path libraries, String appId) throws IOException {
         long budget = appId == null ? 200L << 20 : 1L << 20;
         byte[] chunk = new byte[65536];
@@ -62,6 +92,12 @@ final class DesktopFiles {
                                     bytes.write(chunk, 0, n);
                                 }
                                 String qml = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                                if (name.equals("usr/share/sailfish-browser/shared/WebView.qml")) {
+                                    qml = qml.replace(
+                                            "            Component.onCompleted: {\n                addMessageListener(\"Content:SelectionRange\")",
+                                            "            onDesktopModeChanged: {\n                var mr = Math.max(2.0, Math.round((Math.min(Screen.width, Screen.height) / 390.0) * 100) / 100)\n                WebEngineSettings.pixelRatio = desktopMode ? Math.max(1.0, Math.round((Math.min(Screen.width, Screen.height) / 980.0) * 100) / 100) : mr\n            }\n            Component.onCompleted: {\n                var mr = Math.max(2.0, Math.round((Math.min(Screen.width, Screen.height) / 390.0) * 100) / 100)\n                WebEngineSettings.pixelRatio = desktopMode ? Math.max(1.0, Math.round((Math.min(Screen.width, Screen.height) / 980.0) * 100) / 100) : mr\n                addMessageListener(\"Content:SelectionRange\")"
+                                    );
+                                }
                                 var imports = LOCAL_IMPORT.matcher(qml);
                                 var relocated = new StringBuffer();
                                 Path app = name.startsWith(KEYBOARD) ? root.resolve(KEYBOARD)
@@ -74,6 +110,18 @@ final class DesktopFiles {
                                 out.write(imports.appendTail(relocated).toString().getBytes(StandardCharsets.UTF_8));
                                 continue;
                             }
+                        }
+                        if (name.equals("usr/share/sailfish-browser/data/prefs.js")
+                                || name.equals("usr/lib64/mozembedlite/components/UserAgentOverrideHelper.js")) {
+                            var bytes = new java.io.ByteArrayOutputStream();
+                            for (int n; (n = zip.read(chunk)) != -1;) {
+                                budget -= n;
+                                if (budget < 0) throw new IOException("桌面资源过大");
+                                bytes.write(chunk, 0, n);
+                            }
+                            String txt = patchBrowserAsset(name, new String(bytes.toByteArray(), StandardCharsets.UTF_8));
+                            out.write(txt.getBytes(StandardCharsets.UTF_8));
+                            continue;
                         }
                         for (int n; (n = zip.read(chunk)) != -1;) {
                             budget -= n;
@@ -558,10 +606,21 @@ final class DesktopFiles {
                     Files.createDirectories(outFile.getParent());
                     try (var out = Files.newOutputStream(outFile, java.nio.file.StandardOpenOption.CREATE,
                             java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
-                        for (int n; (n = zin.read(chunk)) != -1;) {
-                            budget -= n;
-                            if (budget < 0) throw new IOException("桌面资源过大");
-                            out.write(chunk, 0, n);
+                        if (name.equals("usr/lib64/mozembedlite/components/UserAgentOverrideHelper.js")) {
+                            var bytes = new java.io.ByteArrayOutputStream();
+                            for (int n; (n = zin.read(chunk)) != -1;) {
+                                budget -= n;
+                                if (budget < 0) throw new IOException("桌面资源过大");
+                                bytes.write(chunk, 0, n);
+                            }
+                            String patched = patchBrowserAsset(name, new String(bytes.toByteArray(), StandardCharsets.UTF_8));
+                            out.write(patched.getBytes(StandardCharsets.UTF_8));
+                        } else {
+                            for (int n; (n = zin.read(chunk)) != -1;) {
+                                budget -= n;
+                                if (budget < 0) throw new IOException("桌面资源过大");
+                                out.write(chunk, 0, n);
+                            }
                         }
                     }
                 } else {

@@ -34,10 +34,28 @@ int main(int argc, char **argv) {
     setenv("SFOS_VROOT", vroot, 1);
     setenv("SFOS_RUNTIME", rt, 1);
     setenv("SFOS_ROOT", vroot, 1);
+    setenv("XDG_RUNTIME_DIR", rt, 1);
     setenv("LD_LIBRARY_PATH", rt, 1);
     setenv("LD_PRELOAD", preload, 1);
     setenv("PATH", "/bin:/sbin:/usr/bin:/usr/sbin:/system/bin:/vendor/bin", 1);
     setenv("SHELL", "/bin/sh", 1);
+
+    char tmpbuf[PATH_MAX];
+    snprintf(tmpbuf, sizeof(tmpbuf), "unix:path=%s/user-bus", rt);
+    if (!getenv("DBUS_SESSION_BUS_ADDRESS")) setenv("DBUS_SESSION_BUS_ADDRESS", tmpbuf, 1);
+    snprintf(tmpbuf, sizeof(tmpbuf), "unix:path=%s/device-bus", rt);
+    if (!getenv("DBUS_SYSTEM_BUS_ADDRESS")) setenv("DBUS_SYSTEM_BUS_ADDRESS", tmpbuf, 1);
+    snprintf(tmpbuf, sizeof(tmpbuf), "%s/profile", rt);
+    if (!getenv("DCONF_PROFILE")) setenv("DCONF_PROFILE", tmpbuf, 1);
+    snprintf(tmpbuf, sizeof(tmpbuf), "%s/usr/share", rt);
+    if (!getenv("XDG_DATA_DIRS")) setenv("XDG_DATA_DIRS", tmpbuf, 1);
+    snprintf(tmpbuf, sizeof(tmpbuf), "%s/ca.pem", rt);
+    if (!getenv("SSL_CERT_FILE")) setenv("SSL_CERT_FILE", tmpbuf, 1);
+    if (!getenv("SSL_CERT_DIR")) setenv("SSL_CERT_DIR", "/system/etc/security/cacerts", 1);
+    snprintf(tmpbuf, sizeof(tmpbuf), "%s/resolver", rt);
+    if (!getenv("SFOS_RESOLVER")) setenv("SFOS_RESOLVER", tmpbuf, 1);
+    snprintf(tmpbuf, sizeof(tmpbuf), "%s/tmp", rt);
+    if (!getenv("TMPDIR")) setenv("TMPDIR", tmpbuf, 1);
 
     if (is_root) {
         setenv("USER", "root", 1);

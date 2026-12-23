@@ -228,7 +228,7 @@ def main():
     if args.boot_test:
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.sailfishos.nativeboot" android:versionCode="15" android:versionName="0.7.8-test">
+    package="org.sailfishos.nativeboot" android:versionCode="16" android:versionName="0.7.9-test">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
@@ -253,7 +253,7 @@ def main():
                           '    <uses-feature android:name="android.hardware.microphone" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>\n    <application')
-        xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.7.8"')
+        xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.7.9"')
         xml = xml.replace('<application ', '<application android:enableOnBackInvokedCallback="true" ')
         if args.release:
             xml = xml.replace('<application ', '<application android:debuggable="false" ')

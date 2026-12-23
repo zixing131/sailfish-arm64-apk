@@ -312,6 +312,24 @@ int shm_unlink(const char *name) {
     return real_unlink(buf);
 }
 
+char *realpath(const char *path, char *resolved_path) {
+    static char *(*real_fn)(const char *, char *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "realpath");
+    char buf[PATH_MAX];
+    return real_fn(map_path(path, buf, sizeof(buf)), resolved_path);
+}
+
+char *canonicalize_file_name(const char *path) {
+    return realpath(path, NULL);
+}
+
+ssize_t readlink(const char *path, char *out, size_t bufsiz) {
+    static ssize_t (*real_fn)(const char *, char *, size_t) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "readlink");
+    char buf[PATH_MAX];
+    return real_fn(map_path(path, buf, sizeof(buf)), out, bufsiz);
+}
+
 static int run_mapped_exec(const char *path, char *const argv[], char *const envp[], int use_path) {
     static int (*real_execve)(const char *, char *const [], char *const []) = NULL;
     static int (*real_execv)(const char *, char *const []) = NULL;

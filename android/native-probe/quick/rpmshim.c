@@ -1,7 +1,9 @@
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static uint32_t read_be32(const unsigned char *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
@@ -150,8 +152,30 @@ static int query_installed(const char *target_pkg, const char *fmt) {
     return (target_pkg && !found) ? 1 : 0;
 }
 
+static int delegate_pkcon(const char *subcmd, const char **targets, int ntargets) {
+    const char *rt = getenv("SFOS_RUNTIME");
+    if (!rt || !rt[0]) rt = getenv("XDG_RUNTIME_DIR");
+    if (!rt || !rt[0] || ntargets <= 0) return 1;
+    char ld[PATH_MAX], cli[PATH_MAX];
+    snprintf(ld, sizeof(ld), "%s/ld-linux-aarch64.so.1", rt);
+    snprintf(cli, sizeof(cli), "%s/sfos-cli", rt);
+    char **nargv = (char **)calloc((size_t)ntargets + 7, sizeof(char *));
+    if (!nargv) return 1;
+    nargv[0] = ld;
+    nargv[1] = (char *)"--inhibit-cache";
+    nargv[2] = (char *)"--argv0";
+    nargv[3] = (char *)"pkcon";
+    nargv[4] = cli;
+    nargv[5] = (char *)subcmd;
+    for (int i = 0; i < ntargets; ++i) nargv[6 + i] = (char *)targets[i];
+    nargv[6 + ntargets] = NULL;
+    execv(ld, nargv);
+    free(nargv);
+    return 127;
+}
+
 int main(int argc, char **argv) {
-    int mode_all = 0, mode_pkg_file = 0, mode_query = 0;
+    int mode_all = 0, mode_pkg_file = 0, mode_query = 0, mode_install = 0, mode_erase = 0, mode_list = 0;
     const char *fmt = "%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\\n";
     const char *targets[64];
     int ntargets = 0;
@@ -162,15 +186,23 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "-q") == 0) { mode_query = 1; }
         else if ((strcmp(argv[i], "--queryformat") == 0 || strcmp(argv[i], "--qf") == 0) && i + 1 < argc) {
             fmt = argv[++i];
-        } else if (argv[i][0] == '-') {
+        } else if (argv[i][0] == '-' && argv[i][1] != '-') {
             if (strchr(argv[i], 'q')) mode_query = 1;
             if (strchr(argv[i], 'a')) mode_all = 1;
             if (strchr(argv[i], 'p')) mode_pkg_file = 1;
+            if (strchr(argv[i], 'l')) mode_list = 1;
+            if (!mode_query && (strchr(argv[i], 'i') || strchr(argv[i], 'U'))) mode_install = 1;
+            if (!mode_query && strchr(argv[i], 'e')) mode_erase = 1;
+        } else if (argv[i][0] == '-') {
+            continue;
         } else if (ntargets < 64) {
             targets[ntargets++] = argv[i];
         }
     }
+    if (mode_install) return delegate_pkcon("install-local", targets, ntargets);
+    if (mode_erase) return delegate_pkcon("remove", targets, ntargets);
     if (!mode_query) return 0;
+    if (mode_list && !mode_pkg_file && ntargets > 0) return delegate_pkcon("get-files", targets, ntargets);
     if (mode_pkg_file) {
         if (ntargets == 0) return 1;
         int rc = 0;

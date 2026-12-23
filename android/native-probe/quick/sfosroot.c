@@ -653,8 +653,31 @@ static int run_vexec(const char *path, char *const argv[], char *const envp[], i
     char *const *use_env = envp ? envp : environ;
 
     if (g_runtime_len && is_glibc_dynamic_elf(resolved)) {
-        char ld[PATH_MAX];
+        char ld[PATH_MAX], canon[PATH_MAX];
         snprintf(ld, sizeof(ld), "%s/ld-linux-aarch64.so.1", g_runtime);
+        const char *check_path = resolved;
+        if (realpath(resolved, canon) != NULL) check_path = canon;
+        int strip_preload = (strstr(check_path, "/sfos-cli") != NULL
+                             || strstr(check_path, "/dconf-cli") != NULL
+                             || strstr(check_path, "/dconf") != NULL
+                             || strstr(check_path, "libsf_sfos-cli.so") != NULL
+                             || strstr(check_path, "libsf_dconf.so") != NULL);
+        char **clean_env = NULL;
+        char *const *exec_env = use_env;
+        if (strip_preload) {
+            size_t ne = 0;
+            while (use_env && use_env[ne]) ++ne;
+            clean_env = calloc(ne + 1, sizeof(char *));
+            if (clean_env) {
+                size_t j = 0;
+                for (size_t i = 0; i < ne; ++i) {
+                    if (strncmp(use_env[i], "LD_PRELOAD=", 11) == 0) continue;
+                    clean_env[j++] = use_env[i];
+                }
+                clean_env[j] = NULL;
+                exec_env = clean_env;
+            }
+        }
         size_t argc = 0;
         while (argv && argv[argc]) ++argc;
         char **nargv = calloc(argc + 5, sizeof(char *));
@@ -667,10 +690,12 @@ static int run_vexec(const char *path, char *const argv[], char *const envp[], i
             nargv[4] = resolved;
             for (size_t i = 1; i < argc; ++i) nargv[i + 4] = argv[i];
             nargv[argc + 4] = NULL;
-            int rc = real_execve(ld, nargv, use_env);
+            int rc = real_execve(ld, nargv, exec_env);
             free(nargv);
+            free(clean_env);
             return rc;
         }
+        free(clean_env);
     }
 
     /* Handle #! scripts pointing to /bin/sh or /usr/bin/env */

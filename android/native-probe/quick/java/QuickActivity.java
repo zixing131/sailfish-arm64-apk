@@ -238,7 +238,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 recreate();
                 return;
             }
-            if (saved.blockBackGesture != displayPolicy.blockBackGesture) {
+            if (saved.blockBackGesture != displayPolicy.blockBackGesture
+                    || saved.gestureInterceptPercent != displayPolicy.gestureInterceptPercent) {
                 displayPolicy = saved;
                 applyGestureExclusion();
             }
@@ -351,10 +352,16 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         float y = backEventY >= 0f ? backEventY
                 : (SystemClock.uptimeMillis() - lastTouchDownTime < 1500 ? lastTouchDownY : -1f);
         int h = getWindow().getDecorView().getHeight();
-        if (desktop && displayPolicy != null && displayPolicy.blockBackGesture
-                && y >= 0f && h > 0 && y < h * 0.80f) {
-            Log.i(TAG, "SFOS_BACK_INTERCEPTED y=" + Math.round(y) + "/" + h);
-            return;
+        if (desktop && displayPolicy != null && displayPolicy.blockBackGesture && y >= 0f && h > 0) {
+            float margin = (100 - displayPolicy.gestureInterceptPercent) / 200f;
+            float yStart = h * margin;
+            float yEnd = h * (1f - margin);
+            if (y >= yStart && y <= yEnd) {
+                Log.i(TAG, "SFOS_BACK_INTERCEPTED y=" + Math.round(y) + " band="
+                        + Math.round(yStart) + ".." + Math.round(yEnd) + "/" + h
+                        + " pct=" + displayPolicy.gestureInterceptPercent);
+                return;
+            }
         }
         finish();
     }
@@ -369,14 +376,23 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             Log.i(TAG, "SFOS_GESTURE_EXCLUSION=off");
             return;
         }
-        int edge = Math.min(w / 4, Math.round(48 * getResources().getDisplayMetrics().density));
-        int excludeBottom = Math.round(h * 0.80f);
+        int pct = displayPolicy.gestureInterceptPercent;
+        float margin = (100 - pct) / 200f;
+        int yStart = Math.round(h * margin);
+        int yEnd = Math.round(h * (1f - margin));
+        int xStart = Math.round(w * margin);
+        int xEnd = Math.round(w * (1f - margin));
+        int edge = Math.min(Math.min(w, h) / 4, Math.round(48 * getResources().getDisplayMetrics().density));
         var rects = java.util.Arrays.asList(
-                new android.graphics.Rect(0, 0, edge, excludeBottom),
-                new android.graphics.Rect(w - edge, 0, w, excludeBottom)
+                new android.graphics.Rect(0, yStart, edge, yEnd),
+                new android.graphics.Rect(w - edge, yStart, w, yEnd),
+                new android.graphics.Rect(xStart, 0, xEnd, edge),
+                new android.graphics.Rect(xStart, h - edge, xEnd, h)
         );
         decor.setSystemGestureExclusionRects(rects);
-        Log.i(TAG, "SFOS_GESTURE_EXCLUSION=on edge=" + edge + " y=0.." + excludeBottom + "/" + h);
+        Log.i(TAG, "SFOS_GESTURE_EXCLUSION=on pct=" + pct + " edge=" + edge
+                + " y=" + yStart + ".." + yEnd + "/" + h
+                + " x=" + xStart + ".." + xEnd + "/" + w);
     }
 
     private void applyBars() {
@@ -545,6 +561,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 if (!sfosCutouts.isEmpty()) env.put("SFOS_CUTOUTS", sfosCutouts);
                 if (!sfosRoundedCorners.isEmpty()) env.put("SFOS_ROUNDED_CORNERS", sfosRoundedCorners);
                 env.put("SFOS_REFRESH_MHZ", Integer.toString(preferredRefreshMhz));
+                float browserDpr = Math.max(1.5f, Math.min(4.0f, screen.canvasWidth / 390f));
+                env.put("SFOS_BROWSER_DPR", String.format(java.util.Locale.ROOT, "%.2f", browserDpr));
                 buffers = QuickRuntime.mapFrames(work, env, screen.canvasWidth, screen.canvasHeight);
             }
             if (closing) return;

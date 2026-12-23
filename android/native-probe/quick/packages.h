@@ -147,7 +147,20 @@ public:
             return bus.send(msg.createReply(QStringList(repos.keys())));
         }
         if (member == "release") return bus.send(msg.createReply(QStringLiteral("5.2.0.22")));
-        if (member == "deviceModel") return bus.send(msg.createReply(QStringLiteral("SailfishNative")));
+        if (member == "deviceModel") {
+            QFile hw("etc/hw-release");
+            QString model = QStringLiteral("SailfishNative");
+            if (hw.open(QIODevice::ReadOnly)) {
+                while (!hw.atEnd()) {
+                    const QString l = QString::fromUtf8(hw.readLine()).trimmed();
+                    if (l.startsWith("PRETTY_NAME=")) {
+                        model = l.mid(12).trimmed().remove('"');
+                        break;
+                    }
+                }
+            }
+            return bus.send(msg.createReply(model));
+        }
         return bus.send(msg.createReply());
     }
 };
@@ -1482,6 +1495,79 @@ public:
                 for (const auto &id : pkgIds) {
                     const QString pkg = id.section(';', 0, 0);
                     emitSignal(path, "Files", {id, installedFiles.value(pkg)});
+                }
+                finishTx(path, PK_EXIT_SUCCESS);
+                return true;
+            }
+            if ((member == "SearchNames" || member == "SearchDetails") && msg.signature() == "tas") {
+                const quint64 filter = msg.arguments().at(0).toULongLong();
+                const QStringList terms = msg.arguments().at(1).toStringList();
+                if (!bus.send(msg.createReply())) return false;
+                const bool onlyInstalled = (filter & (1ULL << 2)) != 0;
+                const bool onlyNotInstalled = (filter & (1ULL << 3)) != 0;
+                const bool matchDetails = (member == "SearchDetails");
+                auto emitMatches = [this, path, terms, onlyInstalled, onlyNotInstalled, matchDetails]() {
+                    auto matches = [&](const QString &name, const QString &summary) {
+                        if (terms.isEmpty()) return true;
+                        for (const auto &t : terms) {
+                            if (t.isEmpty()) continue;
+                            if (!name.contains(t, Qt::CaseInsensitive)
+                                    && !(matchDetails && summary.contains(t, Qt::CaseInsensitive)))
+                                return false;
+                        }
+                        return true;
+                    };
+                    QSet<QString> emitted;
+                    if (!onlyNotInstalled) {
+                        for (auto it = packages.cbegin(); it != packages.cend(); ++it) {
+                            const QString summary = repoByName.contains(it.key()) ? repoByName[it.key()].summary : it.key();
+                            if (matches(it.key(), summary)) {
+                                emitSignal(path, "Package", {PK_INFO_INSTALLED, it.value(), summary});
+                                emitted.insert(it.key());
+                            }
+                        }
+                    }
+                    if (!onlyInstalled) {
+                        for (auto it = repoByName.cbegin(); it != repoByName.cend(); ++it) {
+                            if (emitted.contains(it.key())) continue;
+                            const auto &p = it.value();
+                            if (matches(p.name, p.summary))
+                                emitSignal(path, "Package", {PK_INFO_AVAILABLE, p.name + ";" + p.version + ";" + p.arch + ";" + p.repo, p.summary});
+                        }
+                    }
+                    finishTx(path, PK_EXIT_SUCCESS);
+                };
+                if (onlyInstalled || (appsLoaded && jollaLoaded)) {
+                    emitMatches();
+                } else {
+                    auto afterApps = [this, emitMatches](bool, const QString &) {
+                        if (jollaLoaded) emitMatches();
+                        else fetchRepo("jolla", jollaBase, QString(), false, false, [emitMatches](bool, const QString &) {
+                            emitMatches();
+                        });
+                    };
+                    if (appsLoaded) afterApps(true, {});
+                    else fetchRepo("apps", appsBase, QString(), false, false, afterApps);
+                }
+                return true;
+            }
+            if (member == "GetDetails" && msg.signature() == "as") {
+                const QStringList pkgIds = msg.arguments().first().toStringList();
+                if (!bus.send(msg.createReply())) return false;
+                for (const auto &id : pkgIds) {
+                    const QString pkg = id.section(';', 0, 0);
+                    QVariantMap details;
+                    details.insert("package-id", id);
+                    if (repoByName.contains(pkg)) {
+                        const auto &p = repoByName[pkg];
+                        details.insert("summary", p.summary);
+                        details.insert("description", p.summary);
+                        details.insert("url", p.baseUrl);
+                    } else {
+                        details.insert("summary", pkg);
+                        details.insert("description", "Installed Sailfish OS package");
+                    }
+                    emitSignal(path, "Details", {details});
                 }
                 finishTx(path, PK_EXIT_SUCCESS);
                 return true;

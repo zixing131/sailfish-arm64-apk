@@ -314,6 +314,20 @@ final class QuickRuntime {
                 Files.createSymbolicLink(bin.resolve("devel-su"), root.resolve("sfos-su"));
                 Files.createSymbolicLink(bin.resolve("su"), root.resolve("sfos-su"));
             }
+            if (Files.exists(root.resolve("sfos-cli"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                var bin = Files.createDirectories(root.resolve("bin"));
+                var cli = root.resolve("sfos-cli");
+                String[] cliTools = {
+                        "sfos-cli", "ssu", "pk", "pkcon", "zypper", "systemctl",
+                        "mcetool", "timedclient-qt5", "timedclient", "dbus-send",
+                        "curl", "wget", "sailfish-qml", "journalctl"
+                };
+                for (String tool : cliTools) {
+                    var link = bin.resolve(tool);
+                    Files.deleteIfExists(link);
+                    Files.createSymbolicLink(link, cli);
+                }
+            }
             if (Files.exists(root.resolve("busybox"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 var bin = Files.createDirectories(root.resolve("bin"));
                 var bb = root.resolve("busybox");
