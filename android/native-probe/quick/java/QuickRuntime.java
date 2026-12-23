@@ -506,6 +506,7 @@ final class QuickRuntime {
                 // MAILBOX allocates 4 swapchain images with zero FIFO wait so apps never block on buffer release.
                 env.put("MESA_VK_WSI_DEBUG", "sw");
                 env.put("MESA_VK_WSI_PRESENT_MODE", "mailbox");
+                env.put("TU_DEBUG", "hiprio");
                 env.put("SFOS_GPU", "1");
             } else env.put("mesa_glthread", "true");
             // NativeTouch already coalesces moves before Wayland delivery.
@@ -592,6 +593,44 @@ final class QuickRuntime {
             var channel = file.getChannel();
             var mode = java.nio.channels.FileChannel.MapMode.READ_ONLY;
             return new ByteBuffer[]{channel.map(mode, 0, length), channel.map(mode, length, length)};
+        }
+    }
+
+    static final class DirectBuffers {
+        final ByteBuffer[] appSlots;
+        final ByteBuffer bg;
+        final ByteBuffer header;
+        final ByteBuffer atlas;
+        DirectBuffers(ByteBuffer[] appSlots, ByteBuffer bg, ByteBuffer header, ByteBuffer atlas) {
+            this.appSlots = appSlots;
+            this.bg = bg;
+            this.header = header;
+            this.atlas = atlas;
+        }
+    }
+
+    static DirectBuffers mapDirect(File work, java.util.Map<String, String> env, int width, int height)
+            throws IOException, ErrnoException {
+        long frameBytes = (long) width * height * 4L;
+        int headerSize = 4096;
+        int atlasMax = 512 * 1024;
+        long total = frameBytes * 4L + headerSize + atlasMax;
+        File directFile = new File(work, "direct");
+        try (var file = new java.io.RandomAccessFile(directFile, "rw")) {
+            file.setLength(total);
+            Os.chmod(directFile.getPath(), 0600);
+            var ch = file.getChannel();
+            var mode = java.nio.channels.FileChannel.MapMode.READ_ONLY;
+            ByteBuffer[] slots = new ByteBuffer[]{
+                ch.map(mode, 0L, frameBytes),
+                ch.map(mode, frameBytes, frameBytes),
+                ch.map(mode, frameBytes * 2L, frameBytes)
+            };
+            ByteBuffer bg = ch.map(mode, frameBytes * 3L, frameBytes);
+            ByteBuffer header = ch.map(mode, frameBytes * 4L, headerSize).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            ByteBuffer atlas = ch.map(mode, frameBytes * 4L + headerSize, atlasMax);
+            env.put("SFOS_DIRECT_SHM", directFile.getPath());
+            return new DirectBuffers(slots, bg, header, atlas);
         }
     }
 

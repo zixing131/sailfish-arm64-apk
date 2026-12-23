@@ -17,7 +17,7 @@ By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Way
 
 ### 2. High-FPS Rendering & Adreno GPU Acceleration
 - **Hardware GPU Acceleration**: Bundles ANGLE (Wayland EGL) + Mesa Turnip Vulkan driver with an automatic cached runtime probe (`gpucheck`) that enables hardware Vulkan rendering on supported Adreno SoCs (verified on Snapdragon 8 Elite / Adreno 830 and Snapdragon 8 Gen 2 / Adreno 740) and falls back cleanly to Mesa `llvmpipe` on unsupported GPUs.
-- **Zero-Copy Compositor Pipeline**: Custom `libsfoscomp.so` BGRA texture pool, dirty-row incremental PBO asynchronous uploads, parallel Wayland frame callbacks, and idle VSync sleep — delivering **70–90+ FPS** across desktop transitions and inside native Sailfish apps.
+- **Fullscreen App Direct Scanout & 120 FPS Pipeline**: Custom `libsfoscomp.so` + `QuickSurface` hardware 2-layer compositing bypasses Lipstick's Turnip GPU upload/readback when a fullscreen app is unobscured, blending the cached `ApplicationBackground` and app surface directly on Android's native Adreno GLES3 GPU with 4-PBO ring, 256 KB work-stealing `memcpy`, adaptive VRR (`1`–`120/144` Hz), real wall-clock animations, and an authentic 3-digit (`1`–`999`) Sailfish FPS overlay — delivering **locked 120 FPS** across desktop transitions and inside native Sailfish apps.
 - **Authentic Sailfish Visuals**:
   - Full official `sailfish-fonts` stack (`SailSansPro-Light/ExtraLight`, `WenQuanYi Zen Hei` for Simplified Chinese, `DejaVu`, `Liberation`, `NotoEmoji`, `Symbola`) plus automatic discovery of app-bundled icon fonts (such as FontAwesome).
   - High-DPI scaling calibrated for modern high-resolution screens.
@@ -108,10 +108,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` automatically reads `android:versionName` from [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) and outputs signed, 16 KiB-aligned APKs into `android/.probe-build/` using a unified naming format:
 
-| Build Mode | Command Flag | Output Filename Format | Example (`0.8.2`) |
+| Build Mode | Command Flag | Output Filename Format | Example (`0.8.3`) |
 | --- | --- | --- | --- |
-| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.8.2_release.apk` |
-| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.8.2_debug.apk` |
+| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.8.3_release.apk` |
+| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.8.3_debug.apk` |
 
 - `--release` compiles Java with `-g:none`, runs D8 with `--release`, and sets `android:debuggable="false"`.
 - Custom signing keystore is supported via `--keystore <path> --ks-pass <pass> --ks-alias <alias>`. Without `--keystore`, the script reuses `android/.probe-build/debug.jks` so incremental upgrades can install in place with `adb install -r`.
@@ -119,7 +119,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### Install & Launch
 
 ```bash
-adb install -r android/.probe-build/凤尾鱼_0.8.2_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.8.3_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```

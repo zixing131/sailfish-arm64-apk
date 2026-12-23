@@ -17,6 +17,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <memory>
+#include <sys/resource.h>
 #include <unistd.h>
 
 namespace {
@@ -74,6 +75,7 @@ bool respond(QQuickItem *root, Session &session) {
 }
 
 int main(int argc, char **argv) {
+    setpriority(PRIO_PROCESS, 0, -4);
     QGuiApplication app(argc, argv);
 #ifdef SFOS_SESSION
     if (app.arguments().size() == 3 && app.arguments().at(1) == "--xdg-open")

@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <pthread.h>
 
@@ -8,10 +9,11 @@
 struct FrameRows {
     int top = 0, bottom = 0;
 
-    // Lightweight persistent 3-worker pool (+ main thread = 4 threads) to cut large (>1 MB)
-    // frame memcpy latency by ~3-4x on multi-core ARM64 SoCs.
+    // Lock-free atomic work-stealing 4-thread pool (256 KB stripes) so big cores never wait
+    // on slow Cortex-A510 efficiency cores on asymmetric big.LITTLE SoCs (Snapdragon 8 Gen 2).
     struct ParallelCopy {
         static constexpr int kWorkers = 3;
+        static constexpr size_t kStripe = 256u * 1024u;
         pthread_t threads[kWorkers]{};
         pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
         pthread_cond_t go = PTHREAD_COND_INITIALIZER;
@@ -23,31 +25,30 @@ struct FrameRows {
         unsigned char *dst = nullptr;
         const unsigned char *src = nullptr;
         size_t totalLen = 0;
+        std::atomic<size_t> cursor{0};
 
-        struct WorkerArg {
-            ParallelCopy *self;
-            int id;
-        } args[kWorkers]{};
+        void runStripes(unsigned char *d, const unsigned char *s, size_t total) {
+            for (;;) {
+                const size_t begin = cursor.fetch_add(kStripe, std::memory_order_relaxed);
+                if (begin >= total) break;
+                const size_t len = (total - begin < kStripe) ? (total - begin) : kStripe;
+                std::memcpy(d + begin, s + begin, len);
+            }
+        }
 
         static void *worker(void *arg) {
-            auto *wa = static_cast<WorkerArg *>(arg);
-            ParallelCopy *self = wa->self;
-            const int id = wa->id;
+            auto *self = static_cast<ParallelCopy *>(arg);
             unsigned int seen = 0;
             pthread_mutex_lock(&self->mu);
             while (!self->stop) {
                 while (self->generation == seen && !self->stop) pthread_cond_wait(&self->go, &self->mu);
                 if (self->stop) break;
                 seen = self->generation;
-                const int nthreads = self->startedCount + 1;
+                unsigned char *d = self->dst;
+                const unsigned char *s = self->src;
                 const size_t total = self->totalLen;
-                const size_t chunk = (total / size_t(nthreads)) & ~size_t(63);
-                const size_t begin = chunk * size_t(id + 1);
-                const size_t end = (id + 1 == self->startedCount) ? total : chunk * size_t(id + 2);
-                unsigned char *d = self->dst + begin;
-                const unsigned char *s = self->src + begin;
                 pthread_mutex_unlock(&self->mu);
-                if (end > begin) std::memcpy(d, s, end - begin);
+                self->runStripes(d, s, total);
                 pthread_mutex_lock(&self->mu);
                 if (--self->remaining == 0) pthread_cond_signal(&self->done);
             }
@@ -63,8 +64,7 @@ struct FrameRows {
             if (!initialized) {
                 initialized = true;
                 for (int i = 0; i < kWorkers; ++i) {
-                    args[i] = {this, i};
-                    if (pthread_create(&threads[i], nullptr, worker, &args[i]) == 0)
+                    if (pthread_create(&threads[i], nullptr, worker, this) == 0)
                         ++startedCount;
                     else
                         break;
@@ -74,17 +74,16 @@ struct FrameRows {
                 std::memcpy(d, s, n);
                 return;
             }
-            const int nthreads = startedCount + 1;
-            const size_t chunk = (n / size_t(nthreads)) & ~size_t(63);
             pthread_mutex_lock(&mu);
             dst = d;
             src = s;
             totalLen = n;
+            cursor.store(0, std::memory_order_relaxed);
             remaining = startedCount;
             ++generation;
             pthread_cond_broadcast(&go);
             pthread_mutex_unlock(&mu);
-            std::memcpy(d, s, chunk);
+            runStripes(d, s, n);
             pthread_mutex_lock(&mu);
             while (remaining > 0) pthread_cond_wait(&done, &mu);
             pthread_mutex_unlock(&mu);

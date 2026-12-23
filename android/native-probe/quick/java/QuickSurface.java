@@ -16,11 +16,17 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     final int canvasWidth, canvasHeight;
     volatile RectF bounds = new RectF();
     private final int[] current = new int[QuickFrame.MAX_WORDS];
-    private int size, box, rgba, radius, raster;
+    private int size, box, rgba, radius, raster, uvRect;
     private final ByteBuffer layer = ByteBuffer.allocateDirect(QuickFrame.LAYER_WIDTH * QuickFrame.LAYER_HEIGHT * 4);
     private boolean visible, upload;
     private ByteBuffer desktop;
-    private final int[] pbos = new int[3];
+    private volatile QuickRuntime.DirectBuffers directBuffers;
+    private boolean directPending;
+    private int panelTex, bgTex, appTex, fpsAtlasTex;
+    private boolean bgTexReady, appTexReady;
+    private int lastBgSeq = -1, lastAppSeq = -1, lastFpsAtlasSeq = -1;
+    private int lastFpsAtlasW, lastFpsAtlasH, lastFpsCellW;
+    private final int[] pbos = new int[4];
     private int pboIndex, pboCapacity;
     private volatile float targetRefreshHz = 120f;
     private volatile boolean touchActive, highRateApplied;
@@ -51,6 +57,10 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
         setContentDescription(width == 360 && height == 720 ? "Qt Quick 图形测试，拖动青色圆环，观察黄色圆点移动" : "Sailfish 桌面");
+    }
+
+    void setDirectBuffers(QuickRuntime.DirectBuffers buffers) {
+        directBuffers = buffers;
     }
 
     void setTargetRefreshHz(float hz) {
@@ -108,6 +118,25 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         } catch (Throwable ignored) { }
     }
 
+    private void noteFrameBurst() {
+        long now = SystemClock.uptimeMillis();
+        if (frameBurstStartMs == 0 || now - frameBurstStartMs > 250L) {
+            frameBurstStartMs = now;
+            frameBurstCount = 1;
+        } else {
+            frameBurstCount++;
+            if (frameBurstCount == 8) {
+                long targetUntil = now + 1200L;
+                post(() -> {
+                    boostUntilMs = Math.max(boostUntilMs, targetUntil);
+                    if (!highRateApplied) applySurfaceFrameRate(true);
+                    removeCallbacks(releaseHighRateTask);
+                    postDelayed(releaseHighRateTask, 1250L);
+                });
+            }
+        }
+    }
+
     @Override public void surfaceCreated(android.view.SurfaceHolder holder) {
         super.surfaceCreated(holder);
         highRateApplied = false;
@@ -136,27 +165,19 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         requestRender();
     }
 
-    void publishDesktop(ByteBuffer pixels, int message) {
-        // Keep high refresh active during sustained fling deceleration / smooth animations (>= 32 FPS),
-        // without waking 120 Hz on slow idle ticks (clock, cursor blink, 24-30 FPS camera preview).
-        long now = SystemClock.uptimeMillis();
-        if (frameBurstStartMs == 0 || now - frameBurstStartMs > 250L) {
-            frameBurstStartMs = now;
-            frameBurstCount = 1;
-        } else {
-            frameBurstCount++;
-            if (frameBurstCount == 8) {
-                long targetUntil = now + 1200L;
-                post(() -> {
-                    boostUntilMs = Math.max(boostUntilMs, targetUntil);
-                    if (!highRateApplied) applySurfaceFrameRate(true);
-                    removeCallbacks(releaseHighRateTask);
-                    postDelayed(releaseHighRateTask, 1250L);
-                });
-            }
+    void publishDirect() {
+        noteFrameBurst();
+        synchronized (current) {
+            directPending = true;
         }
+        requestRender();
+    }
+
+    void publishDesktop(ByteBuffer pixels, int message) {
+        noteFrameBurst();
         // The writer only reuses the previous slot after this lock is released and we send the next request.
         synchronized (current) {
+            directPending = false;
             if (trace != null) queued = System.nanoTime();
             desktop = pixels;
             // The newest slot is complete, but the GPU may still lack several intervening changes.
@@ -179,6 +200,14 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         return id;
     }
 
+    private static void setupTexParams(int tex) {
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
     @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
         int program = glCreateProgram();
         int vertex = shader(GL_VERTEX_SHADER, """
@@ -198,20 +227,27 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             precision highp float;
             in vec2 p;
             uniform vec4 box;
-            uniform vec3 rgb;
+            uniform vec4 rgba;
             uniform float radius;
             uniform int raster;
+            uniform vec4 uvRect;
             uniform sampler2D panel;
             out vec4 color;
             void main() {
                 if (raster != 0) {
-                    vec4 sampleColor = texture(panel, p / box.zw + 0.5);
+                    vec2 uv = p / box.zw + 0.5;
+                    if (raster == 3) uv = uvRect.xy + uv * uvRect.zw;
+                    vec4 sampleColor = texture(panel, uv);
                     color = raster == 2 ? sampleColor.bgra : sampleColor;
+                    return;
+                }
+                if (radius <= 0.0) {
+                    color = rgba;
                     return;
                 }
                 vec2 delta = abs(p) - box.zw * 0.5 + radius;
                 float edge = length(max(delta, 0.)) + min(max(delta.x,delta.y),0.) - radius;
-                color = vec4(rgb, clamp(0.5 - edge / max(fwidth(edge), 0.001), 0., 1.));
+                color = vec4(rgba.rgb, rgba.a * clamp(0.5 - edge / max(fwidth(edge), 0.001), 0., 1.));
             }
             """);
         glAttachShader(program, vertex);
@@ -223,22 +259,28 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         glGetProgramiv(program, GL_LINK_STATUS, ok, 0);
         if (ok[0] == 0) throw new IllegalStateException(glGetProgramInfoLog(program));
         box = glGetUniformLocation(program, "box");
-        rgba = glGetUniformLocation(program, "rgb");
+        rgba = glGetUniformLocation(program, "rgba");
         radius = glGetUniformLocation(program, "radius");
         raster = glGetUniformLocation(program, "raster");
+        uvRect = glGetUniformLocation(program, "uvRect");
         glUseProgram(program);
         glUniform2f(glGetUniformLocation(program, "canvas"), canvasWidth, canvasHeight);
+        glUniform4f(uvRect, 0f, 0f, 1f, 1f);
         glPixelStorei(GL_UNPACK_ALIGNMENT, (canvasWidth & 1) == 0 ? 4 : 2);
-        int[] texture = new int[1];
-        glGenTextures(1, texture, 0);
-        glBindTexture(GL_TEXTURE_2D, texture[0]);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glGenBuffers(3, pbos, 0);
+        int[] textures = new int[4];
+        glGenTextures(4, textures, 0);
+        panelTex = textures[0];
+        bgTex = textures[1];
+        appTex = textures[2];
+        fpsAtlasTex = textures[3];
+        for (int t : textures) setupTexParams(t);
+        glBindTexture(GL_TEXTURE_2D, panelTex);
+        glGenBuffers(4, pbos, 0);
         pboIndex = pboCapacity = 0;
         textureHeight = 0;
+        bgTexReady = appTexReady = false;
+        lastBgSeq = lastAppSeq = lastFpsAtlasSeq = -1;
+        lastFpsAtlasW = lastFpsAtlasH = lastFpsCellW = 0;
         synchronized (current) { upload = visible; }
         glClearColor(0.024f, 0.11f, 0.17f, 1);
         glEnable(GL_BLEND);
@@ -273,7 +315,201 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         });
     }
 
+    private void drawSolidRect(float x0, float y0, float w, float h, float r, float g, float b, float a) {
+        glUniform1i(raster, 0);
+        glUniform1f(radius, 0f);
+        glUniform4f(rgba, r, g, b, a);
+        glUniform4f(box, x0, y0, w, h);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    private void uploadFullViaPbo(ByteBuffer srcBuf, int targetTex) {
+        int fullBytes = canvasWidth * canvasHeight * 4;
+        glBindTexture(GL_TEXTURE_2D, targetTex);
+        if (pbos[0] != 0) {
+            if (pboCapacity < fullBytes) {
+                for (int b = 0; b < 4; ++b) {
+                    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbos[b]);
+                    glBufferData(GL_PIXEL_UNPACK_BUFFER, fullBytes, null, GL_STREAM_DRAW);
+                }
+                pboCapacity = fullBytes;
+            }
+            int pbo = pbos[pboIndex];
+            pboIndex = (pboIndex + 1) & 3;
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+            var mapped = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, fullBytes,
+                    GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+            if (mapped instanceof ByteBuffer) {
+                var dup = srcBuf.duplicate();
+                dup.position(0).limit(fullBytes);
+                ((ByteBuffer) mapped).put(dup);
+                glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+                glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, canvasWidth, canvasHeight, GL_RGBA, GL_UNSIGNED_BYTE, null);
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                return;
+            }
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        }
+        var dup = srcBuf.duplicate();
+        dup.position(0).limit(fullBytes);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, canvasWidth, canvasHeight, GL_RGBA, GL_UNSIGNED_BYTE, dup);
+    }
+
+    private void drawDirectFrame(QuickRuntime.DirectBuffers db) {
+        ByteBuffer hdr = db.header;
+        int appSeq = hdr.getInt(4);
+        int appSlot = hdr.getInt(8);
+        int bgSeq = hdr.getInt(12);
+        int fpsMode = hdr.getInt(24);
+        int fpsValue = hdr.getInt(28);
+        int fpsLastDtUs = hdr.getInt(32);
+        int fpsCornerX = hdr.getInt(36);
+        int fpsAtlasSeq = hdr.getInt(40);
+        int fpsAtlasW = hdr.getInt(44);
+        int fpsAtlasH = hdr.getInt(48);
+        int fpsCellW = hdr.getInt(52);
+        int fpsHistPos = hdr.getInt(56);
+
+        if (bgSeq != lastBgSeq) {
+            glBindTexture(GL_TEXTURE_2D, bgTex);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+            var bgDup = db.bg.duplicate();
+            bgDup.position(0).limit(canvasWidth * canvasHeight * 4);
+            if (!bgTexReady) {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, canvasWidth, canvasHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, bgDup);
+                bgTexReady = true;
+            } else {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, canvasWidth, canvasHeight, GL_RGBA, GL_UNSIGNED_BYTE, bgDup);
+            }
+            lastBgSeq = bgSeq;
+        }
+        if (appSeq != lastAppSeq && appSlot >= 0 && appSlot < 3) {
+            if (!appTexReady) {
+                glBindTexture(GL_TEXTURE_2D, appTex);
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, canvasWidth, canvasHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+                appTexReady = true;
+            }
+            uploadFullViaPbo(db.appSlots[appSlot], appTex);
+            lastAppSeq = appSeq;
+        }
+
+        // Layer 0: Static Sailfish ApplicationBackground (opaque RGBA).
+        glDisable(GL_BLEND);
+        glBindTexture(GL_TEXTURE_2D, bgTex);
+        glUniform1i(raster, 1);
+        glUniform4f(box, 0f, 0f, canvasWidth, canvasHeight);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+        // Layer 1: Active fullscreen Sailfish app (BGRA premultiplied alpha).
+        if (appTexReady) {
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glBindTexture(GL_TEXTURE_2D, appTex);
+            glUniform1i(raster, 2);
+            glUniform4f(box, 0f, 0f, canvasWidth, canvasHeight);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
+
+        // Layer 2: Exact 3-digit Sailfish FramerateOverlay when Developer Mode Framerate Display is on.
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        if (fpsMode != 0) {
+            if (fpsAtlasSeq != lastFpsAtlasSeq && fpsAtlasW > 0 && fpsAtlasH > 0
+                    && fpsAtlasW * fpsAtlasH * 4 <= db.atlas.capacity()) {
+                glBindTexture(GL_TEXTURE_2D, fpsAtlasTex);
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+                var aDup = db.atlas.duplicate();
+                aDup.position(0).limit(fpsAtlasW * fpsAtlasH * 4);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fpsAtlasW, fpsAtlasH, 0, GL_RGBA, GL_UNSIGNED_BYTE, aDup);
+                lastFpsAtlasSeq = fpsAtlasSeq;
+                lastFpsAtlasW = fpsAtlasW;
+                lastFpsAtlasH = fpsAtlasH;
+                lastFpsCellW = fpsCellW;
+            }
+            if (lastFpsAtlasW > 0 && lastFpsAtlasH > 0 && lastFpsCellW > 0) {
+                float barH = fpsMode == 2 ? Math.max(48, canvasWidth / 18) : Math.max(10, canvasWidth / 110);
+                int kHistSize = 120;
+                if (fpsMode == 1) {
+                    float r = 0.0f, g = 0.92f, b = 0.0f;
+                    if (fpsLastDtUs > 0 && fpsValue > 1) {
+                        float dtMs = fpsLastDtUs / 1000.0f;
+                        if (dtMs > 30.0f) { r = 0.95f; g = 0.15f; b = 0.10f; }
+                        else if (dtMs > 17.5f) { r = 0.92f; g = 0.72f; b = 0.05f; }
+                    }
+                    drawSolidRect(0f, 0f, canvasWidth, barH, r, g, b, 0.95f);
+                    float sweepX = ((fpsHistPos % kHistSize) / (float) kHistSize) * canvasWidth;
+                    drawSolidRect(sweepX, 0f, Math.max(6f, canvasWidth / 120f), barH, 1f, 1f, 1f, 0.95f);
+                } else {
+                    drawSolidRect(0f, 0f, canvasWidth, barH, 0f, 0f, 0f, 0.58f);
+                    float colW = canvasWidth / (float) kHistSize;
+                    for (int i = 0; i < kHistSize; ++i) {
+                        float dt = hdr.getInt(60 + i * 4) / 10.0f;
+                        float norm = Math.max(0.08f, Math.min(1.0f, dt / 25.0f));
+                        float h = norm * (barH - 2f);
+                        float r = 0.08f, g = 0.92f, b = 0.25f;
+                        if (dt > 17.5f) { r = 0.95f; g = 0.18f; b = 0.18f; }
+                        else if (dt > 10.0f) { r = 0.95f; g = 0.78f; b = 0.12f; }
+                        drawSolidRect(i * colW, 0f, Math.max(1.5f, colW - 1f), h, r, g, b, 0.92f);
+                    }
+                    drawSolidRect((fpsHistPos % kHistSize) * colW, 0f, Math.max(3f, colW), barH, 1f, 1f, 1f, 0.9f);
+                }
+                String digits = Integer.toString(Math.max(1, Math.min(999, fpsValue)));
+                int len = digits.length();
+                float padX = 5f;
+                float boxW = len * lastFpsCellW + padX * 2f;
+                float boxH = lastFpsAtlasH;
+                float rightInset = Math.max(24, fpsCornerX);
+                float boxX0 = canvasWidth - rightInset - boxW;
+                float boxY0 = barH + 4f;
+                drawSolidRect(boxX0, boxY0, boxW, boxH, 0f, 0f, 0f, 0.88f);
+
+                glBindTexture(GL_TEXTURE_2D, fpsAtlasTex);
+                glUniform1i(raster, 3);
+                for (int i = 0; i < len; ++i) {
+                    int d = digits.charAt(i) - '0';
+                    if (d < 0 || d > 9) continue;
+                    glUniform4f(uvRect, d * 0.1f, 0f, 0.1f, 1f);
+                    glUniform4f(box, boxX0 + padX + i * lastFpsCellW, boxY0, lastFpsCellW, lastFpsAtlasH);
+                    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                }
+            }
+        }
+        glUniform1i(raster, 0);
+        glBindTexture(GL_TEXTURE_2D, panelTex);
+    }
+
+    private void recordDrawStats(long now) {
+        if (last != 0) intervals[count++] = now - last;
+        last = now;
+        draws++;
+        if (draws == 1 || count == intervals.length) {
+            Arrays.sort(intervals, 0, count);
+            Log.i(QuickActivity.TAG, "draws=" + draws + " p95_ms=" + (count == 0 ? 0 : intervals[569] / 1e6)
+                + " glError=" + glGetError());
+            count = 0;
+        }
+    }
+
     @Override public void onDrawFrame(GL10 gl) {
+        QuickRuntime.DirectBuffers db = directBuffers;
+        boolean useDirect = false;
+        if (db != null) {
+            synchronized (current) {
+                if (directPending && db.header.getInt(0) == 1) useDirect = true;
+                else if (db.header.getInt(0) == 0) directPending = false;
+            }
+        }
+        if (useDirect) {
+            drawDirectFrame(db);
+            recordDrawStats(System.nanoTime());
+            return;
+        }
+
         glClear(GL_COLOR_BUFFER_BIT);
         long published = 0, sample = 0, submit = 0;
         int snapshotFormat = -1;
@@ -281,12 +517,13 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         boolean drawQuad = false, pboUpload = false, isDesktopQuad = false;
         int quadH = 0, quadPacking = 0, uSkipTop = 0, uRows = 0, uFormat = 0, uType = 0;
         long uBegin = 0;
+        glBindTexture(GL_TEXTURE_2D, panelTex);
         synchronized (current) {
             if (size == 0 && desktop == null) return;
             for (int i = 0; i < size; i += 6) {
                 int c = current[i+4];
                 glUniform4f(box, current[i], current[i+1], current[i+2], current[i+3]);
-                glUniform3f(rgba, ((c >>> 16) & 255)/255f, ((c >>> 8) & 255)/255f, (c & 255)/255f);
+                glUniform4f(rgba, ((c >>> 16) & 255)/255f, ((c >>> 8) & 255)/255f, (c & 255)/255f, 1f);
                 glUniform1f(radius, current[i+5]);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             }
@@ -322,17 +559,19 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                         int uploadBytes = rows * stride;
                         int byteOffset = skipTop * stride;
                         if (pboCapacity < fullBytes) {
-                            for (int b = 0; b < 3; ++b) {
+                            for (int b = 0; b < 4; ++b) {
                                 glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbos[b]);
                                 glBufferData(GL_PIXEL_UNPACK_BUFFER, fullBytes, null, GL_STREAM_DRAW);
                             }
                             pboCapacity = fullBytes;
                         }
                         int pbo = pbos[pboIndex];
-                        pboIndex = (pboIndex + 1) % 3;
+                        pboIndex = (pboIndex + 1) & 3;
                         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+                        // Omit GL_MAP_INVALIDATE_BUFFER_BIT on the 4-PBO ring to avoid per-frame Adreno
+                        // driver buffer orphaning and kernel page faults during 120 FPS uploads.
                         var mapped = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, uploadBytes,
-                                GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+                                GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
                         if (mapped instanceof ByteBuffer) {
                             var src = desktop.duplicate();
                             src.position(byteOffset).limit(byteOffset + uploadBytes);
@@ -375,14 +614,6 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         }
         long now = System.nanoTime();
         if (trace != null) measureDraw(now, snapshotFormat, published, sample, submit);
-        if (last != 0) intervals[count++] = now - last;
-        last = now;
-        draws++;
-        if (draws == 1 || count == intervals.length) {
-            Arrays.sort(intervals, 0, count);
-            Log.i(QuickActivity.TAG, "draws=" + draws + " p95_ms=" + (count == 0 ? 0 : intervals[569] / 1e6)
-                + " glError=" + glGetError());
-            count = 0;
-        }
+        recordDrawStats(now);
     }
 }

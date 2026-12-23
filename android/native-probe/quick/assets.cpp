@@ -28,13 +28,17 @@
 #include <QtCompositor/qwaylandoutput.h>
 #include <wayland-client.h>
 #include <wayland-server.h>
+#include <dlfcn.h>
+#include <sys/resource.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include "network.h"
 #include "pictures.h"
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <mutex>
 #include <vector>
@@ -78,6 +82,34 @@ int parseCornerInsetFromEnv(int width) {
     return qMax(24, maxR > 0 ? (maxR / 2) : (width / 36));
 }
 
+struct DirectApi {
+    void (*beginFrame)(int, uint64_t, int, int, int) = nullptr;
+    void (*forceDisable)() = nullptr;
+    int (*isSkippingFrame)() = nullptr;
+    int (*hasFrameWork)() = nullptr;
+    void (*setFpsAtlas)(const void *, int, int, int, int, int, int) = nullptr;
+    void (*updateFps)(int, int, uint32_t, int, const float *, int) = nullptr;
+    void (*setWaylandSurface)(void *, void *) = nullptr;
+    bool resolved = false;
+
+    void resolve() {
+        if (resolved) return;
+        resolved = true;
+        beginFrame = reinterpret_cast<void (*)(int, uint64_t, int, int, int)>(dlsym(RTLD_DEFAULT, "sfos_direct_begin_frame"));
+        forceDisable = reinterpret_cast<void (*)()>(dlsym(RTLD_DEFAULT, "sfos_direct_force_disable"));
+        isSkippingFrame = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "sfos_direct_is_skipping_frame"));
+        hasFrameWork = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "sfos_direct_has_frame_work"));
+        setFpsAtlas = reinterpret_cast<void (*)(const void *, int, int, int, int, int, int)>(dlsym(RTLD_DEFAULT, "sfos_direct_set_fps_atlas"));
+        updateFps = reinterpret_cast<void (*)(int, int, uint32_t, int, const float *, int)>(dlsym(RTLD_DEFAULT, "sfos_direct_update_fps"));
+        setWaylandSurface = reinterpret_cast<void (*)(void *, void *)>(dlsym(RTLD_DEFAULT, "sfos_direct_set_wayland_surface"));
+    }
+};
+
+DirectApi &directApi() {
+    static DirectApi api;
+    return api;
+}
+
 // 3-digit (0-999) VRR-friendly OpenGL framerate overlay replacing Silica's 2-digit (99-capped) counter.
 class FramerateOverlay final : public QObject {
     QQuickWindow *win;
@@ -86,6 +118,7 @@ class FramerateOverlay final : public QObject {
     QTimer idleTimer;
     std::atomic<int> mode{0};        // 0=off, 1=simple, 2=detailed
     std::atomic<bool> idleDecay{false};
+    std::atomic<bool> configDirty{false};
     std::atomic<long long> lastArmNs{0};
 
     // GUI-thread rendered glyph atlas ("0123456789") shared safely with the GL render thread.
@@ -118,11 +151,9 @@ class FramerateOverlay final : public QObject {
     }
 
     int parseMode(const QByteArray &val) const {
-        if (val == "simple") return 1;
-        if (val == "detailed") return 2;
         if (isCompositor) {
-            if (val == "simple-compositor") return 1;
-            if (val == "detailed-compositor") return 2;
+            if (val == "simple" || val == "simple-compositor") return 1;
+            if (val == "detailed" || val == "detailed-compositor") return 2;
         } else {
             if (val == "simple-application") return 1;
             if (val == "detailed-application") return 2;
@@ -130,17 +161,31 @@ class FramerateOverlay final : public QObject {
         return 0;
     }
 
+    static int resolveSilicaFontSize(int fbW) {
+        using InstanceFn = void *(*)();
+        using SizeFn = int (*)(const void *);
+        static auto themeInst = reinterpret_cast<InstanceFn>(dlsym(RTLD_DEFAULT, "_ZN6Silica5Theme8instanceEv"));
+        static auto fontMed = reinterpret_cast<SizeFn>(dlsym(RTLD_DEFAULT, "_ZNK6Silica5Theme14fontSizeMediumEv"));
+        if (themeInst && fontMed) {
+            if (void *t = themeInst()) {
+                const int px = fontMed(t);
+                if (px >= 20 && px <= 140) return px;
+            }
+        }
+        return qBound(42, fbW / 17, 92);
+    }
+
     void buildAtlasOnGuiThread() {
         const int fbW = qMax(1, int(std::lround(win->width() * win->devicePixelRatio())));
         if (atlasForWidth == fbW && !atlasImg.isNull()) return;
-        const int fontPx = qBound(26, fbW / 26, 62);
-        QFont font(QStringLiteral("Sail Sans Pro Light"));
-        font.setPixelSize(fontPx);
+        // Match Sailfish Silica DeclarativeFrameRate exactly: default app QFont at Theme.fontSizeMedium.
+        QFont font;
+        font.setPixelSize(resolveSilicaFontSize(fbW));
         const QFontMetrics fm(font);
         int cw = 0;
         for (int d = 0; d < 10; ++d) cw = qMax(cw, fm.width(QChar('0' + d)));
-        cw += 6;
-        const int ch = fm.height() + 4;
+        cw = qMax(cw, 12);
+        const int ch = fm.height();
         QImage img(cw * 10, ch, QImage::Format_RGBA8888);
         img.fill(Qt::transparent);
         QPainter p(&img);
@@ -157,14 +202,30 @@ class FramerateOverlay final : public QObject {
         atlasCellH = ch;
         atlasForWidth = fbW;
         atlasDirty = true;
+        if (isCompositor) {
+            auto &api = directApi();
+            api.resolve();
+            if (api.setFpsAtlas) {
+                const int fbH = qMax(1, int(std::lround(win->height() * win->devicePixelRatio())));
+                const int rightInset = qMax(24, parseCornerInsetFromEnv(fbW) * 3 / 4);
+                api.setFpsAtlas(img.constBits(), img.width(), img.height(), cw, rightInset, fbW, fbH);
+            }
+        }
     }
 
     void updateConfig() {
-        const QByteArray val = dconf ? dconf->value().toByteArray().trimmed() : QByteArray();
+        const QVariant v = dconf ? dconf->value() : QVariant();
+        const QByteArray val = v.isValid() ? v.toByteArray().trimmed() : QByteArray();
         const int m = parseMode(val);
         mode.store(m, std::memory_order_relaxed);
         if (m != 0) buildAtlasOnGuiThread();
         else idleTimer.stop();
+        if (isCompositor) {
+            auto &api = directApi();
+            api.resolve();
+            if (api.updateFps) api.updateFps(m, m != 0 ? qMax(1, displayedFps) : 0, 0, histPos, histMs, kHistSize);
+            configDirty.store(true, std::memory_order_relaxed);
+        }
         win->update();
     }
 
@@ -220,8 +281,73 @@ class FramerateOverlay final : public QObject {
     }
 
     void render() {
+        auto &api = directApi();
+        api.resolve();
+        const bool skipping = isCompositor && api.isSkippingFrame && api.isSkippingFrame() != 0;
         const int curMode = mode.load(std::memory_order_relaxed);
-        if (curMode == 0) return;
+        if (curMode == 0) {
+            if (isCompositor && api.updateFps) api.updateFps(0, 0, 0, 0, nullptr, 0);
+            return;
+        }
+        // Ignore hidden background Lipstick ticks behind an active Direct Scanout app.
+        if (skipping && api.hasFrameWork && api.hasFrameWork() == 0) return;
+
+        const long long nowNs = monoNs();
+        bool isIdleFrame = false;
+        float lastDtMs = 8.3f;
+        if (idleDecay.exchange(false, std::memory_order_relaxed)) {
+            tsCount = 0;
+            displayedFps = 1;
+            isIdleFrame = true;
+        } else {
+            if (tsCount > 0) {
+                const long long prevNs = tsRing[(tsHead - 1 + kRingSize) % kRingSize];
+                const long long deltaNs = nowNs - prevNs;
+                if (deltaNs > 700000000LL) {
+                    tsCount = 0;
+                    lastDtMs = 8.3f;
+                    histMs[histPos] = 8.3f;
+                } else {
+                    lastDtMs = float(deltaNs) / 1e6f;
+                    histMs[histPos] = lastDtMs;
+                }
+            } else {
+                histMs[histPos] = 8.3f;
+            }
+            histPos = (histPos + 1) % kHistSize;
+            tsRing[tsHead] = nowNs;
+            tsHead = (tsHead + 1) % kRingSize;
+            if (tsCount < kRingSize) ++tsCount;
+
+            // Count samples within the trailing 600 ms sliding window for responsive, steady 3-digit FPS.
+            int inWindow = 0;
+            long long oldestNs = nowNs;
+            for (int k = 0; k < tsCount; ++k) {
+                const long long t = tsRing[(tsHead - 1 - k + kRingSize) % kRingSize];
+                if (nowNs - t > 600000000LL) break;
+                oldestNs = t;
+                ++inWindow;
+            }
+            if (inWindow >= 2 && nowNs > oldestNs) {
+                const double fps = double(inWindow - 1) * 1e9 / double(nowNs - oldestNs);
+                displayedFps = qBound(1, int(std::llround(fps)), 999);
+            } else {
+                displayedFps = 1;
+            }
+            // Arm idle-decay one-shot timer on GUI thread (at most once per 200 ms) so idle GPU stays at base 1 Hz.
+            long long prevArm = lastArmNs.load(std::memory_order_relaxed);
+            if (nowNs - prevArm >= 200000000LL && lastArmNs.compare_exchange_strong(
+                    prevArm, nowNs, std::memory_order_relaxed)) {
+                QCoreApplication::postEvent(this, new QEvent(QEvent::User));
+            }
+        }
+
+        if (isCompositor && api.updateFps) {
+            const uint32_t dtUs = (isIdleFrame || displayedFps <= 1) ? 0u : uint32_t(qMax(1.0f, lastDtMs * 1000.0f));
+            api.updateFps(curMode, displayedFps, dtUs, histPos, histMs, kHistSize);
+        }
+        if (skipping) return;
+
         auto *ctx = QOpenGLContext::currentContext();
         if (!ctx) return;
         auto *gl = ctx->functions();
@@ -254,51 +380,6 @@ class FramerateOverlay final : public QObject {
             }
         }
         if (!atlasTex || texCellW <= 0 || texCellH <= 0) return;
-
-        const long long nowNs = monoNs();
-        if (idleDecay.exchange(false, std::memory_order_relaxed)) {
-            tsCount = 0;
-            displayedFps = 0;
-        } else {
-            if (tsCount > 0) {
-                const long long prevNs = tsRing[(tsHead - 1 + kRingSize) % kRingSize];
-                const long long deltaNs = nowNs - prevNs;
-                if (deltaNs > 700000000LL) {
-                    tsCount = 0;
-                    histMs[histPos] = 8.3f;
-                } else {
-                    histMs[histPos] = float(deltaNs) / 1e6f;
-                }
-            } else {
-                histMs[histPos] = 8.3f;
-            }
-            histPos = (histPos + 1) % kHistSize;
-            tsRing[tsHead] = nowNs;
-            tsHead = (tsHead + 1) % kRingSize;
-            if (tsCount < kRingSize) ++tsCount;
-
-            // Count samples within the trailing 600 ms sliding window for responsive, steady 3-digit FPS.
-            int inWindow = 0;
-            long long oldestNs = nowNs;
-            for (int k = 0; k < tsCount; ++k) {
-                const long long t = tsRing[(tsHead - 1 - k + kRingSize) % kRingSize];
-                if (nowNs - t > 600000000LL) break;
-                oldestNs = t;
-                ++inWindow;
-            }
-            if (inWindow >= 2 && nowNs > oldestNs) {
-                const double fps = double(inWindow - 1) * 1e9 / double(nowNs - oldestNs);
-                displayedFps = qBound(1, int(std::llround(fps)), 999);
-            } else {
-                displayedFps = 1;
-            }
-            // Arm idle-decay one-shot timer on GUI thread (at most once per 200 ms) so idle GPU stays 0 FPS.
-            long long prevArm = lastArmNs.load(std::memory_order_relaxed);
-            if (nowNs - prevArm >= 200000000LL && lastArmNs.compare_exchange_strong(
-                    prevArm, nowNs, std::memory_order_relaxed)) {
-                QCoreApplication::postEvent(this, new QEvent(QEvent::User));
-            }
-        }
 
         const int fbW = qMax(1, int(std::lround(win->width() * win->devicePixelRatio())));
         const int fbH = qMax(1, int(std::lround(win->height() * win->devicePixelRatio())));
@@ -340,17 +421,18 @@ class FramerateOverlay final : public QObject {
             solid.insert(solid.end(), verts, verts + 36);
         };
 
-        const float barH = float(curMode == 2 ? qMax(48, fbW / 18) : qMax(8, fbW / 120));
-        const float barY0 = isCompositor ? 0.0f : (float(fbH) - barH);
-        const float barY1 = barY0 + barH;
+        const float barH = float(curMode == 2 ? qMax(48, fbW / 18) : qMax(10, fbW / 110));
+        const float barY0 = 0.0f;
+        const float barY1 = barH;
 
         if (curMode == 1) {
-            float r = 0.05f, g = 0.88f, b = 0.22f;
-            if (displayedFps == 0) { r = 0.35f; g = 0.45f; b = 0.55f; }
-            else if (displayedFps < 30) { r = 0.95f; g = 0.18f; b = 0.18f; }
-            else if (displayedFps < 55) { r = 0.95f; g = 0.72f; b = 0.10f; }
-            else if (displayedFps < 95) { r = 0.55f; g = 0.90f; b = 0.18f; }
-            pushQuad(0.0f, barY0, float(fbW), barY1, r, g, b, 0.92f);
+            // Stay green on idle/smooth frames; only turn yellow/red on actual active frame drops (> 17 ms).
+            float r = 0.0f, g = 0.92f, b = 0.0f;
+            if (!isIdleFrame && displayedFps > 1) {
+                if (lastDtMs > 30.0f) { r = 0.95f; g = 0.15f; b = 0.10f; }
+                else if (lastDtMs > 17.5f) { r = 0.92f; g = 0.72f; b = 0.05f; }
+            }
+            pushQuad(0.0f, barY0, float(fbW), barY1, r, g, b, 0.95f);
             const float sweepX = (float(histPos) / float(kHistSize)) * float(fbW);
             pushQuad(sweepX, barY0, sweepX + qMax(6.0f, float(fbW) / 120.0f), barY1, 1.0f, 1.0f, 1.0f, 0.95f);
         } else {
@@ -365,29 +447,26 @@ class FramerateOverlay final : public QObject {
                 else if (dt > 10.0f) { r = 0.95f; g = 0.78f; b = 0.12f; }
                 const float bx0 = float(i) * colW;
                 const float bx1 = bx0 + qMax(1.5f, colW - 1.0f);
-                const float by0 = isCompositor ? barY0 : (barY1 - h);
-                const float by1 = isCompositor ? (barY0 + h) : barY1;
-                pushQuad(bx0, by0, bx1, by1, r, g, b, 0.92f);
+                pushQuad(bx0, barY0, bx1, barY0 + h, r, g, b, 0.92f);
             }
             const float curX = float(histPos) * colW;
             pushQuad(curX, barY0, curX + qMax(3.0f, colW), barY1, 1.0f, 1.0f, 1.0f, 0.9f);
         }
 
-        // 3-digit FPS counter box (supports 0..999 cleanly inside rounded screen corners).
+        // Authentic Sailfish top-right 3-digit FPS box (0-999, exact Theme.fontSizeMedium, tight black backing).
         char digits[8];
         const int len = std::snprintf(digits, sizeof(digits), "%d", displayedFps);
-        const float padX = 12.0f;
-        const float padY = 5.0f;
+        const float padX = 5.0f;
+        const float padY = 0.0f;
         const float boxW = float(len * texCellW) + padX * 2.0f;
         const float boxH = float(texCellH) + padY * 2.0f;
-        const float rightInset = float(qMax(36, parseCornerInsetFromEnv(fbW)));
-        const float topGap = float(qMax(14, fbW / 55));
-        const float bottomGap = float(qMax(56, fbW / 16));
+        const float rightInset = float(qMax(24, parseCornerInsetFromEnv(fbW) * 3 / 4));
+        const float topGap = 4.0f;
         const float boxX1 = float(fbW) - rightInset;
         const float boxX0 = boxX1 - boxW;
-        const float boxY0 = isCompositor ? (barH + topGap) : (float(fbH) - barH - bottomGap - boxH);
+        const float boxY0 = barH + topGap;
         const float boxY1 = boxY0 + boxH;
-        pushQuad(boxX0, boxY0, boxX1, boxY1, 0.0f, 0.0f, 0.0f, 0.62f);
+        pushQuad(boxX0, boxY0, boxX1, boxY1, 0.0f, 0.0f, 0.0f, 0.88f);
 
         colorProg->bind();
         gl->glEnableVertexAttribArray(0);
@@ -468,12 +547,242 @@ public:
         updateConfig();
     }
 
+    bool consumeDirectFpsUpdate() {
+        return idleDecay.load(std::memory_order_relaxed) || configDirty.exchange(false, std::memory_order_relaxed);
+    }
+
     bool event(QEvent *ev) override {
         if (ev->type() == QEvent::User) {
             if (mode.load(std::memory_order_relaxed) != 0) idleTimer.start();
             return true;
         }
         return QObject::event(ev);
+    }
+};
+
+// Detects when a single fullscreen Sailfish app is unobscured in Lipstick and activates
+// Direct Scanout (bypassing Lipstick's Turnip GPU upload+draw+readback for locked 120 FPS).
+class DirectScanoutController final : public QObject {
+    QQuickWindow *win;
+    FramerateOverlay *fps;
+    QObject *cachedRoot = nullptr;
+    bool surfaceBound = false;
+    std::atomic<long long> edgeGuardUntilNs{0};
+
+    static long long monoNs() {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    }
+
+    static bool isPropTrue(QObject *obj, const char *name) {
+        return obj && obj->property(name).toBool();
+    }
+
+    QObject *findCompositorRoot() {
+        if (cachedRoot) return cachedRoot;
+        if (win->property("appLayer").isValid()) {
+            cachedRoot = win;
+            return cachedRoot;
+        }
+        if (auto *ci = win->contentItem()) {
+            if (ci->property("appLayer").isValid()) {
+                cachedRoot = ci;
+                return cachedRoot;
+            }
+            for (auto *ch : ci->childItems()) {
+                if (ch && ch->property("appLayer").isValid()) {
+                    cachedRoot = ch;
+                    return cachedRoot;
+                }
+            }
+        }
+        for (auto *ch : win->children()) {
+            if (ch && ch->property("appLayer").isValid()) {
+                cachedRoot = ch;
+                return cachedRoot;
+            }
+        }
+        return nullptr;
+    }
+
+    static void scanVisibleTree(QQuickItem *item, int &waylandCount, QQuickItem *&singleSurface,
+                                bool &hasOverlay, const char *&overlayName) {
+        if (!item || !item->isVisible() || item->opacity() <= 0.01) return;
+        const char *cls = item->metaObject()->className();
+        if (item->inherits("QWaylandSurfaceItem")) {
+            if (item->width() > 0 && item->height() > 0) {
+                ++waylandCount;
+                singleSurface = item;
+            }
+        }
+        if (std::strstr(cls, "CloseGestureHint")) {
+            if (isPropTrue(item, "active") || isPropTrue(item, "hinting")) {
+                hasOverlay = true;
+                overlayName = cls;
+            }
+        } else if (std::strstr(cls, "NotificationPreview") || std::strstr(cls, "VolumeControl")
+                || std::strstr(cls, "Shutter") || std::strstr(cls, "UnresponsiveApplicationDialog")) {
+            if (item->width() > 0 && item->height() > 0) {
+                hasOverlay = true;
+                overlayName = cls;
+            }
+        }
+        if (std::strstr(cls, "OverlayLayer")) {
+            for (auto *ch : item->childItems()) {
+                if (ch && ch->isVisible() && ch->opacity() > 0.01 && ch->width() > 0 && ch->height() > 0) {
+                    hasOverlay = true;
+                    overlayName = ch->metaObject()->className();
+                }
+            }
+        }
+        for (auto *ch : item->childItems()) {
+            scanVisibleTree(ch, waylandCount, singleSurface, hasOverlay, overlayName);
+        }
+    }
+
+    void onBeforeSync() {
+        auto &api = directApi();
+        api.resolve();
+        if (!api.beginFrame) return;
+        if (!surfaceBound && api.setWaylandSurface) {
+            if (auto *iface = QGuiApplication::platformNativeInterface()) {
+                void *dpy = iface->nativeResourceForIntegration("wl_display");
+                void *surf = iface->nativeResourceForWindow("surface", win);
+                if (dpy && surf) {
+                    api.setWaylandSurface(dpy, surf);
+                    surfaceBound = true;
+                }
+            }
+        }
+
+        const int fbW = qMax(1, int(std::lround(win->width() * win->devicePixelRatio())));
+        const int fbH = qMax(1, int(std::lround(win->height() * win->devicePixelRatio())));
+        const int fpsUpdate = (fps && fps->consumeDirectFpsUpdate()) ? 1 : 0;
+
+        bool eligible = false;
+        uint64_t bgKey = 0;
+
+        const long long now = monoNs();
+        if (now >= edgeGuardUntilNs.load(std::memory_order_relaxed)) {
+            QObject *root = findCompositorRoot();
+            if (root && !isPropTrue(root, "deviceIsLocked") && !isPropTrue(root, "floatingScreenshotButtonActive")) {
+                QObject *appLayer = root->property("appLayer").value<QObject *>();
+                QObject *topmost = root->property("topmostWindow").value<QObject *>();
+                QObject *appWin = appLayer ? appLayer->property("window").value<QObject *>() : nullptr;
+                QObject *homeLayer = root->property("homeLayer").value<QObject *>();
+                QObject *launcherLayer = root->property("launcherLayer").value<QObject *>();
+                QObject *topMenuLayer = root->property("topMenuLayer").value<QObject *>();
+                QObject *lockLayer = root->property("lockScreenLayer").value<QObject *>();
+                QObject *dialogLayer = root->property("dialogLayer").value<QObject *>();
+                QObject *alarmLayer = root->property("alarmLayer").value<QObject *>();
+                QObject *cameraLayer = root->property("cameraLayer").value<QObject *>();
+                QObject *shutdownLayer = root->property("shutdownLayer").value<QObject *>();
+                QObject *notifOverview = root->property("notificationOverviewLayer").value<QObject *>();
+                QObject *peekLayer = root->property("peekingLayer").value<QObject *>();
+                QObject *wallpaper = root->property("wallpaper").value<QObject *>();
+
+                if (appLayer && appWin && topmost == appWin
+                        && isPropTrue(appLayer, "opaque") && !isPropTrue(appLayer, "renderSnapshot")
+                        && !isPropTrue(homeLayer, "active")
+                        && !isPropTrue(launcherLayer, "exposed")
+                        && !isPropTrue(topMenuLayer, "exposed")
+                        && !isPropTrue(lockLayer, "exposed")
+                        && !isPropTrue(dialogLayer, "exposed")
+                        && !isPropTrue(alarmLayer, "exposed")
+                        && !isPropTrue(cameraLayer, "exposed")
+                        && !isPropTrue(shutdownLayer, "exposed")
+                        && !isPropTrue(notifOverview, "exposed")
+                        && (!peekLayer || (isPropTrue(peekLayer, "opaque")
+                            && !isPropTrue(peekLayer, "peeking")
+                            && !isPropTrue(peekLayer, "closing")))
+                        && (!wallpaper || (!isPropTrue(wallpaper, "animating") && !isPropTrue(wallpaper, "transitioning")))) {
+                    if (auto *appItem = qobject_cast<QQuickItem *>(appWin)) {
+                        const QPointF tl = appItem->mapToScene(QPointF(0, 0));
+                        const qreal winOp = appWin->property("windowOpacity").isValid()
+                                ? appWin->property("windowOpacity").toReal() : 1.0;
+                        if (appItem->isVisible() && appItem->opacity() >= 0.999 && winOp >= 0.999
+                                && std::abs(appItem->scale() - 1.0) <= 0.001
+                                && std::abs(appItem->rotation()) <= 0.01
+                                && std::abs(tl.x()) <= 0.5 && std::abs(tl.y()) <= 0.5
+                                && std::abs(appItem->width() - win->width()) <= 1.0
+                                && std::abs(appItem->height() - win->height()) <= 1.0) {
+                            int wlCount = 0;
+                            QQuickItem *surf = nullptr;
+                            bool hasOverlay = false;
+                            const char *overlayName = "";
+                            scanVisibleTree(win->contentItem(), wlCount, surf, hasOverlay, overlayName);
+                            if (!hasOverlay && wlCount == 1 && surf) {
+                                const QPointF s0 = surf->mapToScene(QPointF(0, 0));
+                                const QPointF s1 = surf->mapToScene(QPointF(surf->width(), surf->height()));
+                                if (std::abs(s0.x()) <= 0.5 && std::abs(s0.y()) <= 0.5
+                                        && std::abs(s1.x() - win->width()) <= 1.0
+                                        && std::abs(s1.y() - win->height()) <= 1.0) {
+                                    eligible = true;
+                                    uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(appWin)) * 11400714819323198485ULL;
+                                    if (isPropTrue(appWin, "renderBackground")) key ^= 0x9e3779b97f4a7c15ULL;
+                                    if (wallpaper) {
+                                        if (QObject *amb = wallpaper->property("ambience").value<QObject *>()) {
+                                            const QByteArray u = amb->property("url").toString().toUtf8();
+                                            uint64_t h = 1469598103934665603ULL;
+                                            for (char c : u) h = (h ^ uint8_t(c)) * 1099511628211ULL;
+                                            key ^= h;
+                                        }
+                                    }
+                                    if (key == 0) key = 1;
+                                    bgKey = key;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        api.beginFrame(eligible ? 1 : 0, bgKey, fbW, fbH, fpsUpdate);
+    }
+
+public:
+    DirectScanoutController(QQuickWindow *window, FramerateOverlay *overlay)
+        : QObject(window), win(window), fps(overlay) {
+        win->installEventFilter(this);
+        if (auto *iface = QGuiApplication::platformNativeInterface()) {
+            void *dpy = iface->nativeResourceForIntegration("wl_display");
+            void *surf = iface->nativeResourceForWindow("surface", win);
+            auto &api = directApi();
+            api.resolve();
+            if (api.setWaylandSurface && dpy && surf) api.setWaylandSurface(dpy, surf);
+        }
+        connect(win, &QQuickWindow::beforeSynchronizing, this, [this] { onBeforeSync(); }, Qt::DirectConnection);
+    }
+
+    bool eventFilter(QObject *obj, QEvent *ev) override {
+        if (obj == win && (ev->type() == QEvent::TouchBegin || ev->type() == QEvent::TouchUpdate
+                           || ev->type() == QEvent::MouseButtonPress)) {
+            const int w = win->width();
+            const int h = win->height();
+            bool nearEdge = false;
+            if (ev->type() == QEvent::MouseButtonPress) {
+                const auto p = static_cast<QMouseEvent *>(ev)->pos();
+                nearEdge = (p.x() < 56 || p.x() > w - 56 || p.y() < 80 || p.y() > h - 80);
+            } else {
+                const auto *te = static_cast<QTouchEvent *>(ev);
+                for (const auto &pt : te->touchPoints()) {
+                    const auto p = pt.pos();
+                    if (p.x() < 56 || p.x() > w - 56 || p.y() < 80 || p.y() > h - 80) {
+                        nearEdge = true;
+                        break;
+                    }
+                }
+            }
+            if (nearEdge) {
+                edgeGuardUntilNs.store(monoNs() + 1500000000LL, std::memory_order_relaxed);
+                auto &api = directApi();
+                api.resolve();
+                if (api.forceDisable) api.forceDisable();
+                win->update();
+            }
+        }
+        return false;
     }
 };
 
@@ -571,12 +880,16 @@ class Resources final : public QObject, public QAbstractFileEngineHandler {
     bool compositorMode = false;
 public:
     explicit Resources(const PathMap &map) : paths(map), root(map.root) {
-        // Qt 5.6 defaults QUnifiedTimer to 16 ms (62.5 FPS). Unlock to match 120/144 Hz host displays.
+        // Request higher scheduling priority (best-effort) to favor big cores on big.LITTLE SoCs.
+        setpriority(PRIO_PROCESS, 0, -4);
+        // Qt 5.6 defaults QUnifiedTimer to 16 ms (62.5 FPS). Unlock for basic-loop clients,
+        // and keep real wall-clock timing (consistentTiming=false) so animations never slow down.
         const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
         const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 144000) : 120000;
         const int animIntervalMs = qBound(4, (1000000 / refreshMhz) - 1, 8);
         if (auto *ut = QUnifiedTimer::instance(true)) {
             ut->setTimingInterval(animIntervalMs);
+            ut->setConsistentTiming(false);
         }
         if (qgetenv("WAYLAND_DISPLAY") != "sfos-desktop") {
             compositorMode = true;
@@ -678,7 +991,13 @@ public:
                 comp->sendFrameCallbacks(comp->surfaces());
                 if (auto *dpy = comp->waylandDisplay()) wl_display_flush_clients(dpy);
             }, Qt::QueuedConnection);
-            new FramerateOverlay(window, true);
+            auto *fpsOverlay = new FramerateOverlay(window, true);
+            new DirectScanoutController(window, fpsOverlay);
+            // QSGAnimationDriver sets consistentTiming=true when QSG_FIXED_ANIMATION_STEP=1; clear it
+            // immediately after show so QUnifiedTimer uses QSGAnimationDriver's real wall-clock timer mode.
+            QTimer::singleShot(0, window, [] {
+                if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+            });
             fprintf(stderr, "SFOS_COMPOSITOR_PIPELINE=threaded-120 refresh=%d\n", refreshMhz);
             return false;
         }
@@ -689,6 +1008,9 @@ public:
         // Sailfish Silica apps render transparent over Lipstick's Ambience ApplicationBackground/CoverBackground.
         if (browser || window->color() == QColor(Qt::white)) window->setColor(Qt::transparent);
         new FramerateOverlay(window, false);
+        QTimer::singleShot(0, window, [] {
+            if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+        });
         connect(window, &QQuickWindow::frameSwapped, window, [display] {
             int n = wl_display_flush(display);
             static int reports = 0;

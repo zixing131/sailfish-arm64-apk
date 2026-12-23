@@ -1,3 +1,4 @@
+#include "direct-shm.h"
 #include <QtCore/qcoreapplication.h>
 #include <QtCore/qcoreevent.h>
 #include <QtCore/qobject.h>
@@ -9,7 +10,12 @@
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdint.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +26,21 @@ struct wl_resource;
 struct wl_client;
 struct wl_shm_buffer;
 
+#ifndef GL_RGBA8
+#define GL_RGBA8 0x8058
+#endif
+#ifndef GL_RED
+#define GL_RED 0x1903
+#endif
+#ifndef GL_BLUE
+#define GL_BLUE 0x1905
+#endif
+#ifndef GL_TEXTURE_SWIZZLE_R
+#define GL_TEXTURE_SWIZZLE_R 0x8E42
+#endif
+#ifndef GL_TEXTURE_SWIZZLE_B
+#define GL_TEXTURE_SWIZZLE_B 0x8E44
+#endif
 #ifndef GL_BGRA_EXT
 #define GL_BGRA_EXT 0x80E1
 #endif
@@ -41,8 +62,11 @@ struct wl_shm_buffer;
 
 namespace {
 
+// Lock-free atomic work-stealing memcpy pool (256 KB stripes) so big cores never wait on
+// slow Cortex-A510 efficiency cores on asymmetric big.LITTLE SoCs (e.g. Snapdragon 8 Gen 2).
 struct ParallelPboCopy {
     static constexpr int kWorkers = 3;
+    static constexpr size_t kStripe = 256u * 1024u;
     pthread_t threads[kWorkers]{};
     pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     pthread_cond_t go = PTHREAD_COND_INITIALIZER;
@@ -54,31 +78,30 @@ struct ParallelPboCopy {
     unsigned char *dst = nullptr;
     const unsigned char *src = nullptr;
     size_t totalLen = 0;
+    std::atomic<size_t> cursor{0};
 
-    struct WorkerArg {
-        ParallelPboCopy *self;
-        int id;
-    } args[kWorkers]{};
+    void runStripes(unsigned char *d, const unsigned char *s, size_t total) {
+        for (;;) {
+            const size_t begin = cursor.fetch_add(kStripe, std::memory_order_relaxed);
+            if (begin >= total) break;
+            const size_t len = (total - begin < kStripe) ? (total - begin) : kStripe;
+            std::memcpy(d + begin, s + begin, len);
+        }
+    }
 
     static void *worker(void *arg) {
-        auto *wa = static_cast<WorkerArg *>(arg);
-        ParallelPboCopy *self = wa->self;
-        const int id = wa->id;
+        auto *self = static_cast<ParallelPboCopy *>(arg);
         unsigned int seen = 0;
         pthread_mutex_lock(&self->mu);
         while (!self->stop) {
             while (self->generation == seen && !self->stop) pthread_cond_wait(&self->go, &self->mu);
             if (self->stop) break;
             seen = self->generation;
-            const int nthreads = self->startedCount + 1;
+            unsigned char *d = self->dst;
+            const unsigned char *s = self->src;
             const size_t total = self->totalLen;
-            const size_t chunk = (total / size_t(nthreads)) & ~size_t(63);
-            const size_t begin = chunk * size_t(id + 1);
-            const size_t end = (id + 1 == self->startedCount) ? total : chunk * size_t(id + 2);
-            unsigned char *d = self->dst + begin;
-            const unsigned char *s = self->src + begin;
             pthread_mutex_unlock(&self->mu);
-            if (end > begin) std::memcpy(d, s, end - begin);
+            self->runStripes(d, s, total);
             pthread_mutex_lock(&self->mu);
             if (--self->remaining == 0) pthread_cond_signal(&self->done);
         }
@@ -96,8 +119,7 @@ struct ParallelPboCopy {
         if (!initialized) {
             initialized = true;
             for (int i = 0; i < kWorkers; ++i) {
-                args[i] = {this, i};
-                if (pthread_create(&threads[i], nullptr, worker, &args[i]) == 0)
+                if (pthread_create(&threads[i], nullptr, worker, this) == 0)
                     ++startedCount;
                 else
                     break;
@@ -107,17 +129,16 @@ struct ParallelPboCopy {
             std::memcpy(d, s, n);
             return;
         }
-        const int nthreads = startedCount + 1;
-        const size_t chunk = (n / size_t(nthreads)) & ~size_t(63);
         pthread_mutex_lock(&mu);
         dst = d;
         src = s;
         totalLen = n;
+        cursor.store(0, std::memory_order_relaxed);
         remaining = startedCount;
         ++generation;
         pthread_cond_broadcast(&go);
         pthread_mutex_unlock(&mu);
-        std::memcpy(d, s, chunk);
+        runStripes(d, s, n);
         pthread_mutex_lock(&mu);
         while (remaining > 0) pthread_cond_wait(&done, &mu);
         pthread_mutex_unlock(&mu);
@@ -234,6 +255,99 @@ ParallelPboCopy &pboCopier() {
     return c;
 }
 
+// Fullscreen app Direct Scanout shared state: bypasses Lipstick's Turnip GPU upload + draw +
+// vkCmdCopyImageToBuffer readback when a single fullscreen app is unobstructed, letting Android's
+// native Adreno GLES3 composite (cached static ApplicationBackground + app wl_shm + FPS overlay).
+struct DirectScanout {
+    pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    bool triedInit = false;
+    unsigned char *base = nullptr;
+    size_t mapLen = 0;
+    size_t frameBytes = 0;
+    int screenW = 0;
+    int screenH = 0;
+    DirectHeader *hdr = nullptr;
+    unsigned char *atlasBuf = nullptr;
+
+    std::atomic<bool> eligible{false};
+    std::atomic<bool> bgCaptured{false};
+    std::atomic<uint64_t> curBgKey{0};
+    std::atomic<bool> hasAppFrame{false};
+    std::atomic<int> lastWrittenSlot{-1};
+    std::atomic<bool> needsSyncFromDirect{false};
+    void *wlDisplay = nullptr;
+    void *wlSurface = nullptr;
+
+    bool ensureMapped(int w, int h) {
+        if (base) return w == screenW && h == screenH;
+        pthread_mutex_lock(&mu);
+        if (base) {
+            const bool ok = (w == screenW && h == screenH);
+            pthread_mutex_unlock(&mu);
+            return ok;
+        }
+        if (triedInit || w <= 0 || h <= 0) {
+            pthread_mutex_unlock(&mu);
+            return false;
+        }
+        triedInit = true;
+        const char *path = std::getenv("SFOS_DIRECT_SHM");
+        if (!path || !*path) {
+            pthread_mutex_unlock(&mu);
+            return false;
+        }
+        const size_t expected = directTotalBytes(w, h);
+        const int fd = ::open(path, O_RDWR);
+        if (fd < 0) {
+            pthread_mutex_unlock(&mu);
+            return false;
+        }
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || size_t(st.st_size) < expected) {
+            ::close(fd);
+            pthread_mutex_unlock(&mu);
+            return false;
+        }
+        void *p = ::mmap(nullptr, expected, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        ::close(fd);
+        ::unlink(path);
+        if (p == MAP_FAILED) {
+            pthread_mutex_unlock(&mu);
+            return false;
+        }
+        base = static_cast<unsigned char *>(p);
+        mapLen = expected;
+        screenW = w;
+        screenH = h;
+        frameBytes = size_t(w) * size_t(h) * 4u;
+        hdr = reinterpret_cast<DirectHeader *>(base + frameBytes * 4u);
+        atlasBuf = base + frameBytes * 4u + kDirectHeaderSize;
+        hdr->width.store(uint32_t(w), std::memory_order_relaxed);
+        hdr->height.store(uint32_t(h), std::memory_order_relaxed);
+        hdr->active.store(0, std::memory_order_release);
+        fprintf(stderr, "SFOS_DIRECT_SHM=ready %dx%d bytes=%zu\n", w, h, expected);
+        pthread_mutex_unlock(&mu);
+        return true;
+    }
+
+    unsigned char *appSlotPtr(int slot) const {
+        return base + size_t(slot) * frameBytes;
+    }
+
+    unsigned char *bgSlotPtr() const {
+        return base + 3u * frameBytes;
+    }
+};
+
+DirectScanout &direct() {
+    static DirectScanout d;
+    return d;
+}
+
+static thread_local int g_skipFrame = 0;
+static thread_local int g_pendingPublishSlot = -1;
+static thread_local bool g_pendingFpsOnly = false;
+
 static void (*real_wl_resource_post_event_ptr)() = nullptr;
 
 static void init_real_post_event() {
@@ -314,10 +428,12 @@ struct PoolState {
     QOpenGLContext *ctx = nullptr;
     bool checked = false;
     bool bgraOk = false;
+    bool es3SwizzleOk = false;
     bool pboOk = false;
     void *(*mapBufferRange)(GLenum, GLintptr, GLsizeiptr, GLbitfield) = nullptr;
     GLboolean (*unmapBuffer)(GLenum) = nullptr;
-    GLuint pbos[3] = {0, 0, 0};
+    void (*texStorage2D)(GLenum, GLsizei, GLenum, GLsizei, GLsizei) = nullptr;
+    GLuint pbos[4] = {0, 0, 0, 0};
     int pboIdx = 0;
     size_t pboCap = 0;
     TexSlot entries[4];
@@ -329,8 +445,9 @@ struct PoolState {
         ctx = cur;
         checked = true;
         bgraOk = false;
+        es3SwizzleOk = false;
         pboOk = false;
-        pbos[0] = pbos[1] = pbos[2] = 0;
+        pbos[0] = pbos[1] = pbos[2] = pbos[3] = 0;
         pboCap = 0;
         for (auto &s : entries) { s.tex = 0; s.w = s.h = 0; s.inUse = false; s.dirtyFull = true; s.fullStreak = 0; s.shadow.clear(); }
         const char *exts = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
@@ -339,12 +456,17 @@ struct PoolState {
             eglGetProcAddress("glMapBufferRange"));
         unmapBuffer = reinterpret_cast<GLboolean (*)(GLenum)>(
             eglGetProcAddress("glUnmapBuffer"));
+        texStorage2D = reinterpret_cast<void (*)(GLenum, GLsizei, GLenum, GLsizei, GLsizei)>(
+            eglGetProcAddress("glTexStorage2D"));
         const char *ver = reinterpret_cast<const char *>(glGetString(GL_VERSION));
-        if (mapBufferRange && unmapBuffer && ver && std::strstr(ver, "OpenGL ES 3.")) {
-            glGenBuffers(3, pbos);
-            if (pbos[0] && pbos[1] && pbos[2]) pboOk = true;
+        if (ver && std::strstr(ver, "OpenGL ES 3.")) {
+            es3SwizzleOk = true;
+            if (mapBufferRange && unmapBuffer) {
+                glGenBuffers(4, pbos);
+                if (pbos[0] && pbos[1] && pbos[2] && pbos[3]) pboOk = true;
+            }
         }
-        fprintf(stderr, "SFOS_FASTTEX bgra=%d pbo=%d ring=3 ver=%s\n", int(bgraOk), int(pboOk), ver ? ver : "?");
+        fprintf(stderr, "SFOS_FASTTEX bgra=%d swiz=%d pbo=%d ring=4 ver=%s\n", int(bgraOk), int(es3SwizzleOk), int(pboOk), ver ? ver : "?");
     }
 
     TexSlot *acquire(int w, int h) {
@@ -376,7 +498,16 @@ struct PoolState {
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_BGRA_EXT, w, h, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, nullptr);
+            if (es3SwizzleOk) {
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+                if (texStorage2D)
+                    texStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+                else
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            } else {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_BGRA_EXT, w, h, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, nullptr);
+            }
             s->w = w;
             s->h = h;
             s->dirtyFull = true;
@@ -392,6 +523,47 @@ struct PoolState {
         if (activeCount > 0) --activeCount;
         pthread_mutex_unlock(&mu);
     }
+
+    void uploadBuffer(TexSlot *slot, const unsigned char *src, int w, int h, int first, int rows) {
+        const int stride = w * 4;
+        const size_t offset = size_t(first) * stride;
+        const size_t bytes = size_t(rows) * stride;
+        const GLenum uploadFmt = es3SwizzleOk ? GL_RGBA : GL_BGRA_EXT;
+        bool uploadedViaPbo = false;
+        if (pboOk) {
+            const size_t fullBytes = size_t(stride) * size_t(h);
+            if (pboCap < fullBytes) {
+                for (int b = 0; b < 4; ++b) {
+                    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbos[b]);
+                    glBufferData(GL_PIXEL_UNPACK_BUFFER, GLsizeiptr(fullBytes), nullptr, GL_STREAM_DRAW);
+                    if (void *initMap = mapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, GLsizeiptr(fullBytes),
+                                                       GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT)) {
+                        std::memset(initMap, 0, fullBytes);
+                        unmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+                    }
+                }
+                pboCap = fullBytes;
+            }
+            const GLuint pbo = pbos[pboIdx];
+            pboIdx = (pboIdx + 1) & 3;
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+            void *mapped = mapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, GLsizeiptr(bytes),
+                                          GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+            if (mapped) {
+                pboCopier().copy(mapped, src + offset, bytes);
+                unmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, first, w, rows, uploadFmt, GL_UNSIGNED_BYTE, nullptr);
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                uploadedViaPbo = true;
+            } else {
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            }
+        }
+        if (!uploadedViaPbo) {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, first, w, rows, uploadFmt, GL_UNSIGNED_BYTE, src + offset);
+        }
+        (void)slot;
+    }
 };
 
 PoolState &pool() {
@@ -403,11 +575,15 @@ class FastWaylandTexture final : public QSGTexture {
     QImage pending;
     QSize sz;
     bool alpha;
+    bool bypassed = false;
     TexSlot *slot = nullptr;
 
 public:
     FastWaylandTexture(const QImage &img, bool hasAlpha)
         : pending(img), sz(img.size()), alpha(hasAlpha) {}
+
+    FastWaylandTexture(const QSize &size, bool hasAlpha, bool isBypassed)
+        : sz(size), alpha(hasAlpha), bypassed(isBypassed) {}
 
     ~FastWaylandTexture() override {
         if (slot) pool().release(slot);
@@ -419,6 +595,9 @@ public:
     bool hasMipmaps() const override { return false; }
 
     void bind() override {
+        if (__builtin_expect(g_skipFrame != 0, 0)) {
+            return;
+        }
         auto &p = pool();
         p.initForCurrentContext();
         if (!slot) {
@@ -427,14 +606,60 @@ public:
         }
         glBindTexture(GL_TEXTURE_2D, slot->tex);
         updateBindOptions();
+
+        auto &d = direct();
+        const int w = sz.width();
+        const int h = sz.height();
+        const int stride = w * 4;
+
+        // Seed direct slot 0 on the setup frame so Direct Scanout can engage immediately on the next commit.
+        if (d.base && d.eligible.load(std::memory_order_acquire)
+                && !d.hasAppFrame.load(std::memory_order_relaxed)
+                && !pending.isNull() && w == d.screenW && h == d.screenH) {
+            pboCopier().copy(d.appSlotPtr(0), pending.constBits(), d.frameBytes);
+            d.lastWrittenSlot.store(0, std::memory_order_release);
+            d.hasAppFrame.store(true, std::memory_order_release);
+        }
+
+        // One-time capture of Lipstick's static ApplicationBackground from FBO 0 right before the
+        // alpha-blended fullscreen app quad draws on top of it (zero extra FBO, zero screen flicker).
+        if (d.base && d.eligible.load(std::memory_order_acquire)
+                && !d.bgCaptured.load(std::memory_order_relaxed)
+                && w == d.screenW && h == d.screenH) {
+            GLint curFbo = -1;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &curFbo);
+            if (curFbo == 0) {
+                std::vector<unsigned char> tmp(d.frameBytes);
+                glPixelStorei(GL_PACK_ALIGNMENT, 4);
+                glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, tmp.data());
+                unsigned char *bgDst = d.bgSlotPtr();
+                for (int y = 0; y < h; ++y) {
+                    std::memcpy(bgDst + size_t(y) * stride,
+                                tmp.data() + size_t(h - 1 - y) * stride,
+                                size_t(stride));
+                }
+                d.hdr->bgSeq.fetch_add(1, std::memory_order_release);
+                d.bgCaptured.store(true, std::memory_order_release);
+            }
+        }
+
+        // If exiting Direct Scanout while the app did not submit a fresh frame, sync the latest
+        // direct-scanout pixels back into Lipstick's texture so edge-swipes/overlays never flicker.
+        if (pending.isNull() && (bypassed || d.needsSyncFromDirect.load(std::memory_order_acquire))
+                && d.base && w == d.screenW && h == d.screenH) {
+            const int lastSlot = d.lastWrittenSlot.load(std::memory_order_acquire);
+            if (lastSlot >= 0 && lastSlot < 3) {
+                p.uploadBuffer(slot, d.appSlotPtr(lastSlot), w, h, 0, h);
+                slot->dirtyFull = true;
+                slot->fullStreak = 0;
+                bypassed = false;
+                d.needsSyncFromDirect.store(false, std::memory_order_release);
+            }
+        }
+
         if (!pending.isNull()) {
-            const int w = sz.width();
-            const int h = sz.height();
-            const int stride = w * 4;
             const unsigned char *src = pending.constBits();
             int first = 0, end = h;
-            // During sustained full-screen scrolling/animation, bypass shadow memcmp+memcpy to cut
-            // CPU memory traffic by 65% (12.8 MB instead of 38.4 MB/frame), re-probing every 60 frames.
             const bool bypassShadow = slot->fullStreak >= 2 && (slot->fullStreak % 60) != 0;
             if (!bypassShadow && !slot->dirtyFull && slot->shadow.size() == size_t(stride) * size_t(h)) {
                 unsigned char *sh = slot->shadow.data();
@@ -464,39 +689,13 @@ public:
                         std::memcpy(slot->shadow.data() + offset, src + offset, bytes);
                     slot->dirtyFull = false;
                 }
-                bool uploadedViaPbo = false;
-                if (p.pboOk) {
-                    const size_t fullBytes = size_t(stride) * size_t(h);
-                    if (p.pboCap < fullBytes) {
-                        for (int b = 0; b < 3; ++b) {
-                            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, p.pbos[b]);
-                            glBufferData(GL_PIXEL_UNPACK_BUFFER, GLsizeiptr(fullBytes), nullptr, GL_STREAM_DRAW);
-                        }
-                        p.pboCap = fullBytes;
-                    }
-                    const GLuint pbo = p.pbos[p.pboIdx];
-                    p.pboIdx = (p.pboIdx + 1) % 3;
-                    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
-                    void *mapped = p.mapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, GLsizeiptr(bytes),
-                                                    GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
-                    if (mapped) {
-                        pboCopier().copy(mapped, src + offset, bytes);
-                        p.unmapBuffer(GL_PIXEL_UNPACK_BUFFER);
-                        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, first, w, rows, GL_BGRA_EXT, GL_UNSIGNED_BYTE, nullptr);
-                        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-                        uploadedViaPbo = true;
-                    } else {
-                        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-                    }
-                }
-                if (!uploadedViaPbo) {
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, first, w, rows, GL_BGRA_EXT, GL_UNSIGNED_BYTE, src + offset);
-                }
+                p.uploadBuffer(slot, src, w, h, first, rows);
             } else {
                 slot->fullStreak = 0;
             }
-            // Buffer pixels are now copied into GPU PBO/texture; immediately release wl_buffer
-            // so the app can render frame K+1 without blocking on Lipstick's next frame.
+            if (d.base && w == d.screenW && h == d.screenH) {
+                d.needsSyncFromDirect.store(false, std::memory_order_release);
+            }
             releaseShmBufferEarly(src);
             pending = QImage();
         }
@@ -513,6 +712,158 @@ extern "C" int sfos_check_post_event(wl_resource *res, uint32_t opcode, void **r
 }
 
 extern "C" {
+
+// --- Direct Scanout C ABI (invoked by libsfosdata.so and libangle-wayland.so inside Lipstick) ---
+
+void sfos_direct_begin_frame(int eligible, uint64_t bgKey, int w, int h, int fpsIdleUpdate) {
+    auto &d = direct();
+    if (!d.ensureMapped(w, h)) {
+        g_skipFrame = 0;
+        g_pendingPublishSlot = -1;
+        g_pendingFpsOnly = false;
+        return;
+    }
+    if (!eligible) {
+        if (d.hdr->active.load(std::memory_order_relaxed) != 0) {
+            d.hdr->active.store(0, std::memory_order_release);
+        }
+        d.eligible.store(false, std::memory_order_release);
+        g_skipFrame = 0;
+        g_pendingPublishSlot = -1;
+        g_pendingFpsOnly = false;
+        return;
+    }
+    const uint64_t prevKey = d.curBgKey.load(std::memory_order_relaxed);
+    if (bgKey != prevKey) {
+        d.curBgKey.store(bgKey, std::memory_order_relaxed);
+        d.bgCaptured.store(false, std::memory_order_release);
+        d.hasAppFrame.store(false, std::memory_order_release);
+        if (d.hdr->active.load(std::memory_order_relaxed) != 0) {
+            d.hdr->active.store(0, std::memory_order_release);
+        }
+    }
+    d.eligible.store(true, std::memory_order_release);
+    if (d.bgCaptured.load(std::memory_order_acquire) && d.hasAppFrame.load(std::memory_order_acquire)) {
+        g_skipFrame = 1;
+        g_pendingPublishSlot = -1;
+        g_pendingFpsOnly = (fpsIdleUpdate != 0);
+    } else {
+        g_skipFrame = 0;
+        g_pendingPublishSlot = -1;
+        g_pendingFpsOnly = false;
+    }
+}
+
+void sfos_direct_force_disable(void) {
+    auto &d = direct();
+    d.eligible.store(false, std::memory_order_release);
+    if (d.hdr && d.hdr->active.load(std::memory_order_relaxed) != 0) {
+        d.hdr->active.store(0, std::memory_order_release);
+    }
+}
+
+int sfos_direct_is_skipping_frame(void) {
+    return g_skipFrame;
+}
+
+int sfos_direct_has_frame_work(void) {
+    return (g_pendingPublishSlot >= 0 || g_pendingFpsOnly) ? 1 : 0;
+}
+
+void sfos_direct_set_fps_atlas(const void *rgba, int w, int h, int cellW, int cornerX, int screenW, int screenH) {
+    auto &d = direct();
+    if (!d.ensureMapped(screenW, screenH)) return;
+    const size_t bytes = size_t(w) * size_t(h) * 4u;
+    if (!rgba || w <= 0 || h <= 0 || cellW <= 0 || bytes > kDirectAtlasMaxBytes) return;
+    std::memcpy(d.atlasBuf, rgba, bytes);
+    d.hdr->fpsAtlasW.store(uint32_t(w), std::memory_order_relaxed);
+    d.hdr->fpsAtlasH.store(uint32_t(h), std::memory_order_relaxed);
+    d.hdr->fpsCellW.store(uint32_t(cellW), std::memory_order_relaxed);
+    d.hdr->fpsCornerX.store(uint32_t(cornerX), std::memory_order_relaxed);
+    d.hdr->fpsAtlasSeq.fetch_add(1, std::memory_order_release);
+}
+
+void sfos_direct_update_fps(int mode, int fpsValue, uint32_t lastDtUs, int histPos, const float *histMs, int histLen) {
+    auto &d = direct();
+    if (!d.hdr) return;
+    d.hdr->fpsMode.store(uint32_t(mode), std::memory_order_relaxed);
+    d.hdr->fpsValue.store(uint32_t(fpsValue), std::memory_order_relaxed);
+    d.hdr->fpsLastDtUs.store(lastDtUs, std::memory_order_relaxed);
+    d.hdr->fpsHistPos.store(uint32_t(histPos), std::memory_order_relaxed);
+    if (mode == 2 && histMs && histLen > 0) {
+        const int n = histLen < 120 ? histLen : 120;
+        for (int i = 0; i < n; ++i) {
+            float v = histMs[i] * 10.0f;
+            if (v < 0.0f) v = 0.0f;
+            if (v > 65535.0f) v = 65535.0f;
+            d.hdr->fpsHistTenthsMs[i] = uint32_t(v + 0.5f);
+        }
+    }
+}
+
+void sfos_direct_set_wayland_surface(void *dpy, void *surf) {
+    auto &d = direct();
+    d.wlDisplay = dpy;
+    d.wlSurface = surf;
+}
+
+int sfos_direct_consume_skip_swap(void) {
+    if (!g_skipFrame) return 0;
+    g_skipFrame = 0;
+    auto &d = direct();
+    const int slot = g_pendingPublishSlot;
+    const bool fpsOnly = g_pendingFpsOnly;
+    g_pendingPublishSlot = -1;
+    g_pendingFpsOnly = false;
+    // Commit any pending wl_surface.frame callback from QtWaylandClient without attaching a new buffer
+    // so Lipstick's outer Wayland frame-sync never stalls when Turnip eglSwapBuffers is bypassed.
+    if (d.wlSurface && d.wlDisplay) {
+        static void (*marshal_array)(void *, uint32_t, void *) = nullptr;
+        static int (*dpy_flush)(void *) = nullptr;
+        if (!marshal_array) marshal_array = reinterpret_cast<void (*)(void *, uint32_t, void *)>(dlsym(RTLD_DEFAULT, "wl_proxy_marshal_array"));
+        if (!dpy_flush) dpy_flush = reinterpret_cast<int (*)(void *)>(dlsym(RTLD_DEFAULT, "wl_display_flush"));
+        if (marshal_array) marshal_array(d.wlSurface, 6 /* WL_SURFACE_COMMIT */, nullptr);
+        if (dpy_flush) dpy_flush(d.wlDisplay);
+    }
+    if (!d.hdr) return 1;
+    if (slot >= 0) {
+        d.hdr->appSlot.store(uint32_t(slot), std::memory_order_relaxed);
+        d.hdr->active.store(1, std::memory_order_relaxed);
+        d.hdr->appSeq.fetch_add(1, std::memory_order_release);
+        ssize_t r = ::write(STDERR_FILENO, "SFOS_DIRECT_READY\n", 18);
+        (void)r;
+    } else if (fpsOnly && d.hdr->active.load(std::memory_order_relaxed) == 1) {
+        d.hdr->appSeq.fetch_add(1, std::memory_order_release);
+        ssize_t r = ::write(STDERR_FILENO, "SFOS_DIRECT_READY\n", 18);
+        (void)r;
+    }
+    return 1;
+}
+
+// --- GL draw-call no-op when Direct Scanout bypasses Lipstick's Turnip GPU frame ---
+
+void glClear(GLbitfield mask) {
+    if (__builtin_expect(g_skipFrame != 0, 0)) return;
+    static void (*real_fn)(GLbitfield) = nullptr;
+    if (!real_fn) real_fn = reinterpret_cast<void (*)(GLbitfield)>(dlsym(RTLD_NEXT, "glClear"));
+    if (real_fn) real_fn(mask);
+}
+
+void glDrawArrays(GLenum mode, GLint first, GLsizei count) {
+    if (__builtin_expect(g_skipFrame != 0, 0)) return;
+    static void (*real_fn)(GLenum, GLint, GLsizei) = nullptr;
+    if (!real_fn) real_fn = reinterpret_cast<void (*)(GLenum, GLint, GLsizei)>(dlsym(RTLD_NEXT, "glDrawArrays"));
+    if (real_fn) real_fn(mode, first, count);
+}
+
+void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
+    if (__builtin_expect(g_skipFrame != 0, 0)) return;
+    static void (*real_fn)(GLenum, GLsizei, GLenum, const void *) = nullptr;
+    if (!real_fn) real_fn = reinterpret_cast<void (*)(GLenum, GLsizei, GLenum, const void *)>(dlsym(RTLD_NEXT, "glDrawElements"));
+    if (real_fn) real_fn(mode, count, type, indices);
+}
+
+// --- Wayland wl_shm early release & ARGB format fix ---
 
 wl_shm_buffer *wl_shm_buffer_get(wl_resource *resource) {
     static wl_shm_buffer *(*real_get)(wl_resource *) = nullptr;
@@ -569,8 +920,8 @@ uint32_t wl_shm_buffer_get_format(void *buffer) {
     return fmt == 1 ? 0 : fmt;
 }
 
-// Fast-path Wayland wl_shm surface textures in Lipstick: reuse pooled GL_BGRA_EXT textures
-// with dirty-row glTexSubImage2D/PBO upload, eliminating per-frame CPU BGRA->RGBA swizzle & VkImage churn.
+// Fast-path Wayland wl_shm surface textures in Lipstick: either direct-scanout into shared ring
+// (0.6 ms copy, 0 ms Turnip GPU) or pooled GL_RGBA8+swizzle PBO upload for normal compositing.
 QSGTexture *_ZNK12QQuickWindow22createTextureFromImageERK6QImage(const void *self, const QImage &image) {
     static QSGTexture *(*real_fn)(const void *, const QImage &) = nullptr;
     if (!real_fn)
@@ -580,10 +931,22 @@ QSGTexture *_ZNK12QQuickWindow22createTextureFromImageERK6QImage(const void *sel
     if (image.width() >= 500 && image.height() >= 500
             && image.bytesPerLine() == image.width() * 4
             && (fmt == QImage::Format_ARGB32_Premultiplied || fmt == QImage::Format_ARGB32 || fmt == QImage::Format_RGB32)) {
+        auto &d = direct();
+        if (__builtin_expect(g_skipFrame != 0, 0) && d.base
+                && image.width() == d.screenW && image.height() == d.screenH) {
+            const int prev = d.lastWrittenSlot.load(std::memory_order_relaxed);
+            const int nextSlot = (prev + 1) % 3;
+            pboCopier().copy(d.appSlotPtr(nextSlot), image.constBits(), d.frameBytes);
+            d.lastWrittenSlot.store(nextSlot, std::memory_order_release);
+            d.needsSyncFromDirect.store(true, std::memory_order_release);
+            g_pendingPublishSlot = nextSlot;
+            releaseShmBufferEarly(image.constBits());
+            return new FastWaylandTexture(image.size(), fmt != QImage::Format_RGB32, true);
+        }
         auto &p = pool();
         if (QOpenGLContext::currentContext()) {
             p.initForCurrentContext();
-            if (p.bgraOk)
+            if (p.es3SwizzleOk || p.bgraOk)
                 return new FastWaylandTexture(image, fmt != QImage::Format_RGB32);
         }
     }

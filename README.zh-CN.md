@@ -15,9 +15,9 @@
 - APK 锁定 `minSdkVersion=28` / `targetSdkVersion=28`，支持在普通应用权限下直接加载运行内置与后续安装的 ARM64 旗鱼程序，无需解锁 Bootloader 或获取手机 Root 权限。
 - 私有隔离运行完整的旗鱼基础服务栈：用户/设备双 D-Bus 总线、`dconf`、`timed`（时钟/闹钟）、`profiled`（情景模式）、`ambienced`（氛围引擎）、`ofonod`、`maliit-server`（原生键盘）以及原版 `Lipstick` 桌面合成器。
 
-### 2. Adreno GPU 硬件加速与 70–90+ FPS 高帧率合成
+### 2. Adreno GPU 硬件加速与 120 FPS 全屏直出合成
 - **Turnip Vulkan 硬件渲染**：内置 ANGLE（Wayland EGL）+ Mesa Turnip Vulkan 驱动，启动时通过带缓存的自检程序（`gpucheck`）自动探测本机硬件能力，支持骁龙 8 Elite（Adreno 830）、骁龙 8 Gen 2（Adreno 740）等兼容 Adreno 机型开启硬件加速，其余芯片自动无缝回退至 Mesa `llvmpipe`。
-- **高性能合成与上传管线**：自研 `libsfoscomp.so` BGRA 持久纹理池、脏行增量 PBO 异步上传、并行 Wayland 帧回调与空闲 VSync 休眠机制，桌面交互与原生应用内均可达到 **70–90+ FPS** 的流畅表现。
+- **全屏应用硬件直出（Direct Scanout）与动态刷新率**：自研 `libsfoscomp.so` + Android 原生 Adreno GLES3 两层硬件合成管线，全屏应用无遮挡时完全旁路 Lipstick 端 Turnip 读回开销，搭配 4-PBO 环形队列、256 KB 原子工作窃取并行拷贝、自适应动态刷新率（空闲回落 `1` FPS / 滑动满帧 `120/144` Hz）、真实时钟动画驱动与原生风格 3 位数（`1`–`999`）帧率浮窗，桌面交互与原生应用内均可稳定达到 **120 FPS** 满帧流畅表现。
 - **原版旗鱼视觉体验**：
   - 完整集成官方 `sailfish-fonts` 13 套字体（`SailSansPro-Light/ExtraLight`、简体中文默认回退字体文泉驿正黑 `wqy-zenhei.ttc`、`DejaVu`、`Liberation`、`NotoEmoji`、`Symbola`），并自动扫描挂载第三方应用自带图标字体（如 FontAwesome）；
   - 针对现代高分辨率屏幕校准 DPI 缩放比例，界面布局清晰舒展；
@@ -108,10 +108,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` 会自动读取 [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) 中的 `android:versionName`，并在 `android/.probe-build/` 下按统一格式输出完成 16 KiB 对齐与签名的 APK：
 
-| 构建模式 | 命令行参数 | 输出文件名格式 | 当前版本示例（`0.8.2`） |
+| 构建模式 | 命令行参数 | 输出文件名格式 | 当前版本示例（`0.8.3`） |
 | --- | --- | --- | --- |
-| **Release 发布版** | `--release` | `凤尾鱼_<版本号>_release.apk` | `凤尾鱼_0.8.2_release.apk` |
-| **Debug 调试版** | *（默认）* | `凤尾鱼_<版本号>_debug.apk` | `凤尾鱼_0.8.2_debug.apk` |
+| **Release 发布版** | `--release` | `凤尾鱼_<版本号>_release.apk` | `凤尾鱼_0.8.3_release.apk` |
+| **Debug 调试版** | *（默认）* | `凤尾鱼_<版本号>_debug.apk` | `凤尾鱼_0.8.3_debug.apk` |
 
 - `--release` 模式会关闭 Java 调试符号（`javac -g:none`）、启用 `D8 --release` 优化，并在清单中写入 `android:debuggable="false"`。
 - 如需使用自有正式签名密钥，可追加 `--keystore <密钥路径> --ks-pass <密码参数> --ks-alias <别名>`；默认复用 `android/.probe-build/debug.jks`，方便日常使用 `adb install -r` 保留数据覆盖安装。
@@ -119,7 +119,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### 安装与启动
 
 ```bash
-adb install -r android/.probe-build/凤尾鱼_0.8.2_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.8.3_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```

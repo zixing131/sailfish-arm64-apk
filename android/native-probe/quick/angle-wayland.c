@@ -1,10 +1,13 @@
 // Qt 5.6 passes a wl_display to eglGetDisplay. ANGLE also needs the native window system.
+#define _GNU_SOURCE
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <EGL/eglext_angle.h>
 #include <GLES2/gl2.h>
+#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
 EGLDisplay eglGetDisplay(EGLNativeDisplayType display) {
@@ -21,11 +24,9 @@ EGLBoolean eglSwapInterval(EGLDisplay d, EGLint interval) {
     return setInterval ? setInterval(d, 0) : EGL_TRUE;
 }
 
-#include <time.h>
-
-static long long now_us(clockid_t clk) {
+static long long now_us(void) {
     struct timespec ts;
-    clock_gettime(clk, &ts);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000LL;
 }
 
@@ -39,8 +40,17 @@ static void sleep_us(long long us) {
 
 EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
     static _Thread_local PFNEGLSWAPBUFFERSPROC swap;
+    static _Thread_local int (*consume_direct_skip)(void);
+    static _Thread_local int checked_direct;
     static _Thread_local int reported, init_pace;
     static _Thread_local long long target_us, next_deadline;
+    if (!checked_direct) {
+        checked_direct = 1;
+        consume_direct_skip = (int (*)(void))dlsym(RTLD_DEFAULT, "sfos_direct_consume_skip_swap");
+    }
+    if (consume_direct_skip && consume_direct_skip()) {
+        return EGL_TRUE;
+    }
     if (!swap) swap = (PFNEGLSWAPBUFFERSPROC)eglGetProcAddress("eglSwapBuffers");
     if (!init_pace) {
         init_pace = 1;
@@ -61,14 +71,14 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
     // Pace threaded Wayland clients and Lipstick to the host display refresh rate (120/144 Hz)
     // with ~150 us headroom so Choreographer VSyncs are never missed while eliminating 200+ FPS GPU heat.
     if (target_us > 0) {
-        long long t1 = now_us(CLOCK_MONOTONIC);
+        long long t1 = now_us();
         long long pace_us = target_us > 2000 ? (target_us - 150) : target_us;
         if (!next_deadline || t1 - next_deadline > pace_us * 2) {
             next_deadline = t1 + pace_us;
         } else {
             long long rem = next_deadline - t1;
             if (rem > 200) sleep_us(rem);
-            long long after = now_us(CLOCK_MONOTONIC);
+            long long after = now_us();
             next_deadline += pace_us;
             if (next_deadline < after) next_deadline = after + pace_us;
         }

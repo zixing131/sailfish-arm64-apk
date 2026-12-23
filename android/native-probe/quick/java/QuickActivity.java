@@ -531,6 +531,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     }
 
     private void serve() {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
         try {
             if (!sessionLease.tryAcquire(8, TimeUnit.SECONDS)) {
                 showRetry("上次会话还未退出，请稍后重试");
@@ -574,6 +575,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 float browserDpr = Math.max(1.5f, Math.min(4.0f, screen.canvasWidth / 390f));
                 env.put("SFOS_BROWSER_DPR", String.format(java.util.Locale.ROOT, "%.2f", browserDpr));
                 buffers = QuickRuntime.mapFrames(work, env, screen.canvasWidth, screen.canvasHeight);
+                screen.setDirectBuffers(QuickRuntime.mapDirect(work, env, screen.canvasWidth, screen.canvasHeight));
             }
             if (closing) return;
             if (desktop) {
@@ -587,6 +589,14 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             new Thread(() -> {
                 try (var reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
                     for (String line; (line = reader.readLine()) != null;) {
+                        if (line.equals("SFOS_DIRECT_READY")) {
+                            if (videoForeground()) {
+                                screen.publishDirect();
+                                idleTicks = 0;
+                                wakeVsync();
+                            }
+                            continue;
+                        }
                         if (line.equals("SFOS_FRAME_READY")) {
                             if (videoForeground()) {
                                 touch.signal(true);

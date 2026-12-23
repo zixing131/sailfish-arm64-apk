@@ -17,7 +17,7 @@ if [[ -f $kit/desktop.zip ]]; then
     if [[ -f $kit/lib/libvulkan_freedreno.so ]]; then
         cc=("${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -I"$kit/include" -L"$kit/lib" -Wl,-z,max-page-size=16384)
         "${cc[@]}" -fPIC -shared -Wl,-z,defs,-soname,libEGL.so.1 "$source_dir/angle-wayland.c" \
-            -l:libangle-egl.so -l:libangle-gles.so -o "$kit/lib/libangle-wayland.so"
+            -l:libangle-egl.so -l:libangle-gles.so -ldl -o "$kit/lib/libangle-wayland.so"
         "${cc[@]}" -fPIE -pie "$source_dir/gpucheck.c" -l:libvulkan.so.1 -o "$kit/tools/gpucheck"
     fi
     "${cxx[@]}" -shared -Wl,-z,defs,-soname,libnss_sfos.so.2 "$source_dir/resolver.cpp" -o "$kit/lib/libnss_sfos.so.2"
@@ -63,7 +63,7 @@ if [[ -f $kit/desktop.zip ]]; then
     "${cxx[@]}" -shared -Wl,-z,defs "${paths[@]}" -I"$kit" "$source_dir/assets.cpp" \
         -l:liblipstick-qt5.so.0 -l:libQt5Compositor.so.5 -l:libwayland-server.so.0 \
         -l:libQt5Quick.so.5 -l:libQt5Qml.so.5 -l:libwayland-client.so.0 -l:libQt5Gui.so.5 -l:libQt5Network.so.5 \
-        -l:libmlite5.so.0 -l:libGLESv2.so.2 -l:libQt5Core.so.5 -o "$kit/lib/libsfosdata.so"
+        -l:libmlite5.so.0 -l:libGLESv2.so.2 -l:libQt5Core.so.5 -ldl -o "$kit/lib/libsfosdata.so"
 fi
 session=()
 if [[ -f $kit/lib/dbus-daemon ]]; then

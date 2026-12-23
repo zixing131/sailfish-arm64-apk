@@ -1214,8 +1214,11 @@ Page {
             "import QtQuick 2.0\nimport Nemo.DBus 2.0");
     replace("usr/share/store-client/pages/AppLauncher.qml", "LauncherItem {",
             "LauncherItem {\n"
-            "    DBusInterface { id: sfosOpen; service: 'org.sailfishos.NativeQuick'; path: '/apps'; iface: 'org.sailfishos.NativeQuick' }\n"
+            "    property DBusInterface sfosOpen: DBusInterface { service: 'org.sailfishos.NativeQuick'; path: '/apps'; iface: 'org.sailfishos.NativeQuick' }\n"
             "    function openDirect() { if (filePath.length > 0) sfosOpen.call('Open', [filePath.split('/').pop()]) }");
+    // Load Applications and Accounts tabs asynchronously in Settings so tab switching never stalls the GUI thread.
+    replace("usr/lib64/qt5/qml/com/jolla/settings/SettingsTabItem.qml", "anchors.fill: parent",
+            "anchors.fill: parent\n        asynchronous: type === 'view'");
     replace("usr/share/store-client/pages/AppLauncher.qml", "filePath = files[i]",
             "filePath = '" + dir.absolutePath().toUtf8() + "' + files[i]");
     replace("usr/share/store-client/pages/AppPage.qml", "launcher.launchApplication()", "launcher.openDirect()");
@@ -1456,7 +1459,11 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
     env.insert("LIBGL_DRIVERS_PATH", QDir::currentPath());
     const int cores = qMax(2, QThread::idealThreadCount());
     env.insert("LP_NUM_THREADS", QByteArray::number(desktop ? qBound(4, cores - 2, 6) : qBound(2, cores / 2, 4)));
-    env.insert("QSG_RENDER_LOOP", (desktop && env.value("SFOS_GPU") == "1") ? "threaded" : "basic");
+    const bool gpuThreaded = desktop && env.value("SFOS_GPU") == "1";
+    env.insert("QSG_RENDER_LOOP", gpuThreaded ? "threaded" : "basic");
+    // Keep QSGAnimationDriver permanently in real wall-clock timer mode (libsfosdata.so clears consistentTiming)
+    // so animations and tab transitions always run at exact 1.0x speed across VRR / 60-120 FPS.
+    if (gpuThreaded) env.insert("QSG_FIXED_ANIMATION_STEP", "1");
     if (desktop) env.insert("QT_QPA_UPDATE_IDLE_TIME", "0");
 #else
     env.insert("QT_QPA_PLATFORM", "wayland");
@@ -1515,6 +1522,7 @@ void Session::startWizard() {
 void Session::launch(QProcess &process, const QString &binary) {
     auto env = client.processEnvironment();
     env.remove("LD_PRELOAD");
+    env.remove("SFOS_DIRECT_SHM");
     env.insert("WAYLAND_DISPLAY", "sfos-desktop");
     env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
     const auto dir = QDir::current();
@@ -1578,6 +1586,9 @@ void Session::launch(QProcess &process, const QString &binary) {
     // (keep basic for software llvmpipe apps like sailfish-browser/maliit-server).
     if (env.value("SFOS_GPU") == "1" && binary != "sailfish-browser") {
         env.insert("QSG_RENDER_LOOP", "threaded");
+        env.insert("QSG_FIXED_ANIMATION_STEP", "1");
+    } else {
+        env.remove("QSG_FIXED_ANIMATION_STEP");
     }
     env.insert("QT_IM_MODULE", "Maliit");
     env.insert("MALIIT_SERVER_ADDRESS", address);
