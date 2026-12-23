@@ -17,9 +17,10 @@ By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Way
 
 ### 2. High-FPS Rendering & Adreno GPU Acceleration
 - **Hardware GPU Acceleration**: Bundles ANGLE (Wayland EGL) + Mesa Turnip Vulkan driver with an automatic cached runtime probe (`gpucheck`) that enables hardware Vulkan rendering on supported Adreno SoCs (verified on Snapdragon 8 Elite / Adreno 830 and Snapdragon 8 Gen 2 / Adreno 740) and falls back cleanly to Mesa `llvmpipe` on unsupported GPUs.
-- **Fullscreen App Direct Scanout & 120 FPS Pipeline**: Custom `libsfoscomp.so` + `QuickSurface` hardware 2-layer compositing bypasses Lipstick's Turnip GPU upload/readback when a fullscreen app is unobscured, blending the cached `ApplicationBackground` and app surface directly on Android's native Adreno GLES3 GPU with 4-PBO ring, 256 KB work-stealing `memcpy`, adaptive VRR (`1`–`120/144` Hz), real wall-clock animations, and an authentic 3-digit (`1`–`999`) Sailfish FPS overlay — delivering **locked 120 FPS** across desktop transitions and inside native Sailfish apps.
+- **Fullscreen App Direct Scanout & 120 FPS Pipeline**: Custom `libsfoscomp.so` + `QuickSurface` hardware 2-layer compositing bypasses Lipstick's Turnip GPU upload/readback when a fullscreen app is unobscured, grabbing only Lipstick's isolated `ApplicationBackground` (never stale FBO frames) and blending it with the app surface directly on Android's native Adreno GLES3 GPU with 4-PBO ring, 256 KB work-stealing `memcpy`, Wayland `wl_listener` resource-lifecycle protection (so child crashes never take down Lipstick), adaptive VRR (`1`–`120/144` Hz), real wall-clock animations, and an authentic 3-digit (`1`–`999`) Sailfish FPS overlay — delivering **locked 120 FPS** across desktop transitions and inside native Sailfish apps.
 - **Authentic Sailfish Visuals**:
-  - Full official `sailfish-fonts` stack (`SailSansPro-Light/ExtraLight`, `WenQuanYi Zen Hei` for Simplified Chinese, `DejaVu`, `Liberation`, `NotoEmoji`, `Symbola`) plus automatic discovery of app-bundled icon fonts (such as FontAwesome).
+  - Full official `sailfish-fonts` stack (`SailSansPro-Light/ExtraLight`, `WenQuanYi Zen Hei` for Simplified Chinese, all 8 `Lohit-*` Indic scripts, `Amiri`, `Umpush`, `DejaVu`, `Liberation`, `NotoEmoji`, `Symbola`) plus automatic discovery of app-bundled icon fonts (such as FontAwesome).
+  - Official Sailfish OS default App Grid ordering (Phone, Messages, Browser, Camera, People, Store, Gallery, Settings, …) seeded into `applications.menu` while preserving subsequent user customizations.
   - High-DPI scaling calibrated for modern high-resolution screens.
   - Complete `ambienced` ambience engine with proper alpha inheritance across fullscreen apps and live home covers.
   - Native Lipstick / Silica cutout and rounded-corner adaptation via `/desktop/sailfish/silica/cutouts` and `rounded_corners` dconf keys, plus a dedicated **Display Settings** launcher shortcut (long-press the app icon).
@@ -28,7 +29,7 @@ By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Way
 - **Jolla Account & Jolla Store**: Supports registering and signing in with a Jolla account, browsing, and downloading apps from the official Jolla Store.
 - **Built-in Sailfish Club Repository**: Pre-integrated **Sailfish Club Repo (`harbour-sailfishclub-repo`)** alongside core native Sailfish apps (Settings, Sailfish Browser / Gecko 115 with mobile/desktop UA toggle and FFmpeg 5.1 H.264/AAC HTML5 video support, Gallery, Camera, Clock, People/Contacts, Phone/Messages UI, MeeCalc, Tutorial, Silica Component Gallery).
 - **Unified RPM `Requires` & `Recommends` Resolution, Streaming Large-RPM Unpack & External Link Handoff**: Built-in `rpm` / `rpmdec` (supporting up to 512 MiB CPIO payloads via disk-streaming extraction) and PackageKit stack unify transitive RPM `Requires` (Tag `1049`) and `Recommends` (Tag `5046` / `<rpm:recommends>`, e.g., automatically pulling Moyu IME's 146 MiB Pinyin & English Rime data packs) across **Jolla Store (`InstallPackages`)**, **in-Sailfish local `.rpm` installs (`InstallFiles` via Sailfish Club / FileManager / `pkcon install-local` / `zypper`)**, and the **Android launcher "Local Software → Install Local RPM"** shortcut (live hot-install via PackageKit with zero restart when running, or offline `reqs.txt` persistence with automatic first-launch repair for both ELF and pure QML `noarch` apps, plus RPM version sorting, library/component-only RPMs, and private-subdir `.so` binding). Dependencies are resolved across `apps`, `jolla`, all enabled custom community repos, and `store`, then shared in `_shared-libs` (`pkgs.tsv`) across restarts without duplicate downloads. Also bundles official Sailfish 5.2 **Python 3.11 + `pyotherside` + `python3-dbus` + `python3-gobject` + GLib typelibs** with automatic D-Bus service activation (supporting WunderFTP, Quick Share, Moyu Rime, etc.), plus seamless in-app `Qt.openUrlExternally()` / `xdg-open` handoff to Sailfish Browser and `invoker` cross-app launching.
-- **Localization, Third-Party IMEs & Lockscreen-Free Launch**: Full Simplified Chinese system translations, POSIX path redirection (`libsfosfs.so`), and relative/absolute `file:///usr/` QML import relocation enabling third-party keyboards (e.g., Moyu IME, Souniao Chinese IME). No longer requires an Android lockscreen password/PIN to launch.
+- **Localization, Third-Party IMEs, WebView & Harbour C++ Apps**: Full Simplified Chinese system translations, POSIX path redirection (`libsfosfs.so`, including `SailfishApp::pathTo()` `<cache>/share/` remapping and `statx`), automatic Harbour `/usr/share/<app>/lib` private `.so` binding (e.g., Organic Maps), automatic Mesa/Gecko runtime routing for third-party `Sailfish.WebView` apps (e.g., Scaler), and relative/absolute `file:///usr/` QML import relocation enabling third-party keyboards (e.g., Moyu IME, Souniao Chinese IME). No longer requires an Android lockscreen password/PIN to launch.
 
 ### 4. Built-in SSH, Developer Tools & Virtual Sailfish Rootfs
 - **Login-Free Developer Mode**: Open **Settings → System → Developer tools** without needing a Jolla account to toggle Developer Mode, SSH remote access, and the official Silica FPS overlay.
@@ -108,10 +109,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` automatically reads `android:versionName` from [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) and outputs signed, 16 KiB-aligned APKs into `android/.probe-build/` using a unified naming format:
 
-| Build Mode | Command Flag | Output Filename Format | Example (`0.8.7`) |
+| Build Mode | Command Flag | Output Filename Format | Example (`0.8.8`) |
 | --- | --- | --- | --- |
-| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.8.7_release.apk` |
-| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.8.7_debug.apk` |
+| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.8.8_release.apk` |
+| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.8.8_debug.apk` |
 
 - `--release` compiles Java with `-g:none`, runs D8 with `--release`, and sets `android:debuggable="false"`.
 - Custom signing keystore is supported via `--keystore <path> --ks-pass <pass> --ks-alias <alias>`. Without `--keystore`, the script reuses `android/.probe-build/debug.jks` so incremental upgrades can install in place with `adb install -r`.
@@ -119,7 +120,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### Install & Launch
 
 ```bash
-adb install -r android/.probe-build/凤尾鱼_0.8.7_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.8.8_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```

@@ -20,6 +20,8 @@
 
 static char g_root[PATH_MAX];
 static size_t g_root_len = 0;
+static char g_parent_share[PATH_MAX];
+static size_t g_parent_share_len = 0;
 static int g_root_inited = 0;
 
 static void init_root(void) {
@@ -31,6 +33,17 @@ static void init_root(void) {
         if (len < sizeof(g_root)) {
             memcpy(g_root, env, len + 1);
             g_root_len = len;
+            /* libsailfishapp resolves SailfishApp::pathTo(...) as <dirname(argv[0])>/../share/<app>/...
+             * Since argv[0] is <g_root>/<app>, POSIX callers see <dirname(g_root)>/share/... */
+            const char *slash = strrchr(g_root, '/');
+            if (slash && slash > g_root) {
+                size_t parent_len = (size_t)(slash - g_root);
+                if (parent_len + 6 < sizeof(g_parent_share)) {
+                    memcpy(g_parent_share, g_root, parent_len);
+                    memcpy(g_parent_share + parent_len, "/share", 7);
+                    g_parent_share_len = parent_len + 6;
+                }
+            }
         }
     }
 }
@@ -53,9 +66,15 @@ static int raw_open_ro(const char *path) {
 }
 
 static const char *map_path(const char *path, char *buf, size_t sz) {
-    if (!path || path[0] != '/' || (path[1] != 'u' && path[1] != 'e' && path[1] != 'd')) return path;
+    if (!path || path[0] != '/') return path;
     if (!g_root_inited) init_root();
     if (!g_root_len) return path;
+    if (g_parent_share_len > 0 && strncmp(path, g_parent_share, g_parent_share_len) == 0
+            && (path[g_parent_share_len] == '/' || path[g_parent_share_len] == '\0')) {
+        int n = snprintf(buf, sz, "%s/usr/share%s", g_root, path + g_parent_share_len);
+        return (n > 0 && (size_t)n < sz) ? buf : path;
+    }
+    if (path[1] != 'u' && path[1] != 'e' && path[1] != 'd') return path;
     if (path[1] == 'd') {
         if (strcmp(path, "/dev/shm") == 0) {
             int n = snprintf(buf, sz, "%s/tmp", g_root);
@@ -247,6 +266,14 @@ int fstatat64(int dirfd, const char *path, struct stat64 *st, int flags) {
     if (!real_fn) real_fn = dlsym(RTLD_NEXT, "fstatat64");
     char buf[PATH_MAX];
     return real_fn(dirfd, map_path(path, buf, sizeof(buf)), st, flags);
+}
+
+int statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *stxbuf) {
+    static int (*real_fn)(int, const char *, int, unsigned int, struct statx *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "statx");
+    if (!real_fn) { errno = ENOSYS; return -1; }
+    char buf[PATH_MAX];
+    return real_fn(dirfd, map_path(path, buf, sizeof(buf)), flags, mask, stxbuf);
 }
 
 int __xstat(int ver, const char *path, struct stat *st) {

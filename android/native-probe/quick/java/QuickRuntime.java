@@ -13,6 +13,33 @@ import java.nio.file.Files;
 
 /** Shared setup for the foreground application and the separate windowless boot test. */
 final class QuickRuntime {
+    private static final String[] DEFAULT_LAUNCHER_ORDER = {
+            "voicecall-ui.desktop",
+            "jolla-messages.desktop",
+            "sailfish-browser.desktop",
+            "jolla-camera.desktop",
+            "jolla-contacts.desktop",
+            "store-client.desktop",
+            "jolla-gallery.desktop",
+            "jolla-settings.desktop",
+            "sailfish-tutorial.desktop",
+            "jolla-calendar.desktop",
+            "jolla-email.desktop",
+            "jolla-mediaplayer.desktop",
+            "sailfish-office.desktop",
+            "jolla-notes.desktop",
+            "sailfish-maps.desktop",
+            "jolla-clock.desktop",
+            "jolla-calculator.desktop",
+            "sailfish-weather.desktop",
+            "fingerterm.desktop"
+    };
+
+    private static void symlinkReplace(java.nio.file.Path link, java.nio.file.Path target) throws IOException {
+        Files.deleteIfExists(link);
+        Files.createSymbolicLink(link, target);
+    }
+
     private QuickRuntime() {}
 
     static int keyguard(Context context) {
@@ -203,16 +230,21 @@ final class QuickRuntime {
         var config = new File(work, "fonts.conf");
         var fcCache = new File(work, "fontconfig-cache");
         Files.createDirectories(fcCache.toPath());
+        String scriptFallbacks = "<family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>FontAwesome</family>"
+                + "<family>Lohit Devanagari</family><family>Lohit Bengali</family><family>Lohit Punjabi</family>"
+                + "<family>Lohit Gujarati</family><family>Lohit Tamil</family><family>Lohit Telugu</family>"
+                + "<family>Lohit Kannada</family><family>Lohit Malayalam</family><family>Amiri</family><family>Umpush</family>"
+                + "<family>Symbola</family><family>Noto Emoji</family>";
         String fontXml = "<?xml version=\"1.0\"?>\n<fontconfig>\n"
                 + (desktop
                     ? "  <dir>" + new File(work, "usr/share/fonts").getPath() + "</dir>\n"
                     : "  <dir>/system/fonts</dir>\n")
                 + "  <cachedir>" + fcCache.getPath() + "</cachedir>\n"
                 + "  <match target=\"font\"><edit name=\"embeddedbitmap\" mode=\"assign\"><bool>false</bool></edit></match>\n"
-                + "  <alias><family>Sail Sans Pro Light</family><accept><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>FontAwesome</family><family>Symbola</family><family>Noto Emoji</family></accept><default><family>sans-serif</family></default></alias>\n"
-                + "  <alias><family>Sail Sans Pro ExtraLight</family><accept><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>FontAwesome</family><family>Symbola</family><family>Noto Emoji</family></accept><default><family>sans-serif</family></default></alias>\n"
-                + "  <alias><family>Sail Sans Pro</family><prefer><family>Sail Sans Pro Light</family><family>Sail Sans Pro ExtraLight</family><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>FontAwesome</family></prefer></alias>\n"
-                + "  <alias><family>sans-serif</family><prefer><family>Sail Sans Pro Light</family><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>Liberation Sans</family><family>FontAwesome</family></prefer></alias>\n"
+                + "  <alias><family>Sail Sans Pro Light</family><accept>" + scriptFallbacks + "</accept><default><family>sans-serif</family></default></alias>\n"
+                + "  <alias><family>Sail Sans Pro ExtraLight</family><accept>" + scriptFallbacks + "</accept><default><family>sans-serif</family></default></alias>\n"
+                + "  <alias><family>Sail Sans Pro</family><prefer><family>Sail Sans Pro Light</family><family>Sail Sans Pro ExtraLight</family>" + scriptFallbacks + "</prefer></alias>\n"
+                + "  <alias><family>sans-serif</family><prefer><family>Sail Sans Pro Light</family><family>Liberation Sans</family>" + scriptFallbacks + "</prefer></alias>\n"
                 + "  <match target=\"pattern\"><test name=\"family\"><string>monospace</string></test><edit name=\"family\" mode=\"prepend\" binding=\"same\"><string>DejaVu Sans Mono</string></edit></match>\n"
                 + "  <alias><family>DejaVu Sans Mono</family><accept><family>WenQuanYi Zen Hei Mono</family><family>WenQuanYi Zen Hei</family></accept></alias>\n"
                 + "</fontconfig>\n";
@@ -299,34 +331,33 @@ final class QuickRuntime {
             Os.chmod(Files.createDirectories(root.resolve("signonui")).toString(), 0700);
             for (String plugin : new String[]{"liboauth2plugin.so", "libpasswordplugin.so"}) {
                 if (Files.exists(root.resolve(plugin), java.nio.file.LinkOption.NOFOLLOW_LINKS))
-                    Files.createSymbolicLink(signonDir.resolve(plugin), root.resolve(plugin));
+                    symlinkReplace(signonDir.resolve(plugin), root.resolve(plugin));
             }
             if (Files.exists(root.resolve("signonpluginwrap"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 var bin = Files.createDirectories(root.resolve("bin"));
-                Files.createSymbolicLink(bin.resolve("signonpluginprocess"), root.resolve("signonpluginwrap"));
+                symlinkReplace(bin.resolve("signonpluginprocess"), root.resolve("signonpluginwrap"));
             }
             if (Files.exists(root.resolve("rpm"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 var bin = Files.createDirectories(root.resolve("bin"));
-                Files.createSymbolicLink(bin.resolve("rpm"), root.resolve("rpm"));
+                symlinkReplace(bin.resolve("rpm"), root.resolve("rpm"));
             }
             if (Files.exists(root.resolve("xdg-open"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 var bin = Files.createDirectories(root.resolve("bin"));
-                Files.createSymbolicLink(bin.resolve("xdg-open"), root.resolve("xdg-open"));
+                symlinkReplace(bin.resolve("xdg-open"), root.resolve("xdg-open"));
             }
             if (Files.exists(root.resolve("libmpris-qt5-qml-plugin.so"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                var mprisDir = Files.createDirectories(root.resolve("usr/lib64/qt5/qml/org/nemomobile/mpris"));
-                var mprisLink = mprisDir.resolve("libmpris-qt5-qml-plugin.so");
-                Files.deleteIfExists(mprisLink);
-                Files.createSymbolicLink(mprisLink, root.resolve("libmpris-qt5-qml-plugin.so"));
+                var mprisDir = root.resolve("usr/lib64/qt5/qml/org/nemomobile/mpris");
+                DesktopFiles.ensureRealDir(root, mprisDir);
+                symlinkReplace(mprisDir.resolve("libmpris-qt5-qml-plugin.so"), root.resolve("libmpris-qt5-qml-plugin.so"));
             }
             if (Files.exists(root.resolve("invoker"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 var bin = Files.createDirectories(root.resolve("bin"));
-                Files.createSymbolicLink(bin.resolve("invoker"), root.resolve("invoker"));
+                symlinkReplace(bin.resolve("invoker"), root.resolve("invoker"));
             }
             if (Files.exists(root.resolve("sfos-su"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 var bin = Files.createDirectories(root.resolve("bin"));
-                Files.createSymbolicLink(bin.resolve("devel-su"), root.resolve("sfos-su"));
-                Files.createSymbolicLink(bin.resolve("su"), root.resolve("sfos-su"));
+                symlinkReplace(bin.resolve("devel-su"), root.resolve("sfos-su"));
+                symlinkReplace(bin.resolve("su"), root.resolve("sfos-su"));
             }
             if (Files.exists(root.resolve("sfos-cli"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 var bin = Files.createDirectories(root.resolve("bin"));
@@ -423,6 +454,56 @@ final class QuickRuntime {
             }
             boolean daily = "org.sailfishos.nativedesktop".equals(context.getPackageName()) && !QuickActivity.deviceChecks;
             var homePath = context.getFilesDir().toPath();
+            {
+                // Populate usr/share/lipstick/lipstick.conf with both canonical /usr/share/applications
+                // and session-scoped work/usr/share/applications keys so Lipstick's LauncherModel fallback matches.
+                var lipstickDir = root.resolve("usr/share/lipstick");
+                DesktopFiles.ensureRealDir(root, lipstickDir);
+                var lipstickConf = lipstickDir.resolve("lipstick.conf");
+                Files.deleteIfExists(lipstickConf);
+                String workIniPrefix = root.toString().replaceFirst("^/+", "").replace('/', '\\');
+                var conf = new StringBuilder("[LauncherOrder]\n");
+                for (int i = 0; i < DEFAULT_LAUNCHER_ORDER.length; i++) {
+                    String f = DEFAULT_LAUNCHER_ORDER[i];
+                    conf.append("usr\\share\\applications\\").append(f).append('=').append(i).append('\n');
+                    conf.append(workIniPrefix).append("\\usr\\share\\applications\\").append(f).append('=').append(i).append('\n');
+                }
+                conf.append("\n[SystemApplications]\nlist = ");
+                String[] sysApps = {
+                        "voicecall-ui.desktop", "jolla-messages.desktop", "sailfish-browser.desktop",
+                        "jolla-camera.desktop", "jolla-contacts.desktop", "store-client.desktop",
+                        "jolla-gallery.desktop", "jolla-settings.desktop", "jolla-clock.desktop",
+                        "sailfish-tutorial.desktop"
+                };
+                for (int i = 0; i < sysApps.length; i++) {
+                    if (i > 0) conf.append(",\\\n");
+                    conf.append("/usr/share/applications/").append(sysApps[i]);
+                }
+                conf.append('\n');
+                Files.write(lipstickConf, conf.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            {
+                // Seed official Sailfish OS launcher order into ~/.config/lipstick/applications.menu on fresh installs
+                // and perform a one-time migration for upgrades from earlier alphabetical layouts, while preserving any
+                // custom icon ordering or folders the user creates afterwards.
+                var menuFile = homePath.resolve(".config/lipstick/applications.menu");
+                var orderMarker = homePath.resolve(".local/share/sailfish-native/launcher-order-v2");
+                boolean needSeed = !Files.isRegularFile(menuFile) || (daily && !Files.isRegularFile(orderMarker));
+                if (needSeed) {
+                    Files.createDirectories(menuFile.getParent());
+                    Files.deleteIfExists(homePath.resolve(".config/nemomobile/lipstick.conf"));
+                    var xml = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Menu>\n    <Name>Applications</Name>\n");
+                    for (String f : DEFAULT_LAUNCHER_ORDER) {
+                        xml.append("    <Filename>").append(f).append("</Filename>\n");
+                    }
+                    xml.append("</Menu>\n");
+                    Files.write(menuFile, xml.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    if (daily) {
+                        Files.createDirectories(orderMarker.getParent());
+                        Files.write(orderMarker, "2\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    }
+                }
+            }
             var rng = new java.security.SecureRandom();
             var machineFile = daily ? homePath.resolve(".local/share/sailfish-native/machine-id") : root.resolve("machine-id.txt");
             if (!Files.isRegularFile(machineFile)) {

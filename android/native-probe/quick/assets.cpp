@@ -21,6 +21,9 @@
 #include <QtQml/qqml.h>
 #include <QtQuick/qquickwindow.h>
 #include <QtQuick/qquickitem.h>
+#include <QtQuick/qquickitemgrabresult.h>
+#include <QtCore/qpointer.h>
+#include <QtCore/qsharedpointer.h>
 #include <QtGui/qpa/qplatformnativeinterface.h>
 #include <QtCore/qtimer.h>
 #include <QtCore/qtranslator.h>
@@ -91,6 +94,8 @@ int parseCornerInsetFromEnv(int width) {
 struct DirectApi {
     void (*beginFrame)(int, uint64_t, int, int, int) = nullptr;
     void (*forceDisable)() = nullptr;
+    void (*setBgRgba)(uint64_t, const void *, int, int) = nullptr;
+    void (*setBgSolid)(uint64_t, uint32_t, int, int) = nullptr;
     int (*isSkippingFrame)() = nullptr;
     int (*hasFrameWork)() = nullptr;
     void (*setFpsAtlas)(const void *, int, int, int, int, int, int) = nullptr;
@@ -103,6 +108,8 @@ struct DirectApi {
         resolved = true;
         beginFrame = reinterpret_cast<void (*)(int, uint64_t, int, int, int)>(dlsym(RTLD_DEFAULT, "sfos_direct_begin_frame"));
         forceDisable = reinterpret_cast<void (*)()>(dlsym(RTLD_DEFAULT, "sfos_direct_force_disable"));
+        setBgRgba = reinterpret_cast<void (*)(uint64_t, const void *, int, int)>(dlsym(RTLD_DEFAULT, "sfos_direct_set_bg_rgba"));
+        setBgSolid = reinterpret_cast<void (*)(uint64_t, uint32_t, int, int)>(dlsym(RTLD_DEFAULT, "sfos_direct_set_bg_solid"));
         isSkippingFrame = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "sfos_direct_is_skipping_frame"));
         hasFrameWork = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "sfos_direct_has_frame_work"));
         setFpsAtlas = reinterpret_cast<void (*)(const void *, int, int, int, int, int, int)>(dlsym(RTLD_DEFAULT, "sfos_direct_set_fps_atlas"));
@@ -574,6 +581,17 @@ class DirectScanoutController final : public QObject {
     QObject *cachedRoot = nullptr;
     bool surfaceBound = false;
     std::atomic<long long> edgeGuardUntilNs{0};
+    std::atomic<uint64_t> grabbedBgKey{0};
+    std::atomic<uint64_t> pendingGrabKey{0};
+
+    struct BgGrabEvent final : QEvent {
+        static constexpr Type EventType = static_cast<Type>(QEvent::User + 41);
+        uint64_t key;
+        QPointer<QQuickItem> item;
+        int w, h;
+        BgGrabEvent(uint64_t k, QQuickItem *it, int width, int height)
+            : QEvent(EventType), key(k), item(it), w(width), h(height) {}
+    };
 
     static long long monoNs() {
         struct timespec ts;
@@ -668,11 +686,14 @@ class DirectScanoutController final : public QObject {
 
         bool eligible = false;
         uint64_t bgKey = 0;
+        bool wantRenderBg = false;
+        QQuickItem *bgGrabTarget = nullptr;
 
         const long long now = monoNs();
         if (now >= edgeGuardUntilNs.load(std::memory_order_relaxed)) {
             QObject *root = findCompositorRoot();
-            if (root && !isPropTrue(root, "deviceIsLocked") && !isPropTrue(root, "floatingScreenshotButtonActive")) {
+            if (root && !isPropTrue(root, "deviceIsLocked") && !isPropTrue(root, "floatingScreenshotButtonActive")
+                    && !isPropTrue(root, "homeVisible")) {
                 QObject *appLayer = root->property("appLayer").value<QObject *>();
                 QObject *topmost = root->property("topmostWindow").value<QObject *>();
                 QObject *appWin = appLayer ? appLayer->property("window").value<QObject *>() : nullptr;
@@ -690,6 +711,10 @@ class DirectScanoutController final : public QObject {
 
                 if (appLayer && appWin && topmost == appWin
                         && isPropTrue(appLayer, "opaque") && !isPropTrue(appLayer, "renderSnapshot")
+                        && !isPropTrue(appLayer, "peekedAt") && !isPropTrue(appLayer, "peekingAtHome")
+                        && !isPropTrue(appLayer, "closingToHome") && !isPropTrue(appLayer, "snapshotInUse")
+                        && appLayer->property("closingWindowId").toInt() == 0
+                        && appLayer->property("pendingWindowId").toInt() == 0
                         && !isPropTrue(homeLayer, "active")
                         && !isPropTrue(launcherLayer, "exposed")
                         && !isPropTrue(topMenuLayer, "exposed")
@@ -724,19 +749,40 @@ class DirectScanoutController final : public QObject {
                                 if (std::abs(s0.x()) <= 0.5 && std::abs(s0.y()) <= 0.5
                                         && std::abs(s1.x() - win->width()) <= 1.0
                                         && std::abs(s1.y() - win->height()) <= 1.0) {
-                                    eligible = true;
-                                    uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(appWin)) * 11400714819323198485ULL;
-                                    if (isPropTrue(appWin, "renderBackground")) key ^= 0x9e3779b97f4a7c15ULL;
-                                    if (wallpaper) {
-                                        if (QObject *amb = wallpaper->property("ambience").value<QObject *>()) {
-                                            const QByteArray u = amb->property("url").toString().toUtf8();
-                                            uint64_t h = 1469598103934665603ULL;
-                                            for (char c : u) h = (h ^ uint8_t(c)) * 1099511628211ULL;
-                                            key ^= h;
+                                    const bool renderBg = isPropTrue(appLayer, "renderBackground")
+                                            || isPropTrue(appWin, "renderBackground");
+                                    QQuickItem *underlay = appLayer->property("underlayItem").value<QQuickItem *>();
+                                    QQuickItem *appBg = nullptr;
+                                    bool bgAnim = false;
+                                    if (renderBg && underlay) {
+                                        for (auto *ch : underlay->childItems()) {
+                                            if (ch && ch->isVisible() && ch->width() > 0 && ch->height() > 0) {
+                                                if (isPropTrue(ch, "animating") || isPropTrue(ch, "overrideAnimating"))
+                                                    bgAnim = true;
+                                                appBg = ch;
+                                                break;
+                                            }
                                         }
                                     }
-                                    if (key == 0) key = 1;
-                                    bgKey = key;
+                                    if (!bgAnim && (!renderBg || appBg)) {
+                                        eligible = true;
+                                        wantRenderBg = renderBg;
+                                        bgGrabTarget = appBg;
+                                        uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(appWin)) * 11400714819323198485ULL;
+                                        if (renderBg) key ^= 0x9e3779b97f4a7c15ULL;
+                                        if (wallpaper) {
+                                            if (QObject *amb = wallpaper->property("ambience").value<QObject *>()) {
+                                                const QByteArray u = (amb->property("url").toString()
+                                                        + "|" + amb->property("colorScheme").toString()
+                                                        + "|" + amb->property("highlightColor").toString()).toUtf8();
+                                                uint64_t h = 1469598103934665603ULL;
+                                                for (char c : u) h = (h ^ uint8_t(c)) * 1099511628211ULL;
+                                                key ^= h;
+                                            }
+                                        }
+                                        if (key == 0) key = 1;
+                                        bgKey = key;
+                                    }
                                 }
                             }
                         }
@@ -745,6 +791,54 @@ class DirectScanoutController final : public QObject {
             }
         }
         api.beginFrame(eligible ? 1 : 0, bgKey, fbW, fbH, fpsUpdate);
+        if (eligible && bgKey != 0 && bgKey != grabbedBgKey.load(std::memory_order_acquire)) {
+            if (!wantRenderBg) {
+                if (api.setBgSolid) {
+                    api.setBgSolid(bgKey, 0xFF000000u, fbW, fbH);
+                    grabbedBgKey.store(bgKey, std::memory_order_release);
+                    pendingGrabKey.store(0, std::memory_order_release);
+                }
+            } else if (bgGrabTarget && bgKey != pendingGrabKey.load(std::memory_order_acquire)) {
+                pendingGrabKey.store(bgKey, std::memory_order_release);
+                QCoreApplication::postEvent(this, new BgGrabEvent(bgKey, bgGrabTarget, fbW, fbH));
+            }
+        }
+    }
+
+    bool event(QEvent *ev) override {
+        if (ev->type() == BgGrabEvent::EventType) {
+            auto *ge = static_cast<BgGrabEvent *>(ev);
+            if (ge->key != pendingGrabKey.load(std::memory_order_acquire) || !ge->item || !ge->item->isVisible()) {
+                if (ge->key == pendingGrabKey.load(std::memory_order_acquire))
+                    pendingGrabKey.store(0, std::memory_order_release);
+                return true;
+            }
+            auto res = ge->item->grabToImage(QSize(ge->w, ge->h));
+            if (!res) {
+                pendingGrabKey.store(0, std::memory_order_release);
+                return true;
+            }
+            const uint64_t key = ge->key;
+            const int w = ge->w, h = ge->h;
+            connect(res.data(), &QQuickItemGrabResult::ready, this, [this, res, key, w, h]() {
+                QImage img = res->image();
+                if (!img.isNull()) {
+                    if (img.width() != w || img.height() != h)
+                        img = img.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    img = img.convertToFormat(QImage::Format_RGBA8888);
+                    auto &api = directApi();
+                    api.resolve();
+                    if (api.setBgRgba && img.bytesPerLine() == w * 4) {
+                        api.setBgRgba(key, img.constBits(), w, h);
+                        grabbedBgKey.store(key, std::memory_order_release);
+                    }
+                }
+                if (pendingGrabKey.load(std::memory_order_acquire) == key)
+                    pendingGrabKey.store(0, std::memory_order_release);
+            });
+            return true;
+        }
+        return QObject::event(ev);
     }
 
 public:

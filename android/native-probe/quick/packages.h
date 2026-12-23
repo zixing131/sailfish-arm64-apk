@@ -1366,6 +1366,15 @@ class InstalledApps final : public QDBusVirtualObject {
                         continue;
                     QFile::remove(dst);
                     ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
+                    // Harbour convention: expose private shared libs under usr/share/<app>/lib/*.so* in local-libs/<appId>.
+                    if (rel.contains("/lib/") && QFileInfo(src).fileName().contains(".so")) {
+                        const QString appLibDir = work + "/local-libs/" + appId;
+                        QDir().mkpath(appLibDir);
+                        if (!QFileInfo(src).isSymLink()) ::chmod(src.toUtf8().constData(), 0755);
+                        const QString libDst = appLibDir + "/" + QFileInfo(src).fileName();
+                        QFile::remove(libDst);
+                        ::symlink(src.toUtf8().constData(), libDst.toUtf8().constData());
+                    }
                 }
             }
         }

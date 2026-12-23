@@ -1733,13 +1733,40 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("AG_SERVICE_TYPES", dir.absoluteFilePath("usr/share/accounts/service_types"));
         env.insert("QT_LOGGING_RULES", "org.sailfishos.store.*=true;qt.network.ssl.*=true");
     }
-    if (binary == "sailfish-browser") {
-        // Gecko 115 crashes while opening its separate web surface with the ANGLE Wayland backend.
+    auto usesWebView = [&dir](const QString &app) -> bool {
+        if (app == "sailfish-browser" || app == "jolla-email") return true;
+        const QString reqPath = QDir::homePath() + "/local-apps/" + app + "/reqs.txt";
+        QFile rf(reqPath);
+        if (rf.open(QIODevice::ReadOnly)) {
+            const QByteArray reqs = rf.readAll();
+            if (reqs.contains("webview") || reqs.contains("embedlite")
+                    || reqs.contains("libqt5embedwidget") || reqs.contains("libxul")
+                    || reqs.contains("qtmozembed")) return true;
+        }
+        const QString qmlDir = dir.absoluteFilePath("usr/share/" + app + "/qml");
+        if (QDir(qmlDir).exists()) {
+            QDirIterator it(qmlDir, {"*.qml"}, QDir::Files, QDirIterator::Subdirectories);
+            int scanned = 0;
+            while (it.hasNext() && scanned++ < 64) {
+                QFile qf(it.next());
+                if (qf.open(QIODevice::ReadOnly)) {
+                    const QByteArray head = qf.read(4096);
+                    if (head.contains("Sailfish.WebView") || head.contains("Qt5Mozilla")
+                            || head.contains("Sailfish.WebEngine") || head.contains("WebView {"))
+                        return true;
+                }
+            }
+        }
+        return false;
+    };
+    const bool webApp = usesWebView(binary);
+    env.insert("GRE_HOME", dir.absolutePath());
+    env.insert("MOZILLA_FIVE_HOME", dir.absolutePath());
+    env.insert("XRE_LIBXPCOM_PATH", dir.absoluteFilePath("libxul.so"));
+    if (webApp) {
+        // Gecko 115 / Sailfish.WebView crashes while opening its separate web surface with ANGLE Wayland backend.
         useMesa(env);
-        env.insert("GRE_HOME", dir.absolutePath());
-        env.insert("MOZILLA_FIVE_HOME", dir.absolutePath());
-        env.insert("XRE_LIBXPCOM_PATH", dir.absoluteFilePath("libxul.so"));
-        if (dir.exists("networkcheck")) {
+        if (binary == "sailfish-browser" && dir.exists("networkcheck")) {
             if (!dir.mkpath("browser-test")) return;
             const auto root = dir.absoluteFilePath("browser-test");
             env.insert("HOME", root);
@@ -1752,13 +1779,17 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("HOME", dir.absoluteFilePath("gallery-test"));
     if (dir.exists("local-libs/" + binary))
         env.insert("LD_LIBRARY_PATH", env.value("LD_LIBRARY_PATH") + ":" + dir.absoluteFilePath("local-libs/" + binary));
+    if (dir.exists("usr/share/" + binary + "/lib"))
+        env.insert("LD_LIBRARY_PATH", env.value("LD_LIBRARY_PATH") + ":" + dir.absoluteFilePath("usr/share/" + binary + "/lib"));
     if (dir.exists("libsfosfs.so") && !env.contains("LD_PRELOAD"))
         env.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
     if (binary == "harbour-musicfox" && dir.exists("usr/libexec/musicfox-daemon"))
         env.insert("MUSICFOX_DAEMON", dir.absoluteFilePath("usr/libexec/musicfox-daemon"));
+    if (binary == "organicmaps" && dir.exists("usr/share/organicmaps/data"))
+        env.insert("MWM_RESOURCES_DIR", dir.absoluteFilePath("usr/share/organicmaps/data"));
     // Allow Sailfish GPU apps to run QML + Turnip Vulkan rendering in parallel on threaded render loop
-    // (keep basic for software llvmpipe apps like sailfish-browser/maliit-server).
-    if (env.value("SFOS_GPU") == "1" && binary != "sailfish-browser") {
+    // (keep basic for software llvmpipe apps like sailfish-browser/WebView/maliit-server).
+    if (env.value("SFOS_GPU") == "1" && !webApp) {
         env.insert("QSG_RENDER_LOOP", "threaded");
         env.insert("QSG_FIXED_ANIMATION_STEP", "1");
     } else {

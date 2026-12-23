@@ -26,6 +26,16 @@ struct wl_resource;
 struct wl_client;
 struct wl_shm_buffer;
 
+struct WlList {
+    WlList *prev = nullptr;
+    WlList *next = nullptr;
+};
+
+struct WlListener {
+    WlList link;
+    void (*notify)(WlListener *listener, void *data) = nullptr;
+};
+
 #ifndef GL_RGBA8
 #define GL_RGBA8 0x8058
 #endif
@@ -150,6 +160,8 @@ struct ShmReleaseEntry {
     wl_resource *res = nullptr;
     bool earlyReleased = false;
     bool pendingRelease = false;
+    bool listenerAttached = false;
+    WlListener destroyListener{};
 };
 
 struct ShmReleaseTracker {
@@ -157,33 +169,81 @@ struct ShmReleaseTracker {
     ShmReleaseEntry entries[32];
     int nextSlot = 0;
 
+    static void unlinkListenerLocked(ShmReleaseEntry &e) {
+        if (!e.listenerAttached) return;
+        if (e.destroyListener.link.prev) e.destroyListener.link.prev->next = e.destroyListener.link.next;
+        if (e.destroyListener.link.next) e.destroyListener.link.next->prev = e.destroyListener.link.prev;
+        e.destroyListener.link.prev = nullptr;
+        e.destroyListener.link.next = nullptr;
+        e.listenerAttached = false;
+    }
+
+    static void clearEntryLocked(ShmReleaseEntry &e) {
+        unlinkListenerLocked(e);
+        e.data = nullptr;
+        e.res = nullptr;
+        e.earlyReleased = false;
+        e.pendingRelease = false;
+    }
+
+    static void onResourceDestroyed(WlListener *listener, void * /*data*/);
+
+    static void attachListenerLocked(ShmReleaseEntry &e, wl_resource *res) {
+        static void (*add_destroy)(wl_resource *, WlListener *) = nullptr;
+        if (!add_destroy) {
+            add_destroy = reinterpret_cast<void (*)(wl_resource *, WlListener *)>(
+                dlsym(RTLD_NEXT, "wl_resource_add_destroy_listener"));
+        }
+        if (add_destroy && res) {
+            e.destroyListener.link.prev = nullptr;
+            e.destroyListener.link.next = nullptr;
+            e.destroyListener.notify = &ShmReleaseTracker::onResourceDestroyed;
+            add_destroy(res, &e.destroyListener);
+            e.listenerAttached = true;
+        }
+    }
+
+    // Must be called on the Wayland/GUI thread.
     void track(wl_resource *res, const void *data) {
         if (!res || !data) return;
         pthread_mutex_lock(&mu);
         for (auto &e : entries) {
-            if (e.res == res || e.data == data) {
-                e.res = res;
+            if (e.res == res) {
                 e.data = data;
                 e.earlyReleased = false;
                 e.pendingRelease = false;
                 pthread_mutex_unlock(&mu);
                 return;
             }
+            if (e.data == data) {
+                clearEntryLocked(e);
+                e.res = res;
+                e.data = data;
+                attachListenerLocked(e, res);
+                pthread_mutex_unlock(&mu);
+                return;
+            }
         }
-        entries[nextSlot] = {data, res, false, false};
+        auto &slot = entries[nextSlot];
+        clearEntryLocked(slot);
+        slot.res = res;
+        slot.data = data;
+        attachListenerLocked(slot, res);
         nextSlot = (nextSlot + 1) & 31;
         pthread_mutex_unlock(&mu);
     }
 
+    // Must be called on the Wayland/GUI thread.
     void untrack(wl_resource *res) {
         if (!res) return;
         pthread_mutex_lock(&mu);
         for (auto &e : entries) {
-            if (e.res == res) e = {};
+            if (e.res == res) clearEntryLocked(e);
         }
         pthread_mutex_unlock(&mu);
     }
 
+    // Must be called on the Wayland/GUI thread.
     bool consumeEarlyRelease(wl_resource *res) {
         if (!res) return false;
         bool wasEarly = false;
@@ -191,7 +251,7 @@ struct ShmReleaseTracker {
         for (auto &e : entries) {
             if (e.res == res) {
                 wasEarly = e.earlyReleased;
-                e = {};
+                clearEntryLocked(e);
                 break;
             }
         }
@@ -230,6 +290,7 @@ struct ShmReleaseTracker {
         return marked;
     }
 
+    // Must be called on the Wayland/GUI thread.
     int drainPendingReleases(wl_resource **out, int maxOut) {
         int count = 0;
         pthread_mutex_lock(&mu);
@@ -248,6 +309,18 @@ struct ShmReleaseTracker {
 ShmReleaseTracker &shmTracker() {
     static ShmReleaseTracker t;
     return t;
+}
+
+void ShmReleaseTracker::onResourceDestroyed(WlListener *listener, void *) {
+    auto &t = shmTracker();
+    pthread_mutex_lock(&t.mu);
+    for (auto &e : t.entries) {
+        if (&e.destroyListener == listener) {
+            clearEntryLocked(e);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&t.mu);
 }
 
 ParallelPboCopy &pboCopier() {
@@ -613,34 +686,14 @@ public:
         const int stride = w * 4;
 
         // Seed direct slot 0 on the setup frame so Direct Scanout can engage immediately on the next commit.
+        // Background capture is performed cleanly offscreen by DirectScanoutController via QQuickItem::grabToImage
+        // on ApplicationBackground alone (never glReadPixels on FBO 0, which can capture stale app/home frames).
         if (d.base && d.eligible.load(std::memory_order_acquire)
                 && !d.hasAppFrame.load(std::memory_order_relaxed)
                 && !pending.isNull() && w == d.screenW && h == d.screenH) {
             pboCopier().copy(d.appSlotPtr(0), pending.constBits(), d.frameBytes);
             d.lastWrittenSlot.store(0, std::memory_order_release);
             d.hasAppFrame.store(true, std::memory_order_release);
-        }
-
-        // One-time capture of Lipstick's static ApplicationBackground from FBO 0 right before the
-        // alpha-blended fullscreen app quad draws on top of it (zero extra FBO, zero screen flicker).
-        if (d.base && d.eligible.load(std::memory_order_acquire)
-                && !d.bgCaptured.load(std::memory_order_relaxed)
-                && w == d.screenW && h == d.screenH) {
-            GLint curFbo = -1;
-            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &curFbo);
-            if (curFbo == 0) {
-                std::vector<unsigned char> tmp(d.frameBytes);
-                glPixelStorei(GL_PACK_ALIGNMENT, 4);
-                glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, tmp.data());
-                unsigned char *bgDst = d.bgSlotPtr();
-                for (int y = 0; y < h; ++y) {
-                    std::memcpy(bgDst + size_t(y) * stride,
-                                tmp.data() + size_t(h - 1 - y) * stride,
-                                size_t(stride));
-                }
-                d.hdr->bgSeq.fetch_add(1, std::memory_order_release);
-                d.bgCaptured.store(true, std::memory_order_release);
-            }
         }
 
         // If exiting Direct Scanout while the app did not submit a fresh frame, sync the latest
@@ -760,6 +813,26 @@ void sfos_direct_force_disable(void) {
     if (d.hdr && d.hdr->active.load(std::memory_order_relaxed) != 0) {
         d.hdr->active.store(0, std::memory_order_release);
     }
+}
+
+void sfos_direct_set_bg_rgba(uint64_t bgKey, const void *rgba, int w, int h) {
+    auto &d = direct();
+    if (!rgba || !d.ensureMapped(w, h)) return;
+    if (bgKey == 0 || bgKey != d.curBgKey.load(std::memory_order_acquire)) return;
+    pboCopier().copy(d.bgSlotPtr(), rgba, d.frameBytes);
+    d.hdr->bgSeq.fetch_add(1, std::memory_order_release);
+    d.bgCaptured.store(true, std::memory_order_release);
+}
+
+void sfos_direct_set_bg_solid(uint64_t bgKey, uint32_t rgbaPixel, int w, int h) {
+    auto &d = direct();
+    if (!d.ensureMapped(w, h)) return;
+    if (bgKey == 0 || bgKey != d.curBgKey.load(std::memory_order_acquire)) return;
+    auto *dst = reinterpret_cast<uint32_t *>(d.bgSlotPtr());
+    const size_t pixels = size_t(w) * size_t(h);
+    for (size_t i = 0; i < pixels; ++i) dst[i] = rgbaPixel;
+    d.hdr->bgSeq.fetch_add(1, std::memory_order_release);
+    d.bgCaptured.store(true, std::memory_order_release);
 }
 
 int sfos_direct_is_skipping_frame(void) {

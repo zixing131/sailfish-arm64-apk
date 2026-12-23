@@ -481,6 +481,18 @@ final class DesktopFiles {
                             if (java.io.File.separatorChar == '/') Files.createSymbolicLink(fontDst, src);
                             else Files.copy(src, fontDst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                         }
+                        // Harbour convention: expose private shared libs under usr/share/<app>/lib/*.so* in local-libs/<app>.
+                        String fname = src.getFileName().toString();
+                        if (relUnix.contains("/lib/") && fname.contains(".so")) {
+                            Path dstLib = Files.createDirectories(root.resolve("local-libs").resolve(info.app));
+                            if (!Files.isSymbolicLink(src)) {
+                                try { android.system.Os.chmod(src.toString(), 0755); } catch (Throwable ignored) {}
+                            }
+                            Path libDst = dstLib.resolve(fname);
+                            Files.deleteIfExists(libDst);
+                            if (java.io.File.separatorChar == '/') Files.createSymbolicLink(libDst, src);
+                            else Files.copy(src, libDst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        }
                     }
                 }
             }
