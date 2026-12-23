@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,9 +21,10 @@ static size_t trim_eol(char *s) {
 }
 
 static int read_expected_password(char *buf, size_t cap) {
-    const char *home = getenv("HOME");
+    const char *home = getenv("SFOS_REAL_HOME");
+    if (!home || !home[0]) home = getenv("HOME");
     if (!home || !home[0]) return 0;
-    char path[512];
+    char path[PATH_MAX];
     snprintf(path, sizeof(path), "%s/.local/share/sailfish-native/ssh-password", home);
     FILE *f = fopen(path, "r");
     if (!f) return 0;
@@ -78,11 +80,15 @@ static int prompt_and_verify(void) {
 
 int main(int argc, char **argv) {
     int already_root = getenv("SFOS_ROOT_MODE") && strcmp(getenv("SFOS_ROOT_MODE"), "1") == 0;
+    int login_shell = 0;
     int idx = 1;
     const char *cmd = NULL;
 
     while (idx < argc) {
-        if (strcmp(argv[idx], "-p") == 0 || strcmp(argv[idx], "-") == 0 || strcmp(argv[idx], "-l") == 0) {
+        if (strcmp(argv[idx], "-p") == 0) {
+            idx++;
+        } else if (strcmp(argv[idx], "-") == 0 || strcmp(argv[idx], "-l") == 0) {
+            login_shell = 1;
             idx++;
         } else if (strcmp(argv[idx], "-c") == 0 && idx + 1 < argc) {
             cmd = argv[idx + 1];
@@ -103,37 +109,43 @@ int main(int argc, char **argv) {
     setenv("USER", "root", 1);
     setenv("LOGNAME", "root", 1);
     setenv("SFOS_ROOT_MODE", "1", 1);
-    setenv("PS1", "[root@SailfishNative \\W]# ", 1);
-    const char *rt = getenv("SFOS_RUNTIME");
-    if (rt && rt[0]) {
-        const char *oldpath = getenv("PATH");
-        char rootbin[512];
-        snprintf(rootbin, sizeof(rootbin), "%s/root-bin", rt);
-        if (!oldpath || strstr(oldpath, rootbin) == NULL) {
-            char newpath[1024];
-            snprintf(newpath, sizeof(newpath), "%s:%s", rootbin, oldpath ? oldpath : "/system/bin:/vendor/bin");
-            setenv("PATH", newpath, 1);
+    setenv("PS1", "[root@SailfishOS \\w]# ", 1);
+    if (login_shell) {
+        setenv("HOME", "/root", 1);
+        const char *rt = getenv("SFOS_RUNTIME");
+        if (rt && rt[0]) {
+            char rhome[PATH_MAX];
+            snprintf(rhome, sizeof(rhome), "%s/rootfs/root", rt);
+            (void)chdir(rhome);
         }
-        setenv("SFOS_ROOT", rt, 1);
     }
 
+    const char *rt = getenv("SFOS_RUNTIME");
+    char sfos_sh[PATH_MAX];
     const char *shell = "/system/bin/sh";
+    if (rt && rt[0]) {
+        snprintf(sfos_sh, sizeof(sfos_sh), "%s/sfos-sh", rt);
+        if (access(sfos_sh, X_OK) == 0) shell = sfos_sh;
+    }
+
     if (cmd) {
         char *args[] = { (char *)"sh", (char *)"-c", (char *)cmd, NULL };
         execv(shell, args);
     } else if (idx < argc) {
-        char **args = calloc((size_t)(argc - idx + 1), sizeof(char *));
-        if (!args) return 1;
-        for (int i = idx; i < argc; ++i) args[i - idx] = argv[i];
-        execvp(args[0], args);
-        /* Fallback via shell if not directly executable */
         size_t total = 1;
-        for (int i = idx; i < argc; ++i) total += strlen(argv[i]) + 1;
+        for (int i = idx; i < argc; ++i) total += strlen(argv[i]) * 2 + 4;
         char *joined = calloc(total, 1);
         if (joined) {
             for (int i = idx; i < argc; ++i) {
                 if (i > idx) strcat(joined, " ");
-                strcat(joined, argv[i]);
+                /* Quote args safely if they contain spaces */
+                if (strchr(argv[i], ' ') || strchr(argv[i], '\t')) {
+                    strcat(joined, "'");
+                    strcat(joined, argv[i]);
+                    strcat(joined, "'");
+                } else {
+                    strcat(joined, argv[i]);
+                }
             }
             char *shargs[] = { (char *)"sh", (char *)"-c", joined, NULL };
             execv(shell, shargs);

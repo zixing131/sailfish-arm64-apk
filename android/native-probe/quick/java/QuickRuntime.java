@@ -314,22 +314,75 @@ final class QuickRuntime {
                 Files.createSymbolicLink(bin.resolve("devel-su"), root.resolve("sfos-su"));
                 Files.createSymbolicLink(bin.resolve("su"), root.resolve("sfos-su"));
             }
+            if (Files.exists(root.resolve("busybox"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                var bin = Files.createDirectories(root.resolve("bin"));
+                var bb = root.resolve("busybox");
+                String[] applets = {
+                        "busybox", "sh", "ash", "ls", "cat", "grep", "egrep", "fgrep", "sed", "find",
+                        "vi", "tar", "gzip", "gunzip", "zcat", "cp", "mv", "rm", "mkdir", "rmdir",
+                        "chmod", "chown", "ln", "pwd", "id", "whoami", "uname", "env", "head", "tail",
+                        "wc", "du", "df", "kill", "killall", "sleep", "which", "clear", "more", "cut",
+                        "sort", "uniq", "tr", "xargs", "touch", "date", "stat", "readlink", "realpath",
+                        "basename", "dirname", "echo", "printf", "test", "true", "false", "md5sum",
+                        "sha256sum", "ps", "top", "free", "uptime", "dmesg", "ping", "netstat",
+                        "ifconfig", "ip", "hostname", "tee", "diff", "seq", "yes", "expr", "mktemp",
+                        "strings", "hexdump", "od", "dd", "sync", "chroot"
+                };
+                for (String applet : applets) {
+                    var link = bin.resolve(applet);
+                    if (!Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                        Files.createSymbolicLink(link, bb);
+                }
+            }
             {
                 var bin = Files.createDirectories(root.resolve("bin"));
-                var rootBin = Files.createDirectories(root.resolve("root-bin"));
-                String rt = root.toAbsolutePath().toString();
-                String ld = rt + "/ld-linux-aarch64.so.1";
-                var scripts = new java.util.LinkedHashMap<java.nio.file.Path, String>();
-                scripts.put(bin.resolve("dconf"), "#!/system/bin/sh\nexec \"" + ld + "\" --inhibit-cache \"" + rt + "/dconf-cli\" \"$@\"\n");
-                scripts.put(rootBin.resolve("whoami"), "#!/system/bin/sh\necho root\n");
-                scripts.put(rootBin.resolve("id"), "#!/system/bin/sh\nif [ \"$1\" = \"-u\" ]; then echo 0; elif [ \"$1\" = \"-un\" ]; then echo root; elif [ \"$1\" = \"-g\" ]; then echo 0; elif [ \"$1\" = \"-gn\" ]; then echo root; else echo \"uid=0(root) gid=0(root) groups=0(root)\"; fi\n");
-                scripts.put(rootBin.resolve("dconf"), "#!/system/bin/sh\nexec \"" + ld + "\" --inhibit-cache \"" + rt + "/dconf-cli\" \"$@\"\n");
-                scripts.put(rootBin.resolve("sfos-exec"), "#!/system/bin/sh\nif [ $# -lt 1 ]; then echo 'Usage: sfos-exec <binary> [args...]' >&2; exit 2; fi\nBIN=\"$1\"; shift\nif [ ! -e \"$BIN\" ] && [ -e \"" + rt + "/$BIN\" ]; then BIN=\"" + rt + "/$BIN\"; fi\nLD_PRELOAD=\"" + rt + "/libsfosfs.so:" + rt + "/libsfosroot.so\" exec \"" + ld + "\" --inhibit-cache \"$BIN\" \"$@\"\n");
-                for (var entry : scripts.entrySet()) {
-                    Files.deleteIfExists(entry.getKey());
-                    Files.write(entry.getKey(), entry.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    Os.chmod(entry.getKey().toString(), 0755);
+                if (Files.exists(root.resolve("dconf-cli"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    var dconfLink = bin.resolve("dconf");
+                    Files.deleteIfExists(dconfLink);
+                    Files.createSymbolicLink(dconfLink, root.resolve("dconf-cli"));
                 }
+                // Build a clean Sailfish virtual rootfs for SSH / devel-su (mapped as / by libsfosroot.so).
+                var rootfs = Files.createDirectories(root.resolve("rootfs"));
+                var homeBase = context.getFilesDir().toPath();
+                var rootHome = Files.createDirectories(homeBase.resolve(".local/share/sailfish-native/root-home"));
+                var localApps = Files.createDirectories(homeBase.resolve("local-apps"));
+                var varDir = Files.createDirectories(root.resolve("var"));
+                Files.createDirectories(varDir.resolve("log"));
+                Files.createDirectories(varDir.resolve("tmp"));
+                var tmpDir = Files.createDirectories(root.resolve("tmp"));
+                var etcDir = Files.createDirectories(root.resolve("etc"));
+                var usrDir = Files.createDirectories(root.resolve("usr"));
+                var usrBin = usrDir.resolve("bin");
+                if (!Files.exists(usrBin, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    Files.createSymbolicLink(usrBin, bin);
+                var usrSbin = usrDir.resolve("sbin");
+                if (!Files.exists(usrSbin, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    Files.createSymbolicLink(usrSbin, bin);
+                Files.write(etcDir.resolve("passwd"),
+                        ("root:x:0:0:root:/root:/bin/sh\n"
+                                + "defaultuser:x:100000:100000:Default User:/home/defaultuser:/bin/sh\n")
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                Files.write(etcDir.resolve("group"),
+                        ("root:x:0:root\n"
+                                + "defaultuser:x:100000:defaultuser\n")
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                Files.write(etcDir.resolve("hostname"),
+                        "SailfishOS\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                var vHome = Files.createDirectories(rootfs.resolve("home"));
+                Files.createSymbolicLink(vHome.resolve("defaultuser"), homeBase);
+                Files.createSymbolicLink(rootfs.resolve("root"), rootHome);
+                Files.createSymbolicLink(rootfs.resolve("opt"), localApps);
+                Files.createSymbolicLink(rootfs.resolve("bin"), bin);
+                Files.createSymbolicLink(rootfs.resolve("sbin"), bin);
+                Files.createSymbolicLink(rootfs.resolve("etc"), etcDir);
+                Files.createSymbolicLink(rootfs.resolve("usr"), usrDir);
+                Files.createSymbolicLink(rootfs.resolve("lib64"), usrDir.resolve("lib64"));
+                Files.createSymbolicLink(rootfs.resolve("var"), varDir);
+                Files.createSymbolicLink(rootfs.resolve("tmp"), tmpDir);
+                Files.createSymbolicLink(rootfs.resolve("proc"), java.nio.file.Paths.get("/proc"));
+                Files.createSymbolicLink(rootfs.resolve("dev"), java.nio.file.Paths.get("/dev"));
+                Files.createSymbolicLink(rootfs.resolve("sys"), java.nio.file.Paths.get("/sys"));
+                Files.createSymbolicLink(rootfs.resolve("sdcard"), java.nio.file.Paths.get("/sdcard"));
             }
             boolean daily = "org.sailfishos.nativedesktop".equals(context.getPackageName()) && !QuickActivity.deviceChecks;
             var homePath = context.getFilesDir().toPath();
