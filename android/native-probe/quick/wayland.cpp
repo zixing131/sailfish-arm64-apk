@@ -488,6 +488,8 @@ void configureCommands() {
     replace("usr/share/jolla-settings/pages/MainPage.qml", "id: mainPage", "id: mainPage\n"
             "    readonly property var mobileType: Qt.createComponent('" + pages + "mobile/mainpage.qml', Component.Asynchronous)\n"
             "    readonly property var bluetoothType: Qt.createComponent('" + pages + "bluetooth/bluetoothSettings.qml', Component.Asynchronous)");
+    // Expose Sailfish Developer tools (including the built-in Silica framerate display toggle) without Linux group sailfish-system.
+    replace("usr/share/jolla-settings/entries/developermode.json", "    \"required_group\": \"sailfish-system\",\n", "");
     const auto wallpaper = QUrl::fromLocalFile(dir.absoluteFilePath("usr/share/ambience/sailfish5-2/images/ambience_sailfish5-2.jpg")).toEncoded();
     replace(home + "backgrounds/HomeWallpaperLoader.qml", "return Lipstick.compositor.wallpaper.ambience.wallpaperUrl",
             "return String(Lipstick.compositor.wallpaper.ambience.wallpaperUrl) || '" + wallpaper + "'");
