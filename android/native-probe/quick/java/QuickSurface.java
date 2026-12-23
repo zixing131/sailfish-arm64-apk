@@ -3,6 +3,7 @@ package org.sailfishos.nativequick;
 import android.content.Context;
 import android.graphics.RectF;
 import android.opengl.GLSurfaceView;
+import android.os.SystemClock;
 import android.util.Log;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -22,6 +23,11 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     private final int[] pbos = new int[3];
     private int pboIndex, pboCapacity;
     private volatile float targetRefreshHz = 120f;
+    private volatile boolean touchActive, highRateApplied;
+    private volatile long boostUntilMs;
+    private long frameBurstStartMs;
+    private int frameBurstCount;
+    private final Runnable releaseHighRateTask = this::checkReleaseRefreshRate;
     private int textureHeight, packing, uploadType, skipTop, skipBottom;
     private final long[] intervals = new long[600];
     private long last, draws, queued;
@@ -51,30 +57,70 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         if (hz >= 60f) targetRefreshHz = hz;
     }
 
-    private void applySurfaceFrameRate() {
+    /** Boost immediately on touch/scroll/fling, then release back to OS dynamic VRR when idle. */
+    void onTouchActivity(boolean active) {
+        touchActive = active;
+        long now = SystemClock.uptimeMillis();
+        if (active) {
+            boostUntilMs = now + 2000L;
+            removeCallbacks(releaseHighRateTask);
+            if (!highRateApplied) applySurfaceFrameRate(true);
+        } else {
+            boostUntilMs = Math.max(boostUntilMs, now + 2000L);
+            removeCallbacks(releaseHighRateTask);
+            postDelayed(releaseHighRateTask, 2050L);
+        }
+    }
+
+    private void checkReleaseRefreshRate() {
+        if (touchActive) return;
+        long rem = boostUntilMs - SystemClock.uptimeMillis();
+        if (rem > 20L) {
+            postDelayed(releaseHighRateTask, rem + 20L);
+            return;
+        }
+        applySurfaceFrameRate(false);
+    }
+
+    private void applySurfaceFrameRate(boolean highRate) {
         if (android.os.Build.VERSION.SDK_INT < 30) return;
         var holder = getHolder();
         if (holder == null) return;
         var surface = holder.getSurface();
         if (surface == null || !surface.isValid()) return;
         try {
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                surface.setFrameRate(targetRefreshHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                        android.view.Surface.CHANGE_FRAME_RATE_ALWAYS);
+            if (highRate) {
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    surface.setFrameRate(targetRefreshHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                            android.view.Surface.CHANGE_FRAME_RATE_ALWAYS);
+                } else {
+                    surface.setFrameRate(targetRefreshHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+                }
             } else {
-                surface.setFrameRate(targetRefreshHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    surface.setFrameRate(0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                            android.view.Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+                } else {
+                    surface.setFrameRate(0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+                }
             }
+            highRateApplied = highRate;
         } catch (Throwable ignored) { }
     }
 
     @Override public void surfaceCreated(android.view.SurfaceHolder holder) {
         super.surfaceCreated(holder);
-        applySurfaceFrameRate();
+        highRateApplied = false;
+        // Brief boost during startup/resume animations, then seamlessly settle to dynamic VRR.
+        boostUntilMs = SystemClock.uptimeMillis() + 2000L;
+        applySurfaceFrameRate(true);
+        removeCallbacks(releaseHighRateTask);
+        postDelayed(releaseHighRateTask, 2050L);
     }
 
     @Override public void surfaceChanged(android.view.SurfaceHolder holder, int format, int w, int h) {
         super.surfaceChanged(holder, format, w, h);
-        applySurfaceFrameRate();
+        applySurfaceFrameRate(highRateApplied);
     }
 
     void publish(QuickFrame frame) {
@@ -91,6 +137,24 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     }
 
     void publishDesktop(ByteBuffer pixels, int message) {
+        // Keep high refresh active during sustained fling deceleration / smooth animations (>= 32 FPS),
+        // without waking 120 Hz on slow idle ticks (clock, cursor blink, 24-30 FPS camera preview).
+        long now = SystemClock.uptimeMillis();
+        if (frameBurstStartMs == 0 || now - frameBurstStartMs > 250L) {
+            frameBurstStartMs = now;
+            frameBurstCount = 1;
+        } else {
+            frameBurstCount++;
+            if (frameBurstCount == 8) {
+                long targetUntil = now + 1200L;
+                post(() -> {
+                    boostUntilMs = Math.max(boostUntilMs, targetUntil);
+                    if (!highRateApplied) applySurfaceFrameRate(true);
+                    removeCallbacks(releaseHighRateTask);
+                    postDelayed(releaseHighRateTask, 1250L);
+                });
+            }
+        }
         // The writer only reuses the previous slot after this lock is released and we send the next request.
         synchronized (current) {
             if (trace != null) queued = System.nanoTime();

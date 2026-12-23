@@ -1482,6 +1482,9 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
 #endif
         // Android already paces the outer compositor and dispatches Wayland callbacks on each display tick.
         env.insert("vblank_mode", "0");
+        // Disable Sailfish Silica's built-in 2-digit (max 99) DeclarativeFrameRate overlay ("0" skips MDConfItem);
+        // libsfosdata.so renders a 3-digit (0-999) VRR-friendly overlay from /desktop/jolla/silica_framerate.
+        env.insert("SILICA_FRAMERATE", "0");
         env.insert("QT_QPA_GENERIC_PLUGINS", "sfosdata");
         env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
         if (QDir::current().exists("libsfoscomp.so")) {

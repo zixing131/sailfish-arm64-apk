@@ -166,7 +166,9 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             getWindow().getDecorView().post(this::applyGestureExclusion);
         }
         applyBars();
-        // Request the highest supported refresh rate (120/144 Hz) and lock displayModeId for LTPO panels.
+        // Grant the highest display mode group as the VRR upper ceiling (0..120/144 Hz) so OEM VRR
+        // does not cap the app at 60 Hz; QuickSurface dynamically votes 120/144 Hz on touch/scroll
+        // and releases to 0 (LTPO/60 Hz power-saving) when idle.
         var display = getDisplay();
         if (desktop && display != null) {
             var current = display.getMode();
@@ -183,11 +185,12 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             }
             if (chosen > 0f) {
                 preferredRefreshMhz = Math.round(chosen * 1000f);
+                screen.setTargetRefreshHz(chosen);
                 var attrs = getWindow().getAttributes();
                 attrs.preferredDisplayModeId = bestMode.getModeId();
                 attrs.preferredRefreshRate = chosen;
                 getWindow().setAttributes(attrs);
-                Log.i(TAG, "SFOS_DISPLAY_MODE id=" + bestMode.getModeId() + " hz=" + chosen);
+                Log.i(TAG, "SFOS_DISPLAY_VRR id=" + bestMode.getModeId() + " max_hz=" + chosen);
             } else {
                 preferredRefreshMhz = Math.round(current.getRefreshRate() * 1000f);
             }
@@ -469,13 +472,17 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         var rect = screen.bounds;
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_CANCEL || rect.isEmpty()) {
+            if (desktop) screen.onTouchActivity(false);
             touch.cancel();
             touch.signal(false);
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN) {
             if (!rect.contains(e.getX(), e.getY())) return false;
-            if (desktop) screen.requestUnbufferedDispatch(e);
+            if (desktop) {
+                screen.requestUnbufferedDispatch(e);
+                screen.onTouchActivity(true);
+            }
             nextMove = 0;
             if (testPackage && !deviceChecks) Log.i(TAG, "SFOS_DOWN=" + e.getEventTime() * 1000000L);
         }
@@ -483,6 +490,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         boolean down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN;
         boolean up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP;
         if (!down && !up && action != MotionEvent.ACTION_MOVE) return false;
+        if (desktop) {
+            if (down || action == MotionEvent.ACTION_MOVE) screen.onTouchActivity(true);
+            else if (action == MotionEvent.ACTION_UP) screen.onTouchActivity(false);
+        }
         for (int i = 0; i < e.getPointerCount(); ++i) {
             int point = e.getPointerId(i);
             touch.set(point, (e.getX(i) - rect.left) / rect.width(), (e.getY(i) - rect.top) / rect.height(), down && point == id);

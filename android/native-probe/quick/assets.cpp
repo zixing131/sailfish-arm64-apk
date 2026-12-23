@@ -1,3 +1,5 @@
+#include <QtCore/qcoreapplication.h>
+#include <QtCore/qcoreevent.h>
 #include <QtCore/qdir.h>
 #include <QtCore/qdiriterator.h>
 #include <QtCore/qfileinfo.h>
@@ -5,8 +7,15 @@
 #include <QtCore/qobject.h>
 #include <QtCore/private/qfsfileengine_p.h>
 #include <QtCore/private/qabstractanimation_p.h>
+#include <QtGui/qfont.h>
+#include <QtGui/qfontmetrics.h>
 #include <QtGui/qgenericplugin.h>
 #include <QtGui/qguiapplication.h>
+#include <QtGui/qimage.h>
+#include <QtGui/qopenglcontext.h>
+#include <QtGui/qopenglfunctions.h>
+#include <QtGui/qopenglshaderprogram.h>
+#include <QtGui/qpainter.h>
 #include <QtGui/qstylehints.h>
 #include <QtGui/qevent.h>
 #include <QtQml/qqml.h>
@@ -23,13 +32,452 @@
 #include <unistd.h>
 #include "network.h"
 #include "pictures.h"
+#include <atomic>
+#include <cmath>
 #include <cstdio>
+#include <ctime>
+#include <mutex>
+#include <vector>
 
 // Public Lipstick QML path API (lipstickqmlpath.h, not part of the Qt SDK).
 class QmlPath {
 public:
     static void prepend(const QString &path);
 };
+
+// Sailfish mlite5 dconf binding (libmlite5.so.0), matching Sailfish Silica's DeclarativeFrameRate.
+class MDConfItem : public QObject {
+    Q_OBJECT
+    void *priv;
+public:
+    explicit MDConfItem(const QString &key, QObject *parent = nullptr);
+    ~MDConfItem() override;
+    QVariant value() const;
+signals:
+    void valueChanged();
+};
+
+namespace {
+
+int parseCornerInsetFromEnv(int width) {
+    const QByteArray raw = qgetenv("SFOS_ROUNDED_CORNERS");
+    int maxR = 0;
+    int cur = 0;
+    bool inNum = false;
+    for (char c : raw) {
+        if (c >= '0' && c <= '9') {
+            cur = cur * 10 + (c - '0');
+            inNum = true;
+        } else {
+            if (inNum && cur > maxR && cur < width / 3) maxR = cur;
+            cur = 0;
+            inNum = false;
+        }
+    }
+    if (inNum && cur > maxR && cur < width / 3) maxR = cur;
+    return qMax(24, maxR > 0 ? (maxR / 2) : (width / 36));
+}
+
+// 3-digit (0-999) VRR-friendly OpenGL framerate overlay replacing Silica's 2-digit (99-capped) counter.
+class FramerateOverlay final : public QObject {
+    QQuickWindow *win;
+    const bool isCompositor;
+    MDConfItem *dconf = nullptr;
+    QTimer idleTimer;
+    std::atomic<int> mode{0};        // 0=off, 1=simple, 2=detailed
+    std::atomic<bool> idleDecay{false};
+    std::atomic<long long> lastArmNs{0};
+
+    // GUI-thread rendered glyph atlas ("0123456789") shared safely with the GL render thread.
+    std::mutex atlasMu;
+    QImage atlasImg;
+    int atlasCellW = 0;
+    int atlasCellH = 0;
+    int atlasForWidth = 0;
+    bool atlasDirty = false;
+
+    // Render-thread-only GL state & timing history.
+    QOpenGLShaderProgram *colorProg = nullptr;
+    QOpenGLShaderProgram *texProg = nullptr;
+    GLuint atlasTex = 0;
+    int texCellW = 0;
+    int texCellH = 0;
+    static constexpr int kRingSize = 256;
+    static constexpr int kHistSize = 120;
+    long long tsRing[kRingSize]{};
+    int tsCount = 0;
+    int tsHead = 0;
+    float histMs[kHistSize]{};
+    int histPos = 0;
+    int displayedFps = 0;
+
+    static long long monoNs() {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    }
+
+    int parseMode(const QByteArray &val) const {
+        if (val == "simple") return 1;
+        if (val == "detailed") return 2;
+        if (isCompositor) {
+            if (val == "simple-compositor") return 1;
+            if (val == "detailed-compositor") return 2;
+        } else {
+            if (val == "simple-application") return 1;
+            if (val == "detailed-application") return 2;
+        }
+        return 0;
+    }
+
+    void buildAtlasOnGuiThread() {
+        const int fbW = qMax(1, int(std::lround(win->width() * win->devicePixelRatio())));
+        if (atlasForWidth == fbW && !atlasImg.isNull()) return;
+        const int fontPx = qBound(26, fbW / 26, 62);
+        QFont font(QStringLiteral("Sail Sans Pro Light"));
+        font.setPixelSize(fontPx);
+        const QFontMetrics fm(font);
+        int cw = 0;
+        for (int d = 0; d < 10; ++d) cw = qMax(cw, fm.width(QChar('0' + d)));
+        cw += 6;
+        const int ch = fm.height() + 4;
+        QImage img(cw * 10, ch, QImage::Format_RGBA8888);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::TextAntialiasing, true);
+        p.setFont(font);
+        p.setPen(Qt::white);
+        for (int d = 0; d < 10; ++d) {
+            p.drawText(QRect(d * cw, 0, cw, ch), Qt::AlignCenter, QString(QChar('0' + d)));
+        }
+        p.end();
+        std::lock_guard<std::mutex> lk(atlasMu);
+        atlasImg = img;
+        atlasCellW = cw;
+        atlasCellH = ch;
+        atlasForWidth = fbW;
+        atlasDirty = true;
+    }
+
+    void updateConfig() {
+        const QByteArray val = dconf ? dconf->value().toByteArray().trimmed() : QByteArray();
+        const int m = parseMode(val);
+        mode.store(m, std::memory_order_relaxed);
+        if (m != 0) buildAtlasOnGuiThread();
+        else idleTimer.stop();
+        win->update();
+    }
+
+    bool ensureShaders() {
+        if (colorProg && texProg) return true;
+        if (!colorProg) {
+            colorProg = new QOpenGLShaderProgram();
+            const bool ok =
+                colorProg->addShaderFromSourceCode(QOpenGLShader::Vertex,
+                    "attribute vec2 aPos;\n"
+                    "attribute vec4 aCol;\n"
+                    "varying vec4 vCol;\n"
+                    "void main() { vCol = aCol; gl_Position = vec4(aPos, 0.0, 1.0); }\n") &&
+                colorProg->addShaderFromSourceCode(QOpenGLShader::Fragment,
+                    "precision mediump float;\n"
+                    "varying vec4 vCol;\n"
+                    "void main() { gl_FragColor = vCol; }\n");
+            colorProg->bindAttributeLocation("aPos", 0);
+            colorProg->bindAttributeLocation("aCol", 1);
+            if (!ok || !colorProg->link()) { delete colorProg; colorProg = nullptr; return false; }
+        }
+        if (!texProg) {
+            texProg = new QOpenGLShaderProgram();
+            const bool ok =
+                texProg->addShaderFromSourceCode(QOpenGLShader::Vertex,
+                    "attribute vec2 aPos;\n"
+                    "attribute vec2 aUv;\n"
+                    "varying vec2 vUv;\n"
+                    "void main() { vUv = aUv; gl_Position = vec4(aPos, 0.0, 1.0); }\n") &&
+                texProg->addShaderFromSourceCode(QOpenGLShader::Fragment,
+                    "precision mediump float;\n"
+                    "uniform sampler2D uTex;\n"
+                    "varying vec2 vUv;\n"
+                    "void main() { gl_FragColor = texture2D(uTex, vUv); }\n");
+            texProg->bindAttributeLocation("aPos", 0);
+            texProg->bindAttributeLocation("aUv", 1);
+            if (!ok || !texProg->link()) { delete texProg; texProg = nullptr; return false; }
+        }
+        return true;
+    }
+
+    void cleanupGl() {
+        if (atlasTex) {
+            if (auto *ctx = QOpenGLContext::currentContext()) {
+                ctx->functions()->glDeleteTextures(1, &atlasTex);
+            }
+            atlasTex = 0;
+        }
+        delete colorProg; colorProg = nullptr;
+        delete texProg; texProg = nullptr;
+        std::lock_guard<std::mutex> lk(atlasMu);
+        atlasDirty = !atlasImg.isNull();
+    }
+
+    void render() {
+        const int curMode = mode.load(std::memory_order_relaxed);
+        if (curMode == 0) return;
+        auto *ctx = QOpenGLContext::currentContext();
+        if (!ctx) return;
+        auto *gl = ctx->functions();
+        if (!gl || !ensureShaders()) return;
+
+        // Upload digit atlas if freshly generated or resized on the GUI thread.
+        {
+            QImage upload;
+            int cw = 0, ch = 0;
+            {
+                std::lock_guard<std::mutex> lk(atlasMu);
+                if (atlasDirty && !atlasImg.isNull()) {
+                    upload = atlasImg;
+                    cw = atlasCellW;
+                    ch = atlasCellH;
+                    atlasDirty = false;
+                }
+            }
+            if (!upload.isNull()) {
+                if (!atlasTex) gl->glGenTextures(1, &atlasTex);
+                gl->glBindTexture(GL_TEXTURE_2D, atlasTex);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, upload.width(), upload.height(),
+                                 0, GL_RGBA, GL_UNSIGNED_BYTE, upload.constBits());
+                texCellW = cw;
+                texCellH = ch;
+            }
+        }
+        if (!atlasTex || texCellW <= 0 || texCellH <= 0) return;
+
+        const long long nowNs = monoNs();
+        if (idleDecay.exchange(false, std::memory_order_relaxed)) {
+            tsCount = 0;
+            displayedFps = 0;
+        } else {
+            if (tsCount > 0) {
+                const long long prevNs = tsRing[(tsHead - 1 + kRingSize) % kRingSize];
+                const long long deltaNs = nowNs - prevNs;
+                if (deltaNs > 700000000LL) {
+                    tsCount = 0;
+                    histMs[histPos] = 8.3f;
+                } else {
+                    histMs[histPos] = float(deltaNs) / 1e6f;
+                }
+            } else {
+                histMs[histPos] = 8.3f;
+            }
+            histPos = (histPos + 1) % kHistSize;
+            tsRing[tsHead] = nowNs;
+            tsHead = (tsHead + 1) % kRingSize;
+            if (tsCount < kRingSize) ++tsCount;
+
+            // Count samples within the trailing 600 ms sliding window for responsive, steady 3-digit FPS.
+            int inWindow = 0;
+            long long oldestNs = nowNs;
+            for (int k = 0; k < tsCount; ++k) {
+                const long long t = tsRing[(tsHead - 1 - k + kRingSize) % kRingSize];
+                if (nowNs - t > 600000000LL) break;
+                oldestNs = t;
+                ++inWindow;
+            }
+            if (inWindow >= 2 && nowNs > oldestNs) {
+                const double fps = double(inWindow - 1) * 1e9 / double(nowNs - oldestNs);
+                displayedFps = qBound(1, int(std::llround(fps)), 999);
+            } else {
+                displayedFps = 1;
+            }
+            // Arm idle-decay one-shot timer on GUI thread (at most once per 200 ms) so idle GPU stays 0 FPS.
+            long long prevArm = lastArmNs.load(std::memory_order_relaxed);
+            if (nowNs - prevArm >= 200000000LL && lastArmNs.compare_exchange_strong(
+                    prevArm, nowNs, std::memory_order_relaxed)) {
+                QCoreApplication::postEvent(this, new QEvent(QEvent::User));
+            }
+        }
+
+        const int fbW = qMax(1, int(std::lround(win->width() * win->devicePixelRatio())));
+        const int fbH = qMax(1, int(std::lround(win->height() * win->devicePixelRatio())));
+        auto toNdcX = [fbW](float px) { return (px / float(fbW)) * 2.0f - 1.0f; };
+        auto toNdcY = [fbH](float py) { return 1.0f - (py / float(fbH)) * 2.0f; };
+
+        // Save minimal GL state mutated by overlay and restore afterwards.
+        GLint prevProg = 0, prevTex = 0, prevActTex = 0, prevArrBuf = 0, prevElemBuf = 0, prevVp[4] = {};
+        gl->glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
+        gl->glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActTex);
+        gl->glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+        gl->glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArrBuf);
+        gl->glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prevElemBuf);
+        gl->glGetIntegerv(GL_VIEWPORT, prevVp);
+        const GLboolean prevBlend = gl->glIsEnabled(GL_BLEND);
+        const GLboolean prevDepth = gl->glIsEnabled(GL_DEPTH_TEST);
+        const GLboolean prevScissor = gl->glIsEnabled(GL_SCISSOR_TEST);
+        const GLboolean prevCull = gl->glIsEnabled(GL_CULL_FACE);
+
+        gl->glViewport(0, 0, fbW, fbH);
+        gl->glBindBuffer(GL_ARRAY_BUFFER, 0);
+        gl->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        gl->glDisable(GL_DEPTH_TEST);
+        gl->glDisable(GL_SCISSOR_TEST);
+        gl->glDisable(GL_CULL_FACE);
+        gl->glEnable(GL_BLEND);
+        gl->glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+        // Batch solid quads (6 vertices * (x,y,r,g,b,a) per quad).
+        std::vector<float> solid;
+        solid.reserve(curMode == 2 ? (kHistSize + 4) * 36 : 4 * 36);
+        auto pushQuad = [&](float x0, float y0, float x1, float y1, float r, float g, float b, float a) {
+            const float nx0 = toNdcX(x0), nx1 = toNdcX(x1);
+            const float ny0 = toNdcY(y0), ny1 = toNdcY(y1);
+            const float verts[36] = {
+                nx0, ny0, r, g, b, a,   nx0, ny1, r, g, b, a,   nx1, ny0, r, g, b, a,
+                nx1, ny0, r, g, b, a,   nx0, ny1, r, g, b, a,   nx1, ny1, r, g, b, a
+            };
+            solid.insert(solid.end(), verts, verts + 36);
+        };
+
+        const float barH = float(curMode == 2 ? qMax(48, fbW / 18) : qMax(8, fbW / 120));
+        const float barY0 = isCompositor ? 0.0f : (float(fbH) - barH);
+        const float barY1 = barY0 + barH;
+
+        if (curMode == 1) {
+            float r = 0.05f, g = 0.88f, b = 0.22f;
+            if (displayedFps == 0) { r = 0.35f; g = 0.45f; b = 0.55f; }
+            else if (displayedFps < 30) { r = 0.95f; g = 0.18f; b = 0.18f; }
+            else if (displayedFps < 55) { r = 0.95f; g = 0.72f; b = 0.10f; }
+            else if (displayedFps < 95) { r = 0.55f; g = 0.90f; b = 0.18f; }
+            pushQuad(0.0f, barY0, float(fbW), barY1, r, g, b, 0.92f);
+            const float sweepX = (float(histPos) / float(kHistSize)) * float(fbW);
+            pushQuad(sweepX, barY0, sweepX + qMax(6.0f, float(fbW) / 120.0f), barY1, 1.0f, 1.0f, 1.0f, 0.95f);
+        } else {
+            pushQuad(0.0f, barY0, float(fbW), barY1, 0.0f, 0.0f, 0.0f, 0.58f);
+            const float colW = float(fbW) / float(kHistSize);
+            for (int i = 0; i < kHistSize; ++i) {
+                const float dt = histMs[i];
+                const float norm = qBound(0.08f, dt / 25.0f, 1.0f);
+                const float h = norm * (barH - 2.0f);
+                float r = 0.08f, g = 0.92f, b = 0.25f;
+                if (dt > 17.5f) { r = 0.95f; g = 0.18f; b = 0.18f; }
+                else if (dt > 10.0f) { r = 0.95f; g = 0.78f; b = 0.12f; }
+                const float bx0 = float(i) * colW;
+                const float bx1 = bx0 + qMax(1.5f, colW - 1.0f);
+                const float by0 = isCompositor ? barY0 : (barY1 - h);
+                const float by1 = isCompositor ? (barY0 + h) : barY1;
+                pushQuad(bx0, by0, bx1, by1, r, g, b, 0.92f);
+            }
+            const float curX = float(histPos) * colW;
+            pushQuad(curX, barY0, curX + qMax(3.0f, colW), barY1, 1.0f, 1.0f, 1.0f, 0.9f);
+        }
+
+        // 3-digit FPS counter box (supports 0..999 cleanly inside rounded screen corners).
+        char digits[8];
+        const int len = std::snprintf(digits, sizeof(digits), "%d", displayedFps);
+        const float padX = 12.0f;
+        const float padY = 5.0f;
+        const float boxW = float(len * texCellW) + padX * 2.0f;
+        const float boxH = float(texCellH) + padY * 2.0f;
+        const float rightInset = float(qMax(36, parseCornerInsetFromEnv(fbW)));
+        const float topGap = float(qMax(14, fbW / 55));
+        const float bottomGap = float(qMax(56, fbW / 16));
+        const float boxX1 = float(fbW) - rightInset;
+        const float boxX0 = boxX1 - boxW;
+        const float boxY0 = isCompositor ? (barH + topGap) : (float(fbH) - barH - bottomGap - boxH);
+        const float boxY1 = boxY0 + boxH;
+        pushQuad(boxX0, boxY0, boxX1, boxY1, 0.0f, 0.0f, 0.0f, 0.62f);
+
+        colorProg->bind();
+        gl->glEnableVertexAttribArray(0);
+        gl->glEnableVertexAttribArray(1);
+        gl->glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float), solid.data());
+        gl->glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 6 * sizeof(float), solid.data() + 2);
+        gl->glDrawArrays(GL_TRIANGLES, 0, GLsizei(solid.size() / 6));
+        gl->glDisableVertexAttribArray(1);
+        gl->glDisableVertexAttribArray(0);
+        colorProg->release();
+
+        // Draw 1..3 textured digit quads.
+        std::vector<float> glyphs;
+        glyphs.reserve(size_t(len) * 24);
+        for (int i = 0; i < len; ++i) {
+            const int d = digits[i] - '0';
+            if (d < 0 || d > 9) continue;
+            const float gx0 = boxX0 + padX + float(i * texCellW);
+            const float gx1 = gx0 + float(texCellW);
+            const float gy0 = boxY0 + padY;
+            const float gy1 = gy0 + float(texCellH);
+            const float nx0 = toNdcX(gx0), nx1 = toNdcX(gx1);
+            const float ny0 = toNdcY(gy0), ny1 = toNdcY(gy1);
+            const float u0 = float(d) * 0.1f, u1 = float(d + 1) * 0.1f;
+            const float verts[24] = {
+                nx0, ny0, u0, 0.0f,   nx0, ny1, u0, 1.0f,   nx1, ny0, u1, 0.0f,
+                nx1, ny0, u1, 0.0f,   nx0, ny1, u0, 1.0f,   nx1, ny1, u1, 1.0f
+            };
+            glyphs.insert(glyphs.end(), verts, verts + 24);
+        }
+        if (!glyphs.empty()) {
+            texProg->bind();
+            gl->glActiveTexture(GL_TEXTURE0);
+            gl->glBindTexture(GL_TEXTURE_2D, atlasTex);
+            texProg->setUniformValue("uTex", 0);
+            gl->glEnableVertexAttribArray(0);
+            gl->glEnableVertexAttribArray(1);
+            gl->glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), glyphs.data());
+            gl->glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), glyphs.data() + 2);
+            gl->glDrawArrays(GL_TRIANGLES, 0, GLsizei(glyphs.size() / 4));
+            gl->glDisableVertexAttribArray(1);
+            gl->glDisableVertexAttribArray(0);
+            texProg->release();
+        }
+
+        // Restore GL state cleanly so Qt SceneGraph stays intact.
+        gl->glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+        gl->glActiveTexture(GLenum(prevActTex));
+        gl->glBindTexture(GL_TEXTURE_2D, GLuint(prevTex));
+        gl->glBindBuffer(GL_ARRAY_BUFFER, GLuint(prevArrBuf));
+        gl->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, GLuint(prevElemBuf));
+        gl->glUseProgram(GLuint(prevProg));
+        if (!prevBlend) gl->glDisable(GL_BLEND);
+        if (prevDepth) gl->glEnable(GL_DEPTH_TEST);
+        if (prevScissor) gl->glEnable(GL_SCISSOR_TEST);
+        if (prevCull) gl->glEnable(GL_CULL_FACE);
+        win->resetOpenGLState();
+    }
+
+public:
+    FramerateOverlay(QQuickWindow *window, bool compositor)
+        : QObject(window), win(window), isCompositor(compositor) {
+        idleTimer.setSingleShot(true);
+        idleTimer.setInterval(850);
+        connect(&idleTimer, &QTimer::timeout, this, [this] {
+            if (mode.load(std::memory_order_relaxed) != 0) {
+                idleDecay.store(true, std::memory_order_relaxed);
+                win->update();
+            }
+        });
+        dconf = new MDConfItem(QStringLiteral("/desktop/jolla/silica_framerate"), this);
+        connect(dconf, &MDConfItem::valueChanged, this, [this] { updateConfig(); });
+        connect(win, &QWindow::widthChanged, this, [this] {
+            if (mode.load(std::memory_order_relaxed) != 0) buildAtlasOnGuiThread();
+        });
+        connect(win, &QQuickWindow::afterRendering, this, [this] { render(); }, Qt::DirectConnection);
+        connect(win, &QQuickWindow::sceneGraphInvalidated, this, [this] { cleanupGl(); }, Qt::DirectConnection);
+        updateConfig();
+    }
+
+    bool event(QEvent *ev) override {
+        if (ev->type() == QEvent::User) {
+            if (mode.load(std::memory_order_relaxed) != 0) idleTimer.start();
+            return true;
+        }
+        return QObject::event(ev);
+    }
+};
+
+} // namespace
 
 static void reportBusy(QQuickItem *item) {
     if (!item || !item->isVisible()) return;
@@ -230,6 +678,7 @@ public:
                 comp->sendFrameCallbacks(comp->surfaces());
                 if (auto *dpy = comp->waylandDisplay()) wl_display_flush_clients(dpy);
             }, Qt::QueuedConnection);
+            new FramerateOverlay(window, true);
             fprintf(stderr, "SFOS_COMPOSITOR_PIPELINE=threaded-120 refresh=%d\n", refreshMhz);
             return false;
         }
@@ -239,6 +688,7 @@ public:
         window->setProperty("sfosFlushing", true);
         // Sailfish Silica apps render transparent over Lipstick's Ambience ApplicationBackground/CoverBackground.
         if (browser || window->color() == QColor(Qt::white)) window->setColor(Qt::transparent);
+        new FramerateOverlay(window, false);
         connect(window, &QQuickWindow::frameSwapped, window, [display] {
             int n = wl_display_flush(display);
             static int reports = 0;
