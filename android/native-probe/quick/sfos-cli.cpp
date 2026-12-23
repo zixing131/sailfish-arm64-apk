@@ -258,7 +258,7 @@ QList<RepoInfo> loadRepos() {
     QList<RepoInfo> list;
     list.append({"jolla", "https://releases.jolla.com/releases/5.2.0.22/jolla/aarch64/", true, true});
     list.append({"apps", "https://releases.jolla.com/jolla-apps/5.2.0.22/aarch64/", true, true});
-    list.append({"store", "https://store-repository.jolla.com/vince/aarch64/?version=5.2.0.22", true, true});
+    list.append({"store", "https://store-repository.jolla.com/ginkgo/aarch64/?version=5.2.0.22", true, true});
     const QString rt = runtimeDir();
     QDir d(rt.isEmpty() ? "/etc/zypp/repos.d" : rt + "/etc/zypp/repos.d");
     for (const auto &fi : d.entryInfoList({"*.repo"}, QDir::Files, QDir::Name)) {

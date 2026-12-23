@@ -175,7 +175,7 @@ class InstalledApps final : public QDBusVirtualObject {
     const QString root = "/org/freedesktop/PackageKit";
     const QString appsBase = "https://releases.jolla.com/jolla-apps/5.2.0.22/aarch64/";
     const QString jollaBase = "https://releases.jolla.com/releases/5.2.0.22/jolla/aarch64/";
-    const QString storeBase = "https://store-repository.jolla.com/vince/aarch64/";
+    const QString storeBase = "https://store-repository.jolla.com/ginkgo/aarch64/";
     const QString storeQuery = "?version=5.2.0.22";
 
     struct RepoPkg {
