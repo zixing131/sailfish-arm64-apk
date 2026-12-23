@@ -666,11 +666,14 @@ final class QuickRuntime {
             GpuConfig gpuCfg = probeGpu(context, work);
             if (gpuCfg != null) {
                 var gpu = Files.createDirectory(root.resolve("gpu"));
-                // Qt links versioned libraries. ANGLE itself opens the unversioned companions.
+                // Qt links versioned libraries while Gecko/EmbedLite dlopens libEGL.so or libEGL.so.1;
+                // route both through libangle-wayland.so (which dlopens libangle-egl.so internally) so
+                // Qt and Gecko share the exact same ANGLE Vulkan-on-Wayland EGLDisplay.
                 Files.createSymbolicLink(gpu.resolve("libGLESv2.so.2"), root.resolve("libangle-gles.so"));
                 Files.createSymbolicLink(gpu.resolve("libGLESv2.so"), root.resolve("libangle-gles.so"));
+                Files.createSymbolicLink(gpu.resolve("libangle-egl.so"), root.resolve("libangle-egl.so"));
                 Files.createSymbolicLink(gpu.resolve("libEGL.so.1"), root.resolve("libangle-wayland.so"));
-                Files.createSymbolicLink(gpu.resolve("libEGL.so"), root.resolve("libangle-egl.so"));
+                Files.createSymbolicLink(gpu.resolve("libEGL.so"), root.resolve("libangle-wayland.so"));
                 Files.createSymbolicLink(gpu.resolve("libvulkan.so.1"), root.resolve("libvulkan.so.1"));
                 env.put("VK_DRIVER_FILES", gpuCfg.manifest.toString());
                 env.put("ANGLE_DEFAULT_PLATFORM", "vulkan");

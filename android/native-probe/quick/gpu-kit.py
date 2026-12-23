@@ -75,13 +75,34 @@ def regular(tar, member):
     return tar.extractfile(member).read()
 
 
+def patch_soname(data, old_name, new_name):
+    assert len(old_name) == len(new_name)
+    elf = ELFFile(io.BytesIO(data))
+    dynamic = elf.get_section_by_name('.dynamic')
+    dynstr = elf.get_section_by_name('.dynstr')
+    if not dynamic or not dynstr:
+        return data
+    buf = bytearray(data)
+    old_b = old_name.encode('ascii') + b'\x00'
+    new_b = new_name.encode('ascii')
+    for tag in dynamic.iter_tags('DT_SONAME'):
+        off = dynstr['sh_offset'] + tag.entry.d_val
+        if bytes(buf[off:off + len(old_b)]) == old_b:
+            buf[off:off + len(new_b)] = new_b
+    return bytes(buf)
+
+
 def dependencies():
     with zipfile.ZipFile(io.BytesIO(fetch(CACHE, *ANGLE))) as archive:
         for src, dest in (('libEGL.so', 'libangle-egl.so'), ('libGLESv2.so', 'libangle-gles.so')):
             member = archive.getinfo(src)
             if not stat.S_ISREG(member.external_attr >> 16):
                 raise ValueError(f'not a regular file: {src}')
-            yield 'lib/' + dest, library(archive.read(member), src)
+            payload = library(archive.read(member), src)
+            if dest == 'libangle-egl.so':
+                # Prevent glibc ld.so from matching libangle-egl.so when Gecko dlopens libEGL.so.
+                payload = patch_soname(payload, 'libEGL.so', 'libAEG.so')
+            yield 'lib/' + dest, payload
     with tarfile.open(fileobj=io.BytesIO(fetch(CACHE, *TURNIP)), mode='r:gz') as tar:
         name = 'libvulkan_freedreno.so'
         yield 'lib/' + name, library(regular(tar, tar.getmember(LIBDIR + name)), name)

@@ -16,7 +16,7 @@
 - 私有隔离运行完整的旗鱼基础服务栈：用户/设备双 D-Bus 总线、`dconf`、`timed`（时钟/闹钟）、`profiled`（情景模式）、`ambienced`（氛围引擎）、`ofonod`、`maliit-server`（原生键盘）以及原版 `Lipstick` 桌面合成器。
 
 ### 2. Adreno & Mali（天玑/MTK）GPU 硬件加速与 120 FPS 全屏直出合成
-- **Turnip + PanVK 双驱动 Vulkan 硬件加速与持久化着色器缓存**：内置 ANGLE（Wayland EGL）+ **Mesa Turnip（高通 Adreno `/dev/kgsl-3d0`）** + **PanVK-kbase（联发科天玑 / ARM Mali Bifrost & Valhall `/dev/mali0`，覆盖天玑 8100 Mali-G610 等主流 Mali GPU）**双 Vulkan 驱动；启动时按设备自动探测并通过带缓存的 `gpucheck` 像素回读自检，在支持机型上为 Lipstick 合成器、全部原生旗鱼/Harbour 应用以及 **`maliit-server` 虚拟键盘**全面开启硬件加速（搭配持久化 `MESA_SHADER_CACHE_DIR` 消除首次滑动着色器卡顿）；其余不兼容芯片及 Gecko/WebView 应用自动无缝回退至 Mesa `llvmpipe`。
+- **Turnip + PanVK 双驱动 Vulkan 硬件加速（含浏览器与 WebView 硬件 WebRender）与持久化着色器缓存**：内置 ANGLE（Wayland EGL）+ **Mesa Turnip（高通 Adreno `/dev/kgsl-3d0`）** + **PanVK-kbase（联发科天玑 / ARM Mali Bifrost & Valhall `/dev/mali0`，覆盖天玑 8100 Mali-G610 等主流 Mali GPU）**双 Vulkan 驱动；启动时按设备自动探测并通过带缓存的 `gpucheck` 像素回读自检，通过 `libangle-wayland.so` 共享 Wayland EGLDisplay 与 WebRender GLES 3 共享组路由，在支持机型上为 Lipstick 合成器、全部原生旗鱼/Harbour 应用、`maliit-server` 虚拟键盘以及 **旗鱼浏览器（`sailfish-browser`）和 `Sailfish.WebView`（Gecko 115 硬件 WebRender + WebGL）**全面开启 GPU 硬件加速（搭配持久化 `MESA_SHADER_CACHE_DIR` 消除首次滑动着色器卡顿）；仅在不支持 Vulkan 的芯片上无缝回退至 Mesa `llvmpipe`。
 - **零拷贝 `AHardwareBuffer` 显示与流水线化 120 FPS 全屏直出**：自研纯 Bionic JNI 显示库 `libsfosdisplay.so`（无需 NDK），在 Android 端分配线性 `AHardwareBuffer` 并通过 `EGL_ANDROID_image_native_buffer`（`glEGLImageTargetTexture2DOES`）直接绑定为 GLES3 纹理，经 `SCM_RIGHTS` 将 `dma-buf` fd 共享给 `quick` 与 Lipstick（`libsfoscomp.so`），彻底省去 Android `GLThread`（`THREAD_PRIORITY_DISPLAY`）的单线程 Java `ByteBuffer.put` 与 `glTexSubImage2D` 上传开销；结合支持 stride 对齐的 4 线程工作窃取脏行拷贝（`DMA_BUF_IOCTL_SYNC`）、独立二进制 `AF_UNIX` `SOCK_DGRAM` 帧唤醒通道、`beforeSynchronizing` 并行流水线客户端帧回调、独立 `ApplicationBackground` 抓图、Wayland `wl_listener` 资源生命周期防护、自适应动态刷新率（`1`–`120/144` Hz）、双线程真实时钟动画驱动与 3 位数帧率浮窗，显著提升骁龙 8 Gen 2 与 8 Elite 的应用内满帧表现。
 - **原版旗鱼视觉体验**：
   - 完整集成官方 `sailfish-fonts` 全套字体（`SailSansPro-Light/ExtraLight`、简体中文默认回退字体文泉驿正黑 `wqy-zenhei.ttc`、8 套 `Lohit-*` 印度语系字体、`Amiri`、`Umpush`、`DejaVu`、`Liberation`、`NotoEmoji`、`Symbola`），键盘语言列表无空白字形，并自动扫描挂载第三方应用自带图标字体（如 FontAwesome）；
@@ -29,7 +29,7 @@
 - **Jolla 账号与完整 `aarch64` 官方商店目录**：支持注册和登录 Jolla 账号，直连 Jolla 官方商店浏览完整 `aarch64` 应用目录（顶部精选横幅、新应用程序、最佳应用程序如 File Browser、MeeCast、CodeReader 等）并直接下载安装原生 `aarch64` 与 `noarch` 应用；通过 SSU 映射将真实宿主机型（保留于 `etc/hw-release` 与 `prettyModel`，设置 → 关于产品仍显示本机型号）映射至商店可识别的 `aarch64` 机型 `ginkgo`，同时在 `libsfosfs.so` 中补齐 `.init_array` 阶段 `/var/cache/ssu/`、`/etc/unique-id` 与 `rename`/`mkdir` 重定向，并在 PackageKit 中响应 `RepoSetData("store", "refresh-now")` 即时刷新商店索引。
 - **内置社区仓库与系统应用**：内置 **旗鱼俱乐部仓库（`harbour-sailfishclub-repo`）** 及全套原版系统应用（设置、原生 Gecko 115 浏览器——支持手机/桌面模式切换与 FFmpeg 5.1 H.264/AAC HTML5 音视频解码、图库、相机、时钟、联系人、电话/消息界面、计算器 MeeCalc、教程、Silica 组件库等）。
 - **全链路 RPM `Requires` / `Recommends` 依赖自动安装、流式大包解压（支持 >256 MB 至 2 GB RPM / 4 GB CPIO）与 `/opt` 挂载**：内置原生 `rpm` / `rpmdec`（支持直接按文件偏移流式解压，上限提升至 **2 GB RPM / 4 GB CPIO**，后台线程通过管道直出解包，无需将整个 RPM 或 CPIO 载入内存，也不产生额外 GB 级临时文件）与 PackageKit 兼容栈，全面打通 **Jolla 官方商店（`InstallPackages`）**、**系统内本地 `.rpm`（`InstallFiles` / 旗鱼俱乐部 / 文管 / `pkcon install-local` / `zypper`）** 与 **Android 桌面快捷入口「本地软件 → 安装本地 RPM」** 三条安装路径——完整支持 `/opt/` 目录解压、子树软链快速挂载及 POSIX/Qt/虚拟根目录重定向（如 405 MB `saildroid-runtime` 等超大运行库包）；桌面运行中直接热安装且自动加载 `apps`、`jolla`、全部已启用自定义社区源与 `store`，支持 RPM 版本号排序及 Tag `1049`（`Requires`）与 Tag `5046` / `<rpm:recommends>`（`Recommends`，如墨羽输入法自动拉取 146 MB 拼音与英文 Rime 词库）多层递归解析并统一下载沉淀至 `_shared-libs`；离线安装则持久化 `reqs.txt` 并在首次启动时对 ELF 与纯 QML（`noarch`）应用自动补齐缺失依赖与插件；同时支持安装纯组件/库 RPM 与私有子目录运行库软链。内置官方 Sailfish 5.2 **Python 3.11 + `pyotherside` + `python3-dbus` + `python3-gobject` + GLib typelibs**（支持 WunderFTP、Quick Share 等 Python/QML 应用与 D-Bus 守护进程自动激活），并完整支持应用内 `Qt.openUrlExternally()` / `xdg-open` 自动跳转旗鱼浏览器与 `invoker` 跨应用拉起。
-- **完整简体中文、第三方输入法、WebView 与 Harbour 原生 C++ 应用**：内置全套简体中文系统翻译，结合 `libsfosfs.so` POSIX 路径重定向（支持 `SailfishApp::pathTo()` `<cache>/share/` 自动重映射与 `statx`）、Harbour `/usr/share/<app>/lib` 私有动态库自动链接（如 Organic Maps 离线地图）、第三方 `Sailfish.WebView` 应用自动切换 Mesa/Gecko 运行环境（如 Scaler）与绝对/相对 QML 导入重定位，支持安装和启用墨羽输入法、搜鸟输入法等第三方中文输入法；不再强制要求 Android 设置安全锁屏密码，无密码设备可直接启动使用。
+- **完整简体中文、第三方输入法、WebView 与 Harbour 原生 C++ 应用**：内置全套简体中文系统翻译，结合 `libsfosfs.so` POSIX 路径重定向（支持 `SailfishApp::pathTo()` `<cache>/share/` 自动重映射与 `statx`）、Harbour `/usr/share/<app>/lib` 私有动态库自动链接（如 Organic Maps 离线地图）、浏览器与第三方 `Sailfish.WebView` 应用（如邮件、Scaler）全链路 GPU 硬件 WebRender 渲染与绝对/相对 QML 导入重定位，支持安装和启用墨羽输入法、搜鸟输入法等第三方中文输入法；不再强制要求 Android 设置安全锁屏密码，无密码设备可直接启动使用。
 
 ### 4. 免登录开发者模式、内置 SSH 与虚拟 Rootfs 环境
 - **免登录开发者工具**：进入 **设置 → 系统 → 开发者工具**，无需登录 Jolla 账号即可直接开启开发者模式、远程 SSH 连接以及官方原生帧速率（FPS）实时浮窗。
@@ -110,10 +110,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` 会自动读取 [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) 中的 `android:versionName`，并在 `android/.probe-build/` 下按统一格式输出完成 16 KiB 对齐与签名的 APK：
 
-| 构建模式 | 命令行参数 | 输出文件名格式 | 当前版本示例（`0.9.2`） |
+| 构建模式 | 命令行参数 | 输出文件名格式 | 当前版本示例（`0.9.3`） |
 | --- | --- | --- | --- |
-| **Release 发布版** | `--release` | `凤尾鱼_<版本号>_release.apk` | `凤尾鱼_0.9.2_release.apk` |
-| **Debug 调试版** | *（默认）* | `凤尾鱼_<版本号>_debug.apk` | `凤尾鱼_0.9.2_debug.apk` |
+| **Release 发布版** | `--release` | `凤尾鱼_<版本号>_release.apk` | `凤尾鱼_0.9.3_release.apk` |
+| **Debug 调试版** | *（默认）* | `凤尾鱼_<版本号>_debug.apk` | `凤尾鱼_0.9.3_debug.apk` |
 
 - `--release` 模式会关闭 Java 调试符号（`javac -g:none`）、启用 `D8 --release` 优化，并在清单中写入 `android:debuggable="false"`。
 - 如需使用自有正式签名密钥，可追加 `--keystore <密钥路径> --ks-pass <密码参数> --ks-alias <别名>`；默认复用 `android/.probe-build/debug.jks`，方便日常使用 `adb install -r` 保留数据覆盖安装。
@@ -121,7 +121,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### 安装与启动
 
 ```bash
-adb install -r android/.probe-build/凤尾鱼_0.9.2_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.9.3_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```

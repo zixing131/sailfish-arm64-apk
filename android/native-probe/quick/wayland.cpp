@@ -1786,17 +1786,6 @@ void Session::launch(QProcess &process, const QString &binary) {
     env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
     const auto dir = QDir::current();
     const auto address = "unix:path=" + dir.absoluteFilePath("text-input");
-    auto useMesa = [&dir](QProcessEnvironment &target) {
-        if (!target.contains("SFOS_GPU")) return;
-        target.remove("SFOS_GPU");
-        target.insert("LD_LIBRARY_PATH", dir.absolutePath());
-        target.insert("LIBGL_ALWAYS_SOFTWARE", "1");
-        target.insert("mesa_glthread", "true");
-        // Software llvmpipe must run on Qt's basic render loop; leaving threaded inherited from Lipstick
-        // without QSG_FIXED_ANIMATION_STEP causes QSGAnimationDriver to flip between VSyncMode (8.3ms/frame
-        // slow-motion at 20-30 FPS) and TimerMode, producing intermittent slow animations in Browser/WebView.
-        target.insert("QSG_RENDER_LOOP", "basic");
-    };
     if (keyboard.state() == QProcess::NotRunning) {
         auto input = env;
         // Run maliit-server on Turnip hardware GPU when available (libsfoscomp.so preserves alpha
@@ -1864,18 +1853,13 @@ void Session::launch(QProcess &process, const QString &binary) {
     env.insert("GRE_HOME", dir.absolutePath());
     env.insert("MOZILLA_FIVE_HOME", dir.absolutePath());
     env.insert("XRE_LIBXPCOM_PATH", dir.absoluteFilePath("libxul.so"));
-    if (webApp) {
-        // Gecko 115 / Sailfish.WebView segfaults inside ANGLE Wayland when managing its secondary web surface;
-        // keep WebView-primary apps on Mesa llvmpipe + basic render loop (still accelerated by zero-copy AHB display).
-        useMesa(env);
-        if (binary == "sailfish-browser" && dir.exists("networkcheck")) {
-            if (!dir.mkpath("browser-test")) return;
-            const auto root = dir.absoluteFilePath("browser-test");
-            env.insert("HOME", root);
-            env.insert("XDG_CONFIG_HOME", root + "/.config");
-            env.insert("XDG_CACHE_HOME", root + "/.cache");
-            env.insert("XDG_DATA_HOME", root + "/.local/share");
-        }
+    if (webApp && binary == "sailfish-browser" && dir.exists("networkcheck")) {
+        if (!dir.mkpath("browser-test")) return;
+        const auto root = dir.absoluteFilePath("browser-test");
+        env.insert("HOME", root);
+        env.insert("XDG_CONFIG_HOME", root + "/.config");
+        env.insert("XDG_CACHE_HOME", root + "/.cache");
+        env.insert("XDG_DATA_HOME", root + "/.local/share");
     }
     if (binary == "jolla-gallery" && env.contains("SFOS_DEVICE_TESTS"))
         env.insert("HOME", dir.absoluteFilePath("gallery-test"));
@@ -1889,11 +1873,11 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("MUSICFOX_DAEMON", dir.absoluteFilePath("usr/libexec/musicfox-daemon"));
     if (binary == "organicmaps" && dir.exists("usr/share/organicmaps/data"))
         env.insert("MWM_RESOURCES_DIR", dir.absoluteFilePath("usr/share/organicmaps/data"));
-    // Allow Sailfish GPU apps to run QML + Turnip Vulkan rendering in parallel on threaded render loop
-    // (explicitly force basic for software llvmpipe apps like sailfish-browser/WebView/maliit-server,
-    // since env inherits QSG_RENDER_LOOP=threaded from Lipstick).
-    // Always keep QSG_FIXED_ANIMATION_STEP=1 so if any QtQuick window uses QSGAnimationDriver it stays
-    // permanently in wall-clock TimerMode (libsfosdata.so clears consistentTiming on both GUI & render threads).
+    // Allow Sailfish GPU apps to run QML + Vulkan rendering in parallel on Qt's threaded render loop.
+    // Sailfish Browser and Sailfish.WebView apps also run on ANGLE + Turnip/PanVK hardware WebRender
+    // (Gecko runs WebRender on its own dedicated Renderer thread) while keeping Qt's basic scenegraph
+    // loop so QMozOpenGLWebPage offscreen texture presentation stays thread-safe and smooth (~110+ FPS).
+    // Always keep QSG_FIXED_ANIMATION_STEP=1 so QSGAnimationDriver stays in wall-clock TimerMode.
     if (env.value("SFOS_GPU") == "1" && !webApp) {
         env.insert("QSG_RENDER_LOOP", "threaded");
     } else {

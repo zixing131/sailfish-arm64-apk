@@ -228,7 +228,7 @@ def main():
     if args.boot_test:
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.sailfishos.nativeboot" android:versionCode="29" android:versionName="0.9.2-test">
+    package="org.sailfishos.nativeboot" android:versionCode="30" android:versionName="0.9.3-test">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>

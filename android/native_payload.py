@@ -3,6 +3,7 @@ from configparser import ConfigParser
 import hashlib
 from pathlib import PurePosixPath
 import re
+import struct
 import tarfile
 import zipfile
 
@@ -239,6 +240,29 @@ def check_browser(archive, lib):
         raise ValueError('unexpected glibc runtime in desktop lib')
 
 
+def _patch_angle_egl_soname(data):
+    if len(data) < 64 or data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
+        return data
+    e_shoff = struct.unpack_from('<Q', data, 40)[0]
+    e_shentsize, e_shnum = struct.unpack_from('<HH', data, 58)
+    secs = [struct.unpack_from('<IIQQQQI', data, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+    buf = bytearray(data)
+    changed = False
+    for _, sh_type, _, _, sh_offset, sh_size, sh_link in secs:
+        if sh_type == 6:  # SHT_DYNAMIC
+            str_off = secs[sh_link][4]
+            for q in range(sh_offset, sh_offset + sh_size, 16):
+                tag, val = struct.unpack_from('<qQ', buf, q)
+                if tag == 0:
+                    break
+                if tag == 14:  # DT_SONAME
+                    off = str_off + val
+                    if bytes(buf[off:off + 10]) == b'libEGL.so\x00':
+                        buf[off:off + 9] = b'libAEG.so'
+                        changed = True
+    return bytes(buf) if changed else data
+
+
 def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
     if quick:
         for name in ('quick', 'libQt5Quick.so.5', 'libqtquick2plugin.so', 'libqoffscreen.so',
@@ -249,7 +273,8 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         drivers = [name for name in gpu if (quick / 'lib' / name).is_file()]
         if drivers and len(drivers) != len(gpu):
             raise ValueError('incomplete ANGLE kit: run gpu-kit.py and rebuild with build.sh')
-        files = ((p.name, p.read_bytes()) for p in sorted((quick / 'lib').iterdir()))
+        files = ((p.name, _patch_angle_egl_soname(p.read_bytes()) if p.name == 'libangle-egl.so' else p.read_bytes())
+                 for p in sorted((quick / 'lib').iterdir()))
         apk.write(src / 'Main.qml', 'assets/Main.qml')
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
         if (quick / 'desktop.zip').is_file():
