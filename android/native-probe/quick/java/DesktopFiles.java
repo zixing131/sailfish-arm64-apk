@@ -240,6 +240,15 @@ final class DesktopFiles {
                         while (pragma.find()) insertPos = pragma.end();
                         if (insertPos > 0) content = body.substring(0, insertPos) + header + body.substring(insertPos);
                         else content = header + body;
+                        if (content.contains("container.width / 5 * 3")
+                                && content.contains("container.contentX - container.originX === container.panelWidth")) {
+                            // Fractional widths (e.g. 1216 / 5 * 3 = 729.6) never equal integer-snapped contentX,
+                            // leaving the panel overlay MouseArea enabled forever and blocking all taps/scrolls.
+                            content = content.replace("property real panelWidth: container.width / 5 * 3",
+                                    "property real panelWidth: Math.round(container.width / 5 * 3)");
+                            content = content.replace("readonly property bool closed: container.contentX - container.originX === container.panelWidth",
+                                    "readonly property bool closed: Math.abs((container.contentX - container.originX) - container.panelWidth) < 1");
+                        }
                         Files.write(dst, content.getBytes(StandardCharsets.UTF_8),
                                 java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
                     } else if (relUnix.equals("usr/share/applications/" + info.app + ".desktop")) {
@@ -250,6 +259,14 @@ final class DesktopFiles {
                         Files.deleteIfExists(dst);
                         if (java.io.File.separatorChar == '/') Files.createSymbolicLink(dst, src);
                         else Files.copy(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        String lower = relUnix.toLowerCase(java.util.Locale.ROOT);
+                        if (lower.endsWith(".ttf") || lower.endsWith(".otf")) {
+                            Path appFonts = Files.createDirectories(root.resolve("usr/share/fonts/app-fonts"));
+                            Path fontDst = appFonts.resolve(info.app + "-" + src.getFileName().toString());
+                            Files.deleteIfExists(fontDst);
+                            if (java.io.File.separatorChar == '/') Files.createSymbolicLink(fontDst, src);
+                            else Files.copy(src, fontDst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        }
                     }
                 }
             }

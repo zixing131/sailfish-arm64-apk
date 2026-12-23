@@ -206,10 +206,10 @@ final class QuickRuntime {
                     : "  <dir>/system/fonts</dir>\n")
                 + "  <cachedir>" + fcCache.getPath() + "</cachedir>\n"
                 + "  <match target=\"font\"><edit name=\"embeddedbitmap\" mode=\"assign\"><bool>false</bool></edit></match>\n"
-                + "  <alias><family>Sail Sans Pro Light</family><accept><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>Symbola</family><family>Noto Emoji</family></accept><default><family>sans-serif</family></default></alias>\n"
-                + "  <alias><family>Sail Sans Pro ExtraLight</family><accept><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>Symbola</family><family>Noto Emoji</family></accept><default><family>sans-serif</family></default></alias>\n"
-                + "  <alias><family>Sail Sans Pro</family><prefer><family>Sail Sans Pro Light</family><family>Sail Sans Pro ExtraLight</family><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family></prefer></alias>\n"
-                + "  <alias><family>sans-serif</family><prefer><family>Sail Sans Pro Light</family><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>Liberation Sans</family></prefer></alias>\n"
+                + "  <alias><family>Sail Sans Pro Light</family><accept><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>FontAwesome</family><family>Symbola</family><family>Noto Emoji</family></accept><default><family>sans-serif</family></default></alias>\n"
+                + "  <alias><family>Sail Sans Pro ExtraLight</family><accept><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>FontAwesome</family><family>Symbola</family><family>Noto Emoji</family></accept><default><family>sans-serif</family></default></alias>\n"
+                + "  <alias><family>Sail Sans Pro</family><prefer><family>Sail Sans Pro Light</family><family>Sail Sans Pro ExtraLight</family><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>FontAwesome</family></prefer></alias>\n"
+                + "  <alias><family>sans-serif</family><prefer><family>Sail Sans Pro Light</family><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>Liberation Sans</family><family>FontAwesome</family></prefer></alias>\n"
                 + "  <match target=\"pattern\"><test name=\"family\"><string>monospace</string></test><edit name=\"family\" mode=\"prepend\" binding=\"same\"><string>DejaVu Sans Mono</string></edit></match>\n"
                 + "  <alias><family>DejaVu Sans Mono</family><accept><family>WenQuanYi Zen Hei Mono</family><family>WenQuanYi Zen Hei</family></accept></alias>\n"
                 + "</fontconfig>\n";
