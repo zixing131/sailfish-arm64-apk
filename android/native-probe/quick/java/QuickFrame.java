@@ -21,10 +21,11 @@ final class QuickFrame {
 
     static int format(int message) { return (message >>> 1) & 3; }
     static int skipTop(int message) { return (message >>> 3) & 8191; }
-    static int skipBottom(int message) { return message >>> 16; }
+    static int skipBottom(int message) { return (message >>> 16) & 8191; }
+    static boolean isAhb(int message) { return ((message >>> 29) & 1) != 0; }
 
     static int desktopSlot(int message, int height) throws IOException {
-        if (message >>> 29 != 0 || format(message) == 3 || skipTop(message) + skipBottom(message) >= height)
+        if (message >>> 30 != 0 || format(message) == 3 || skipTop(message) + skipBottom(message) >= height)
             throw new IOException("非法桌面缓冲槽、像素格式或更新区域");
         return message & 1;
     }

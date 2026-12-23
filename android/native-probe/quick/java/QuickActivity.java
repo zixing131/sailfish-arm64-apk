@@ -620,6 +620,9 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private void runSession() {
         File work = null;
         HostPower power = null;
+        long ahbPool = 0L;
+        int directWakeFd = -1;
+        Thread wakeThread = null;
         try {
             work = Files.createTempDirectory(getCacheDir().toPath(), "quick-").toFile();
             var pb = QuickRuntime.prepare(this, work, desktop);
@@ -658,6 +661,32 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 env.put("SFOS_BROWSER_DPR", String.format(java.util.Locale.ROOT, "%.2f", browserDpr));
                 buffers = QuickRuntime.mapFrames(work, env, screen.canvasWidth, screen.canvasHeight);
                 screen.setDirectBuffers(QuickRuntime.mapDirect(work, env, screen.canvasWidth, screen.canvasHeight));
+                if (!deviceChecks && !testPackage) {
+                    String ahbSock = new File(work, "ahb-display").getPath();
+                    ahbPool = QuickSurface.allocAhbPool(screen.canvasWidth, screen.canvasHeight, ahbSock);
+                    if (ahbPool != 0L) {
+                        env.put("SFOS_AHB_SOCKET", ahbSock);
+                        screen.setAhbPool(ahbPool);
+                        Log.i(TAG, "SFOS_AHB_POOL=ready " + screen.canvasWidth + "x" + screen.canvasHeight);
+                    }
+                }
+                String wakePath = new File(work, "direct-wake").getPath();
+                directWakeFd = QuickSurface.createWakeSocket(wakePath);
+                if (directWakeFd >= 0) {
+                    env.put("SFOS_DIRECT_WAKE", wakePath);
+                    final int wfd = directWakeFd;
+                    wakeThread = new Thread(() -> {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+                        while (!closing && QuickSurface.waitWake(wfd) > 0) {
+                            if (videoForeground()) {
+                                screen.publishDirect();
+                                idleTicks = 0;
+                                wakeVsync();
+                            }
+                        }
+                    }, "DirectWake");
+                    wakeThread.start();
+                }
             }
             if (closing) return;
             if (desktop) {
@@ -771,6 +800,17 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             if (child != null) {
                 try { if (!child.waitFor(2, TimeUnit.SECONDS)) child.destroyForcibly(); }
                 catch (InterruptedException e) { child.destroyForcibly(); }
+            }
+            if (directWakeFd >= 0) {
+                QuickSurface.closeFd(directWakeFd);
+                directWakeFd = -1;
+            }
+            if (wakeThread != null) {
+                try { wakeThread.join(500); } catch (InterruptedException ignored) {}
+            }
+            if (ahbPool != 0L) {
+                screen.releaseAhbPool(ahbPool);
+                ahbPool = 0L;
             }
             if (camera != null) camera.close();
             if (videos != null) videos.close();

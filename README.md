@@ -16,8 +16,8 @@ By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Way
 - Runs isolated private D-Bus (user & system/device buses), `dconf`, `timed`, `profiled`, `ambienced`, `ofonod`, `maliit-server`, and `Lipstick`.
 
 ### 2. High-FPS Rendering & Adreno GPU Acceleration
-- **Hardware GPU Acceleration**: Bundles ANGLE (Wayland EGL) + Mesa Turnip Vulkan driver with an automatic cached runtime probe (`gpucheck`) that enables hardware Vulkan rendering on supported Adreno SoCs (verified on Snapdragon 8 Elite / Adreno 830 and Snapdragon 8 Gen 2 / Adreno 740) and falls back cleanly to Mesa `llvmpipe` on unsupported GPUs.
-- **Fullscreen App Direct Scanout & 120 FPS Pipeline**: Custom `libsfoscomp.so` + `QuickSurface` hardware 2-layer compositing bypasses Lipstick's Turnip GPU upload/readback when a fullscreen app is unobscured, grabbing only Lipstick's isolated `ApplicationBackground` (never stale FBO frames) and blending it with the app surface directly on Android's native Adreno GLES3 GPU with 4-PBO ring, 256 KB work-stealing `memcpy`, Wayland `wl_listener` resource-lifecycle protection (so child crashes never take down Lipstick), adaptive VRR (`1`–`120/144` Hz), consistent real wall-clock animation timing across both GUI & `QSGRenderThread` (with explicit `basic` loop isolation for software Mesa/WebView apps to eliminate intermittent slow-motion menus/drawers), and an authentic 3-digit (`1`–`999`) Sailfish FPS overlay — delivering **locked 120 FPS** across desktop transitions and inside native Sailfish apps.
+- **Hardware GPU Acceleration**: Bundles ANGLE (Wayland EGL) + Mesa Turnip Vulkan driver with an automatic cached runtime probe (`gpucheck`) and persistent Vulkan shader cache (`MESA_SHADER_CACHE_DIR`) that enables hardware Vulkan rendering for Lipstick, native Sailfish/Harbour apps, and the `maliit-server` virtual keyboard on supported Adreno SoCs (verified on Snapdragon 8 Elite / Adreno 830 and Snapdragon 8 Gen 2 / Adreno 740) and falls back cleanly to Mesa `llvmpipe` on unsupported GPUs or Gecko/WebView apps.
+- **Zero-Copy `AHardwareBuffer` Display & 120 FPS Pipelined Direct Scanout**: Custom `libsfosdisplay.so` (pure Bionic JNI, zero NDK required) allocates linear GPU-sampleable Android `AHardwareBuffer`s bound via `EGL_ANDROID_image_native_buffer` (`glEGLImageTargetTexture2DOES`) and shares their `dma-buf` fds directly with `quick` and Lipstick (`libsfoscomp.so`), completely eliminating Java `ByteBuffer.put` PBO copies and `glTexSubImage2D` uploads on Android's `GLThread` (`THREAD_PRIORITY_DISPLAY`). Combined with stride-aware 4-thread work-stealing dirty-row copies (`DMA_BUF_IOCTL_SYNC`), dedicated binary `AF_UNIX` `SOCK_DGRAM` frame wakeups, `beforeSynchronizing`-pipelined client `wl_surface_frame` callbacks, isolated `ApplicationBackground` grabbing, Wayland `wl_listener` resource-lifecycle protection, adaptive VRR (`1`–`120/144` Hz), consistent real wall-clock animation timing across both GUI & `QSGRenderThread`, and an authentic 3-digit (`1`–`999`) Sailfish FPS overlay — maximizing 120 FPS headroom on Snapdragon 8 Gen 2 and 8 Elite.
 - **Authentic Sailfish Visuals**:
   - Full official `sailfish-fonts` stack (`SailSansPro-Light/ExtraLight`, `WenQuanYi Zen Hei` for Simplified Chinese, all 8 `Lohit-*` Indic scripts, `Amiri`, `Umpush`, `DejaVu`, `Liberation`, `NotoEmoji`, `Symbola`) plus automatic discovery of app-bundled icon fonts (such as FontAwesome).
   - Official Sailfish OS default App Grid ordering (Phone, Messages, Browser, Camera, People, Store, Gallery, Settings, …) seeded into `applications.menu` while preserving subsequent user customizations.
@@ -50,7 +50,7 @@ By launching the official Sailfish OS ARM64 ELF binaries (Qt 5.6.3, Lipstick Way
 | Layer | Location | Key Components |
 | --- | --- | --- |
 | **Android Host App** | `android/native-probe/quick/java/` | `QuickActivity`, `QuickRuntime`, `DesktopFiles`, `HostNetwork`, `HostBluetooth`, `HostLocation`, `HostCamera`, `HostVideos`, `DisplaySettingsActivity` |
-| **Native Bridge & Compositor** | `android/native-probe/quick/*.cpp`, `*.c` | `quick` (session supervisor & Wayland compositor), `libsfoscomp.so`, `libsfosshm.so`, `libsfosdata.so`, `libsfosfs.so`, `libsfosroot.so`, `libsfoscamera.so`, `libsfoscontacts.so`, `sfos-sshd`, `sfos-sh`, `sfos-su`, `sfos-cli`, `python3wrap`, `rpm`, `rpmdec`, `invoker`, `xdg-open` |
+| **Native Bridge & Compositor** | `android/native-probe/quick/*.cpp`, `*.c` | `quick` (session supervisor & Wayland compositor), `libsfosdisplay.so` (Bionic `AHardwareBuffer` zero-copy display JNI), `libsfoscomp.so`, `libsfosshm.so`, `libsfosdata.so`, `libsfosfs.so`, `libsfosroot.so`, `libsfoscamera.so`, `libsfoscontacts.so`, `sfos-sshd`, `sfos-sh`, `sfos-su`, `sfos-cli`, `python3wrap`, `rpm`, `rpmdec`, `invoker`, `xdg-open` |
 | **Sailfish OS Userspace** | Prepared from Sailfish OS 5.2.0.22 ARM64 | Termux glibc 2.44, Qt 5.6.3, Python 3.11 + PyOtherSide, Lipstick, Silica, Gecko 115, ANGLE + Turnip Vulkan / Mesa llvmpipe, official Sailfish apps & fonts |
 | **APK Builder** | `android/build-probe.py`, `android/native_payload.py` | Direct `javac` + `d8` + `aapt2` + `zipalign` (16 KiB aligned) + `apksigner` pipeline (no Gradle or NDK required) |
 
@@ -110,10 +110,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` automatically reads `android:versionName` from [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) and outputs signed, 16 KiB-aligned APKs into `android/.probe-build/` using a unified naming format:
 
-| Build Mode | Command Flag | Output Filename Format | Example (`0.8.9`) |
+| Build Mode | Command Flag | Output Filename Format | Example (`0.9.0`) |
 | --- | --- | --- | --- |
-| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.8.9_release.apk` |
-| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.8.9_debug.apk` |
+| **Release** | `--release` | `凤尾鱼_<version>_release.apk` | `凤尾鱼_0.9.0_release.apk` |
+| **Debug** | *(default)* | `凤尾鱼_<version>_debug.apk` | `凤尾鱼_0.9.0_debug.apk` |
 
 - `--release` compiles Java with `-g:none`, runs D8 with `--release`, and sets `android:debuggable="false"`.
 - Custom signing keystore is supported via `--keystore <path> --ks-pass <pass> --ks-alias <alias>`. Without `--keystore`, the script reuses `android/.probe-build/debug.jks` so incremental upgrades can install in place with `adb install -r`.
@@ -121,7 +121,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### Install & Launch
 
 ```bash
-adb install -r android/.probe-build/凤尾鱼_0.8.9_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.9.0_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```

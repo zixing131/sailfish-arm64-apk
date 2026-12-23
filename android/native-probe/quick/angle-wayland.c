@@ -10,7 +10,14 @@
 #include <time.h>
 #include <unistd.h>
 
+static EGLNativeDisplayType g_cached_wl_display = (EGLNativeDisplayType)0;
+
 EGLDisplay eglGetDisplay(EGLNativeDisplayType display) {
+    if (display) {
+        g_cached_wl_display = display;
+    } else if (g_cached_wl_display) {
+        display = g_cached_wl_display;
+    }
     const EGLAttrib attrs[] = { EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE,
         EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE, EGL_PLATFORM_WAYLAND_KHR, EGL_NONE };
     return eglGetPlatformDisplay(EGL_PLATFORM_ANGLE_ANGLE, (void *)display, attrs);
@@ -43,7 +50,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
     static _Thread_local int (*consume_direct_skip)(void);
     static _Thread_local int checked_direct;
     static _Thread_local int reported, init_pace;
-    static _Thread_local long long target_us, next_deadline;
+    static _Thread_local long long clamp_us, next_deadline;
     if (!checked_direct) {
         checked_direct = 1;
         consume_direct_skip = (int (*)(void))dlsym(RTLD_DEFAULT, "sfos_direct_consume_skip_swap");
@@ -58,7 +65,12 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
         long long mhz = ref ? atoll(ref) : 120000LL;
         if (mhz < 60000LL) mhz = 120000LL;
         if (mhz > 144000LL) mhz = 144000LL;
-        target_us = 1000000000LL / mhz;
+        // Let wl_surface_frame + Android Choreographer own exact 120/144 Hz VSync pacing;
+        // clamp runaway clients slightly above display refresh (~128 Hz at 120 Hz) with
+        // 200 us sleep-slack margin so Android timer jitter never causes 120 -> 60 FPS misses
+        // while avoiding 160+ FPS wasted GPU power on flagship SoCs.
+        long long target_us = 1000000000LL / mhz;
+        clamp_us = target_us > 2000 ? (target_us - 500) : target_us;
     }
     if (!swap || !swap(d, s)) return EGL_FALSE;
     if (!reported && getenv("SFOS_DEVICE_TESTS")) {
@@ -68,19 +80,16 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
             reported = 1;
         }
     }
-    // Pace threaded Wayland clients and Lipstick to the host display refresh rate (120/144 Hz)
-    // with ~150 us headroom so Choreographer VSyncs are never missed while eliminating 200+ FPS GPU heat.
-    if (target_us > 0) {
+    if (clamp_us > 0) {
         long long t1 = now_us();
-        long long pace_us = target_us > 2000 ? (target_us - 150) : target_us;
-        if (!next_deadline || t1 - next_deadline > pace_us * 2) {
-            next_deadline = t1 + pace_us;
+        if (!next_deadline || t1 - next_deadline > clamp_us * 2) {
+            next_deadline = t1 + clamp_us;
         } else {
             long long rem = next_deadline - t1;
-            if (rem > 200) sleep_us(rem);
+            if (rem > 400) sleep_us(rem - 200);
             long long after = now_us();
-            next_deadline += pace_us;
-            if (next_deadline < after) next_deadline = after + pace_us;
+            next_deadline += clamp_us;
+            if (next_deadline < after) next_deadline = after + clamp_us;
         }
     }
     return EGL_TRUE;

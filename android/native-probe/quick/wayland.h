@@ -34,6 +34,12 @@ private:
     const QSize desktopSize;
     const int frameBytes;
     uchar *pixels = nullptr;
+    int ahbDesktopFds[2] = {-1, -1};
+    uchar *ahbDesktopPtr[2] = {nullptr, nullptr};
+    int ahbDesktopStride = 0;
+    size_t ahbDesktopBytes = 0;
+    bool ahbDesktopReady = false;
+    bool writingAhb = false;
     int writing = 0, packing = 0, publishedPacking = -1;
     int radioRequest = 0;
     unsigned pressed = 0;

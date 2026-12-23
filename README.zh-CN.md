@@ -16,8 +16,8 @@
 - 私有隔离运行完整的旗鱼基础服务栈：用户/设备双 D-Bus 总线、`dconf`、`timed`（时钟/闹钟）、`profiled`（情景模式）、`ambienced`（氛围引擎）、`ofonod`、`maliit-server`（原生键盘）以及原版 `Lipstick` 桌面合成器。
 
 ### 2. Adreno GPU 硬件加速与 120 FPS 全屏直出合成
-- **Turnip Vulkan 硬件渲染**：内置 ANGLE（Wayland EGL）+ Mesa Turnip Vulkan 驱动，启动时通过带缓存的自检程序（`gpucheck`）自动探测本机硬件能力，支持骁龙 8 Elite（Adreno 830）、骁龙 8 Gen 2（Adreno 740）等兼容 Adreno 机型开启硬件加速，其余芯片自动无缝回退至 Mesa `llvmpipe`。
-- **全屏应用硬件直出（Direct Scanout）与动态刷新率**：自研 `libsfoscomp.so` + Android 原生 Adreno GLES3 两层硬件合成管线，全屏应用无遮挡时旁路 Lipstick 端 Turnip 读回开销，仅独立抓取 `ApplicationBackground` 氛围底层（彻底杜绝页面重影/残留），通过 Wayland `wl_listener` 安全托管客户端资源生命周期（任意子应用崩溃均不会拖垮原生桌面会话），搭配 4-PBO 环形队列、256 KB 原子工作窃取并行拷贝、自适应动态刷新率（空闲回落 `1` FPS / 滑动满帧 `120/144` Hz）、GUI 与渲染双线程一致的真实时钟动画驱动（软件 Mesa/WebView 应用显式隔离 `basic` 渲染循环，彻底消除浏览器菜单与社区客户端偶发慢动作动画）以及原生风格 3 位数（`1`–`999`）帧率浮窗，桌面交互与原生应用内均可稳定达到 **120 FPS** 满帧流畅表现。
+- **Turnip Vulkan 全链路硬件加速与持久化着色器缓存**：内置 ANGLE（Wayland EGL）+ Mesa Turnip Vulkan 驱动，启动时通过带缓存的自检程序（`gpucheck`）自动探测本机硬件能力，并在支持机型上为 Lipstick 合成器、全部原生旗鱼/Harbour 应用以及 **`maliit-server` 虚拟键盘**全面开启 Turnip 硬件渲染（搭配持久化 `MESA_SHADER_CACHE_DIR` 消除首次滑动着色器卡顿）；其余不兼容芯片及 Gecko/WebView 应用自动无缝回退至 Mesa `llvmpipe`。
+- **零拷贝 `AHardwareBuffer` 显示与流水线化 120 FPS 全屏直出**：自研纯 Bionic JNI 显示库 `libsfosdisplay.so`（无需 NDK），在 Android 端分配线性 `AHardwareBuffer` 并通过 `EGL_ANDROID_image_native_buffer`（`glEGLImageTargetTexture2DOES`）直接绑定为 GLES3 纹理，经 `SCM_RIGHTS` 将 `dma-buf` fd 共享给 `quick` 与 Lipstick（`libsfoscomp.so`），彻底省去 Android `GLThread`（`THREAD_PRIORITY_DISPLAY`）的单线程 Java `ByteBuffer.put` 与 `glTexSubImage2D` 上传开销；结合支持 stride 对齐的 4 线程工作窃取脏行拷贝（`DMA_BUF_IOCTL_SYNC`）、独立二进制 `AF_UNIX` `SOCK_DGRAM` 帧唤醒通道、`beforeSynchronizing` 并行流水线客户端帧回调、独立 `ApplicationBackground` 抓图、Wayland `wl_listener` 资源生命周期防护、自适应动态刷新率（`1`–`120/144` Hz）、双线程真实时钟动画驱动与 3 位数帧率浮窗，显著提升骁龙 8 Gen 2 与 8 Elite 的应用内满帧表现。
 - **原版旗鱼视觉体验**：
   - 完整集成官方 `sailfish-fonts` 全套字体（`SailSansPro-Light/ExtraLight`、简体中文默认回退字体文泉驿正黑 `wqy-zenhei.ttc`、8 套 `Lohit-*` 印度语系字体、`Amiri`、`Umpush`、`DejaVu`、`Liberation`、`NotoEmoji`、`Symbola`），键盘语言列表无空白字形，并自动扫描挂载第三方应用自带图标字体（如 FontAwesome）；
   - 还原官方 Sailfish OS 默认桌面图标排列顺序（电话、消息、浏览器、相机、联系人、商店、图库、设置等），同时保留用户后续自定义排序与文件夹；
@@ -50,7 +50,7 @@
 | 层级 | 目录位置 | 核心组件 |
 | --- | --- | --- |
 | **Android 宿主层** | `android/native-probe/quick/java/` | `QuickActivity`、`QuickRuntime`、`DesktopFiles`、`HostNetwork`、`HostBluetooth`、`HostLocation`、`HostCamera`、`HostVideos`、`DisplaySettingsActivity` |
-| **原生桥接与合成层** | `android/native-probe/quick/*.cpp`、`*.c` | `quick`（会话监督与 Wayland 合成器）、`libsfoscomp.so`、`libsfosshm.so`、`libsfosdata.so`、`libsfosfs.so`、`libsfosroot.so`、`libsfoscamera.so`、`libsfoscontacts.so`、`sfos-sshd`、`sfos-sh`、`sfos-su`、`sfos-cli`、`python3wrap`、`rpm`、`rpmdec`、`invoker`、`xdg-open` |
+| **原生桥接与合成层** | `android/native-probe/quick/*.cpp`、`*.c` | `quick`（会话监督与 Wayland 合成器）、`libsfosdisplay.so`（Bionic `AHardwareBuffer` 零拷贝显示 JNI）、`libsfoscomp.so`、`libsfosshm.so`、`libsfosdata.so`、`libsfosfs.so`、`libsfosroot.so`、`libsfoscamera.so`、`libsfoscontacts.so`、`sfos-sshd`、`sfos-sh`、`sfos-su`、`sfos-cli`、`python3wrap`、`rpm`、`rpmdec`、`invoker`、`xdg-open` |
 | **Sailfish 用户空间** | 由 Sailfish OS 5.2.0.22 ARM64 制备 | Termux glibc 2.44、Qt 5.6.3、Python 3.11 + PyOtherSide、Lipstick、Silica、Gecko 115、ANGLE + Turnip Vulkan / Mesa llvmpipe、官方应用与字体 |
 | **APK 构建工具链** | `android/build-probe.py`、`android/native_payload.py` | 直接调用 `javac` + `d8` + `aapt2` + `zipalign`（16 KiB 对齐）+ `apksigner` 打包，无需 Gradle 或 NDK |
 
@@ -110,10 +110,10 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 
 `android/build-probe.py` 会自动读取 [`android/native-probe/quick/AndroidManifest.xml`](android/native-probe/quick/AndroidManifest.xml) 中的 `android:versionName`，并在 `android/.probe-build/` 下按统一格式输出完成 16 KiB 对齐与签名的 APK：
 
-| 构建模式 | 命令行参数 | 输出文件名格式 | 当前版本示例（`0.8.9`） |
+| 构建模式 | 命令行参数 | 输出文件名格式 | 当前版本示例（`0.9.0`） |
 | --- | --- | --- | --- |
-| **Release 发布版** | `--release` | `凤尾鱼_<版本号>_release.apk` | `凤尾鱼_0.8.9_release.apk` |
-| **Debug 调试版** | *（默认）* | `凤尾鱼_<版本号>_debug.apk` | `凤尾鱼_0.8.9_debug.apk` |
+| **Release 发布版** | `--release` | `凤尾鱼_<版本号>_release.apk` | `凤尾鱼_0.9.0_release.apk` |
+| **Debug 调试版** | *（默认）* | `凤尾鱼_<版本号>_debug.apk` | `凤尾鱼_0.9.0_debug.apk` |
 
 - `--release` 模式会关闭 Java 调试符号（`javac -g:none`）、启用 `D8 --release` 优化，并在清单中写入 `android:debuggable="false"`。
 - 如需使用自有正式签名密钥，可追加 `--keystore <密钥路径> --ks-pass <密码参数> --ks-alias <别名>`；默认复用 `android/.probe-build/debug.jks`，方便日常使用 `adb install -r` 保留数据覆盖安装。
@@ -121,7 +121,7 @@ python3 android/build-probe.py --quick android/.probe-build/desktop --release
 ### 安装与启动
 
 ```bash
-adb install -r android/.probe-build/凤尾鱼_0.8.9_release.apk
+adb install -r android/.probe-build/凤尾鱼_0.9.0_release.apk
 adb shell am start -W -n org.sailfishos.nativedesktop/org.sailfishos.nativequick.QuickActivity
 adb logcat -s SailfishQuick
 ```

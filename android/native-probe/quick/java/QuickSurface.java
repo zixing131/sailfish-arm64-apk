@@ -13,14 +13,57 @@ import javax.microedition.khronos.opengles.GL10;
 import static android.opengl.GLES30.*;
 
 final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer {
+    private static final boolean NATIVE_OK;
+    static {
+        boolean ok = false;
+        try {
+            System.loadLibrary("sfosdisplay");
+            ok = true;
+        } catch (Throwable t) {
+            Log.w(QuickActivity.TAG, "libsfosdisplay unavailable, using Java fallback: " + t);
+        }
+        NATIVE_OK = ok;
+    }
+
+    private static native void nativeBoostThread();
+    private static native long nativeAllocPool(int width, int height, String socketPath);
+    private static native int[] nativeBindTextures(long poolHandle);
+    private static native void nativeUnbindTextures(long poolHandle);
+    private static native void nativeDestroyPool(long poolHandle);
+    private static native void nativeFastCopy(ByteBuffer dst, int dstOff, ByteBuffer src, int srcOff, int bytes);
+    private static native int nativeCreateWakeSocket(String path);
+    private static native int nativeWaitWake(int fd);
+    private static native void nativeCloseFd(int fd);
+
+    static long allocAhbPool(int width, int height, String socketPath) {
+        return NATIVE_OK ? nativeAllocPool(width, height, socketPath) : 0L;
+    }
+    static void destroyAhbPool(long poolHandle) {
+        if (NATIVE_OK && poolHandle != 0L) nativeDestroyPool(poolHandle);
+    }
+    static int createWakeSocket(String path) {
+        return NATIVE_OK ? nativeCreateWakeSocket(path) : -1;
+    }
+    static int waitWake(int fd) {
+        return (NATIVE_OK && fd >= 0) ? nativeWaitWake(fd) : -1;
+    }
+    static void closeFd(int fd) {
+        if (NATIVE_OK && fd >= 0) nativeCloseFd(fd);
+    }
+
     final int canvasWidth, canvasHeight;
     volatile RectF bounds = new RectF();
     private final int[] current = new int[QuickFrame.MAX_WORDS];
     private int size, box, rgba, radius, raster, uvRect;
     private final ByteBuffer layer = ByteBuffer.allocateDirect(QuickFrame.LAYER_WIDTH * QuickFrame.LAYER_HEIGHT * 4);
-    private boolean visible, upload;
+    private boolean visible, upload, desktopAhb;
+    private int desktopSlot;
     private ByteBuffer desktop;
     private volatile QuickRuntime.DirectBuffers directBuffers;
+    private volatile long ahbPoolHandle;
+    private long boundAhbPool;
+    private final int[] ahbDirectTex = new int[3];
+    private final int[] ahbDesktopTex = new int[2];
     private boolean directPending;
     private int panelTex, bgTex, appTex, fpsAtlasTex;
     private boolean bgTexReady, appTexReady;
@@ -61,6 +104,55 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
 
     void setDirectBuffers(QuickRuntime.DirectBuffers buffers) {
         directBuffers = buffers;
+    }
+
+    void setAhbPool(long poolHandle) {
+        ahbPoolHandle = poolHandle;
+    }
+
+    void releaseAhbPool(long poolHandle) {
+        if (poolHandle == 0L) return;
+        ahbPoolHandle = 0L;
+        var latch = new java.util.concurrent.CountDownLatch(1);
+        queueEvent(() -> {
+            try {
+                if (NATIVE_OK && boundAhbPool == poolHandle) {
+                    nativeUnbindTextures(boundAhbPool);
+                    Arrays.fill(ahbDirectTex, 0);
+                    Arrays.fill(ahbDesktopTex, 0);
+                    boundAhbPool = 0L;
+                }
+            } finally {
+                latch.countDown();
+            }
+        });
+        try { latch.await(300, java.util.concurrent.TimeUnit.MILLISECONDS); }
+        catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        destroyAhbPool(poolHandle);
+    }
+
+    private void ensureAhbTextures() {
+        long handle = ahbPoolHandle;
+        if (!NATIVE_OK || handle == boundAhbPool) return;
+        if (boundAhbPool != 0L) {
+            nativeUnbindTextures(boundAhbPool);
+            Arrays.fill(ahbDirectTex, 0);
+            Arrays.fill(ahbDesktopTex, 0);
+            boundAhbPool = 0L;
+        }
+        if (handle != 0L) {
+            int[] ids = nativeBindTextures(handle);
+            if (ids != null && ids.length >= 5) {
+                ahbDirectTex[0] = ids[0];
+                ahbDirectTex[1] = ids[1];
+                ahbDirectTex[2] = ids[2];
+                ahbDesktopTex[0] = ids[3];
+                ahbDesktopTex[1] = ids[4];
+                boundAhbPool = handle;
+                Log.i(QuickActivity.TAG, "SFOS_AHB_TEXTURES=bound direct="
+                        + ids[0] + "," + ids[1] + "," + ids[2] + " desktop=" + ids[3] + "," + ids[4]);
+            }
+        }
     }
 
     void setTargetRefreshHz(float hz) {
@@ -125,13 +217,13 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             frameBurstCount = 1;
         } else {
             frameBurstCount++;
-            if (frameBurstCount == 8) {
-                long targetUntil = now + 1200L;
+            if (frameBurstCount == 6) {
+                long targetUntil = now + 1500L;
                 post(() -> {
                     boostUntilMs = Math.max(boostUntilMs, targetUntil);
                     if (!highRateApplied) applySurfaceFrameRate(true);
                     removeCallbacks(releaseHighRateTask);
-                    postDelayed(releaseHighRateTask, 1250L);
+                    postDelayed(releaseHighRateTask, 1550L);
                 });
             }
         }
@@ -180,6 +272,8 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             directPending = false;
             if (trace != null) queued = System.nanoTime();
             desktop = pixels;
+            desktopAhb = QuickFrame.isAhb(message);
+            desktopSlot = message & 1;
             // The newest slot is complete, but the GPU may still lack several intervening changes.
             int top = QuickFrame.skipTop(message), bottom = QuickFrame.skipBottom(message);
             skipTop = upload ? Math.min(skipTop, top) : top;
@@ -209,6 +303,11 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     }
 
     @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+        if (NATIVE_OK) nativeBoostThread();
+        // Context recreated: old EGLImage texture IDs belong to the dead context.
+        boundAhbPool = 0L;
+        Arrays.fill(ahbDirectTex, 0);
+        Arrays.fill(ahbDesktopTex, 0);
         int program = glCreateProgram();
         int vertex = shader(GL_VERTEX_SHADER, """
             #version 300 es
@@ -323,8 +422,17 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
 
-    private void uploadFullViaPbo(ByteBuffer srcBuf, int targetTex) {
-        int fullBytes = canvasWidth * canvasHeight * 4;
+    private void uploadPartialViaPbo(ByteBuffer srcBuf, int targetTex, int topSkip, int botSkip) {
+        int stride = canvasWidth * 4;
+        int fullBytes = stride * canvasHeight;
+        int first = Math.max(0, Math.min(topSkip, canvasHeight - 1));
+        int rows = canvasHeight - first - Math.max(0, botSkip);
+        if (rows <= 0 || rows > canvasHeight) {
+            first = 0;
+            rows = canvasHeight;
+        }
+        int offset = first * stride;
+        int bytes = rows * stride;
         glBindTexture(GL_TEXTURE_2D, targetTex);
         if (pbos[0] != 0) {
             if (pboCapacity < fullBytes) {
@@ -337,27 +445,32 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             int pbo = pbos[pboIndex];
             pboIndex = (pboIndex + 1) & 3;
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
-            var mapped = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, fullBytes,
+            var mapped = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, bytes,
                     GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
             if (mapped instanceof ByteBuffer) {
-                var dup = srcBuf.duplicate();
-                dup.position(0).limit(fullBytes);
-                ((ByteBuffer) mapped).put(dup);
+                if (NATIVE_OK) {
+                    nativeFastCopy((ByteBuffer) mapped, 0, srcBuf, offset, bytes);
+                } else {
+                    var dup = srcBuf.duplicate();
+                    dup.position(offset).limit(offset + bytes);
+                    ((ByteBuffer) mapped).put(dup);
+                }
                 glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
                 glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, canvasWidth, canvasHeight, GL_RGBA, GL_UNSIGNED_BYTE, null);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, first, canvasWidth, rows, GL_RGBA, GL_UNSIGNED_BYTE, null);
                 glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
                 return;
             }
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         }
         var dup = srcBuf.duplicate();
-        dup.position(0).limit(fullBytes);
+        dup.position(offset).limit(offset + bytes);
         glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, canvasWidth, canvasHeight, GL_RGBA, GL_UNSIGNED_BYTE, dup);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, first, canvasWidth, rows, GL_RGBA, GL_UNSIGNED_BYTE, dup);
     }
 
     private void drawDirectFrame(QuickRuntime.DirectBuffers db) {
+        ensureAhbTextures();
         ByteBuffer hdr = db.header;
         int appSeq = hdr.getInt(4);
         int appSlot = hdr.getInt(8);
@@ -371,6 +484,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         int fpsAtlasH = hdr.getInt(48);
         int fpsCellW = hdr.getInt(52);
         int fpsHistPos = hdr.getInt(56);
+        boolean appAhb = hdr.getInt(540) == 1 && appSlot >= 0 && appSlot < 3 && ahbDirectTex[appSlot] != 0;
 
         if (bgSeq != lastBgSeq) {
             glBindTexture(GL_TEXTURE_2D, bgTex);
@@ -386,15 +500,25 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             }
             lastBgSeq = bgSeq;
         }
-        if (appSeq != lastAppSeq && appSlot >= 0 && appSlot < 3) {
-            if (!appTexReady) {
-                glBindTexture(GL_TEXTURE_2D, appTex);
-                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, canvasWidth, canvasHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
-                appTexReady = true;
-            }
-            uploadFullViaPbo(db.appSlots[appSlot], appTex);
+        int activeAppTex = 0;
+        if (appAhb) {
+            // Zero-copy path: Lipstick already wrote directly into the AHardwareBuffer DMA-BUF!
+            activeAppTex = ahbDirectTex[appSlot];
             lastAppSeq = appSeq;
+        } else {
+            if (appSeq != lastAppSeq && appSlot >= 0 && appSlot < 3) {
+                if (!appTexReady) {
+                    glBindTexture(GL_TEXTURE_2D, appTex);
+                    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, canvasWidth, canvasHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+                    appTexReady = true;
+                    uploadPartialViaPbo(db.appSlots[appSlot], appTex, 0, 0);
+                } else {
+                    uploadPartialViaPbo(db.appSlots[appSlot], appTex, hdr.getInt(544), hdr.getInt(548));
+                }
+                lastAppSeq = appSeq;
+            }
+            if (appTexReady) activeAppTex = appTex;
         }
 
         // Layer 0: Static Sailfish ApplicationBackground (opaque RGBA).
@@ -405,10 +529,10 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
         // Layer 1: Active fullscreen Sailfish app (BGRA premultiplied alpha).
-        if (appTexReady) {
+        if (activeAppTex != 0) {
             glEnable(GL_BLEND);
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            glBindTexture(GL_TEXTURE_2D, appTex);
+            glBindTexture(GL_TEXTURE_2D, activeAppTex);
             glUniform1i(raster, 2);
             glUniform4f(box, 0f, 0f, canvasWidth, canvasHeight);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -510,12 +634,13 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             return;
         }
 
+        ensureAhbTextures();
         glClear(GL_COLOR_BUFFER_BIT);
         long published = 0, sample = 0, submit = 0;
         int snapshotFormat = -1;
         if (measured != null) measured.join();
         boolean drawQuad = false, pboUpload = false, isDesktopQuad = false;
-        int quadH = 0, quadPacking = 0, uSkipTop = 0, uRows = 0, uFormat = 0, uType = 0;
+        int quadH = 0, quadPacking = 0, uSkipTop = 0, uRows = 0, uFormat = 0, uType = 0, drawTex = panelTex;
         long uBegin = 0;
         glBindTexture(GL_TEXTURE_2D, panelTex);
         synchronized (current) {
@@ -532,7 +657,12 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                 isDesktopQuad = desktop != null;
                 quadH = isDesktopQuad ? canvasHeight : QuickFrame.LAYER_HEIGHT;
                 quadPacking = packing;
-                if (upload) {
+                if (isDesktopQuad && desktopAhb && trace == null && desktopSlot >= 0 && desktopSlot < 2
+                        && ahbDesktopTex[desktopSlot] != 0) {
+                    // Zero-copy desktop frame: quick already wrote dirty rows into AHardwareBuffer DMA-BUF!
+                    drawTex = ahbDesktopTex[desktopSlot];
+                    upload = false;
+                } else if (upload) {
                     boolean rgb565 = packing == 2;
                     int format = rgb565 ? GL_RGB : GL_RGBA;
                     int type = rgb565 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
@@ -573,9 +703,13 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
                         var mapped = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, uploadBytes,
                                 GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
                         if (mapped instanceof ByteBuffer) {
-                            var src = desktop.duplicate();
-                            src.position(byteOffset).limit(byteOffset + uploadBytes);
-                            ((ByteBuffer) mapped).put(src);
+                            if (NATIVE_OK) {
+                                nativeFastCopy((ByteBuffer) mapped, 0, desktop, byteOffset, uploadBytes);
+                            } else {
+                                var src = desktop.duplicate();
+                                src.position(byteOffset).limit(byteOffset + uploadBytes);
+                                ((ByteBuffer) mapped).put(src);
+                            }
                             glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
                             // Release the shared frame slot lock before submitting glTexSubImage2D & draw.
                             pboUpload = true;
@@ -607,10 +741,12 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             if (uBegin != 0) Log.i(QuickActivity.TAG, "SFOS_UPLOAD_NS=" + (System.nanoTime() - uBegin) + " rows=" + uRows);
         }
         if (drawQuad) {
+            glBindTexture(GL_TEXTURE_2D, drawTex);
             glUniform1i(raster, quadPacking == 1 ? 2 : 1);
             glUniform4f(box, 0, isDesktopQuad ? 0 : 628, canvasWidth, quadH);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             glUniform1i(raster, 0);
+            if (drawTex != panelTex) glBindTexture(GL_TEXTURE_2D, panelTex);
         }
         long now = System.nanoTime();
         if (trace != null) measureDraw(now, snapshotFormat, published, sample, submit);

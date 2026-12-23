@@ -10,10 +10,14 @@
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <atomic>
 #include <cstdio>
@@ -77,6 +81,7 @@ namespace {
 struct ParallelPboCopy {
     static constexpr int kWorkers = 3;
     static constexpr size_t kStripe = 256u * 1024u;
+    static constexpr int kRowStripe = 64;
     pthread_t threads[kWorkers]{};
     pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     pthread_cond_t go = PTHREAD_COND_INITIALIZER;
@@ -88,14 +93,31 @@ struct ParallelPboCopy {
     unsigned char *dst = nullptr;
     const unsigned char *src = nullptr;
     size_t totalLen = 0;
+    bool stridedMode = false;
+    size_t dstPitch = 0;
+    size_t srcPitch = 0;
+    size_t rowBytes = 0;
+    int totalRows = 0;
     std::atomic<size_t> cursor{0};
 
-    void runStripes(unsigned char *d, const unsigned char *s, size_t total) {
-        for (;;) {
-            const size_t begin = cursor.fetch_add(kStripe, std::memory_order_relaxed);
-            if (begin >= total) break;
-            const size_t len = (total - begin < kStripe) ? (total - begin) : kStripe;
-            std::memcpy(d + begin, s + begin, len);
+    void runWork(unsigned char *d, const unsigned char *s, size_t total,
+                 bool strided, size_t dp, size_t sp, size_t rb, int rows) {
+        if (!strided) {
+            for (;;) {
+                const size_t begin = cursor.fetch_add(kStripe, std::memory_order_relaxed);
+                if (begin >= total) break;
+                const size_t len = (total - begin < kStripe) ? (total - begin) : kStripe;
+                std::memcpy(d + begin, s + begin, len);
+            }
+        } else {
+            for (;;) {
+                const int begin = int(cursor.fetch_add(size_t(kRowStripe), std::memory_order_relaxed));
+                if (begin >= rows) break;
+                const int end = (rows - begin < kRowStripe) ? rows : (begin + kRowStripe);
+                for (int y = begin; y < end; ++y) {
+                    std::memcpy(d + size_t(y) * dp, s + size_t(y) * sp, rb);
+                }
+            }
         }
     }
 
@@ -110,13 +132,29 @@ struct ParallelPboCopy {
             unsigned char *d = self->dst;
             const unsigned char *s = self->src;
             const size_t total = self->totalLen;
+            const bool strided = self->stridedMode;
+            const size_t dp = self->dstPitch;
+            const size_t sp = self->srcPitch;
+            const size_t rb = self->rowBytes;
+            const int rows = self->totalRows;
             pthread_mutex_unlock(&self->mu);
-            self->runStripes(d, s, total);
+            self->runWork(d, s, total, strided, dp, sp, rb, rows);
             pthread_mutex_lock(&self->mu);
             if (--self->remaining == 0) pthread_cond_signal(&self->done);
         }
         pthread_mutex_unlock(&self->mu);
         return nullptr;
+    }
+
+    void ensureStarted() {
+        if (initialized) return;
+        initialized = true;
+        for (int i = 0; i < kWorkers; ++i) {
+            if (pthread_create(&threads[i], nullptr, worker, this) == 0)
+                ++startedCount;
+            else
+                break;
+        }
     }
 
     void copy(void *d_void, const void *s_void, size_t n) {
@@ -126,15 +164,7 @@ struct ParallelPboCopy {
             std::memcpy(d, s, n);
             return;
         }
-        if (!initialized) {
-            initialized = true;
-            for (int i = 0; i < kWorkers; ++i) {
-                if (pthread_create(&threads[i], nullptr, worker, this) == 0)
-                    ++startedCount;
-                else
-                    break;
-            }
-        }
+        ensureStarted();
         if (startedCount == 0) {
             std::memcpy(d, s, n);
             return;
@@ -143,12 +173,49 @@ struct ParallelPboCopy {
         dst = d;
         src = s;
         totalLen = n;
+        stridedMode = false;
         cursor.store(0, std::memory_order_relaxed);
         remaining = startedCount;
         ++generation;
         pthread_cond_broadcast(&go);
         pthread_mutex_unlock(&mu);
-        runStripes(d, s, n);
+        runWork(d, s, n, false, 0, 0, 0, 0);
+        pthread_mutex_lock(&mu);
+        while (remaining > 0) pthread_cond_wait(&done, &mu);
+        pthread_mutex_unlock(&mu);
+    }
+
+    void copyRows(void *d_void, size_t dp, const void *s_void, size_t sp, size_t rb, int rows) {
+        auto *d = static_cast<unsigned char *>(d_void);
+        const auto *s = static_cast<const unsigned char *>(s_void);
+        if (rows <= 0 || rb == 0) return;
+        if (dp == rb && sp == rb) {
+            copy(d, s, size_t(rows) * rb);
+            return;
+        }
+        if (size_t(rows) * rb < (1u << 20)) {
+            for (int y = 0; y < rows; ++y) std::memcpy(d + size_t(y) * dp, s + size_t(y) * sp, rb);
+            return;
+        }
+        ensureStarted();
+        if (startedCount == 0) {
+            for (int y = 0; y < rows; ++y) std::memcpy(d + size_t(y) * dp, s + size_t(y) * sp, rb);
+            return;
+        }
+        pthread_mutex_lock(&mu);
+        dst = d;
+        src = s;
+        stridedMode = true;
+        dstPitch = dp;
+        srcPitch = sp;
+        rowBytes = rb;
+        totalRows = rows;
+        cursor.store(0, std::memory_order_relaxed);
+        remaining = startedCount;
+        ++generation;
+        pthread_cond_broadcast(&go);
+        pthread_mutex_unlock(&mu);
+        runWork(d, s, 0, true, dp, sp, rb, rows);
         pthread_mutex_lock(&mu);
         while (remaining > 0) pthread_cond_wait(&done, &mu);
         pthread_mutex_unlock(&mu);
@@ -342,6 +409,25 @@ struct DirectScanout {
     DirectHeader *hdr = nullptr;
     unsigned char *atlasBuf = nullptr;
 
+    // Zero-copy Android AHardwareBuffer direct scanout slots (bypass Java ByteBuffer.put + glTexSubImage2D).
+    int ahbFds[3] = {-1, -1, -1};
+    unsigned char *ahbPtr[3] = {nullptr, nullptr, nullptr};
+    size_t ahbStrideBytes = 0;
+    size_t ahbSlotBytes = 0;
+    bool ahbActive = false;
+
+    // Dedicated binary AF_UNIX SOCK_DGRAM wakeup socket (bypasses stderr log pipe).
+    int wakeFd = -1;
+    struct sockaddr_un wakeAddr{};
+    socklen_t wakeAddrLen = 0;
+
+    // Dirty-row tracking across the 3-slot direct ring (cached CPU shadow avoids reading uncached DMA-BUF).
+    std::vector<unsigned char> directShadow;
+    bool shadowValid = false;
+    int fullStreak = 0;
+    int slotDirtyTop[3] = {0, 0, 0};
+    int slotDirtyEnd[3] = {0, 0, 0};
+
     std::atomic<bool> eligible{false};
     std::atomic<bool> bgCaptured{false};
     std::atomic<uint64_t> curBgKey{0};
@@ -350,6 +436,111 @@ struct DirectScanout {
     std::atomic<bool> needsSyncFromDirect{false};
     void *wlDisplay = nullptr;
     void *wlSurface = nullptr;
+
+    void initAhbAndWakeLocked(int w, int h) {
+        if (const char *wakePath = std::getenv("SFOS_DIRECT_WAKE"); wakePath && *wakePath) {
+            const size_t len = std::strlen(wakePath);
+            if (len > 0 && len < sizeof(wakeAddr.sun_path)) {
+                int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+                if (fd >= 0) {
+                    std::memset(&wakeAddr, 0, sizeof(wakeAddr));
+                    wakeAddr.sun_family = AF_UNIX;
+                    std::memcpy(wakeAddr.sun_path, wakePath, len + 1);
+                    wakeAddrLen = socklen_t(sizeof(wakeAddr.sun_family) + len + 1);
+                    wakeFd = fd;
+                }
+            }
+        }
+        const char *ahbPath = std::getenv("SFOS_AHB_SOCKET");
+        if (!ahbPath || !*ahbPath) return;
+        const size_t len = std::strlen(ahbPath);
+        if (len == 0 || len >= sizeof(sockaddr_un::sun_path)) return;
+        int sfd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (sfd < 0) return;
+        struct sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        std::memcpy(addr.sun_path, ahbPath, len + 1);
+        if (::connect(sfd, reinterpret_cast<struct sockaddr *>(&addr),
+                      socklen_t(sizeof(addr.sun_family) + len + 1)) != 0) {
+            ::close(sfd);
+            return;
+        }
+        AhbWireInfo info{};
+        struct iovec iov{ &info, sizeof(info) };
+        alignas(struct cmsghdr) char cbuf[CMSG_SPACE(sizeof(int) * SFOS_AHB_TOTAL_SLOTS)]{};
+        struct msghdr msg{};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cbuf;
+        msg.msg_controllen = sizeof(cbuf);
+        ssize_t n;
+        do { n = ::recvmsg(sfd, &msg, MSG_CMSG_CLOEXEC); } while (n < 0 && errno == EINTR);
+        ::close(sfd);
+        if (n != ssize_t(sizeof(info)) || info.magic != SFOS_AHB_MAGIC
+                || int(info.width) != w || int(info.height) != h
+                || (info.flags & 1u) == 0 || int(info.directStridePx) < w) {
+            return;
+        }
+        int recFds[SFOS_AHB_TOTAL_SLOTS];
+        for (int i = 0; i < SFOS_AHB_TOTAL_SLOTS; ++i) recFds[i] = -1;
+        int gotFds = 0;
+        for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
+            if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
+                const size_t dataBytes = cm->cmsg_len - CMSG_LEN(0);
+                const int cnt = int(dataBytes / sizeof(int));
+                for (int i = 0; i < cnt && gotFds < SFOS_AHB_TOTAL_SLOTS; ++i) {
+                    std::memcpy(&recFds[gotFds++], CMSG_DATA(cm) + size_t(i) * sizeof(int), sizeof(int));
+                }
+            }
+        }
+        // Close desktop slots [3..4] (used by quick); keep direct slots [0..2].
+        for (int i = SFOS_AHB_DIRECT_SLOTS; i < gotFds; ++i) {
+            if (recFds[i] >= 0) ::close(recFds[i]);
+        }
+        if (gotFds < SFOS_AHB_DIRECT_SLOTS) {
+            for (int i = 0; i < gotFds; ++i) if (recFds[i] >= 0) ::close(recFds[i]);
+            return;
+        }
+        const size_t strideBytes = size_t(info.directStridePx) * 4u;
+        const size_t slotBytes = size_t(info.directBytes);
+        if (slotBytes < strideBytes * size_t(h)) {
+            for (int i = 0; i < SFOS_AHB_DIRECT_SLOTS; ++i) ::close(recFds[i]);
+            return;
+        }
+        bool ok = true;
+        for (int i = 0; i < SFOS_AHB_DIRECT_SLOTS; ++i) {
+            void *p = ::mmap(nullptr, slotBytes, PROT_READ | PROT_WRITE, MAP_SHARED, recFds[i], 0);
+            if (p == MAP_FAILED) { ok = false; break; }
+            ahbFds[i] = recFds[i];
+            ahbPtr[i] = static_cast<unsigned char *>(p);
+        }
+        if (!ok) {
+            for (int i = 0; i < SFOS_AHB_DIRECT_SLOTS; ++i) {
+                if (ahbPtr[i]) { ::munmap(ahbPtr[i], slotBytes); ahbPtr[i] = nullptr; }
+                if (ahbFds[i] >= 0) { ::close(ahbFds[i]); ahbFds[i] = -1; }
+                else if (recFds[i] >= 0) ::close(recFds[i]);
+            }
+            return;
+        }
+        ahbStrideBytes = strideBytes;
+        ahbSlotBytes = slotBytes;
+        ahbActive = true;
+        hdr->appAhbMode.store(1, std::memory_order_release);
+        fprintf(stderr, "SFOS_DIRECT_AHB=ready stride=%u bytes=%zu wake=%d\n",
+                info.directStridePx, slotBytes, wakeFd >= 0 ? 1 : 0);
+    }
+
+    void notifyReady() const {
+        if (wakeFd >= 0) {
+            const unsigned char b = 1;
+            if (::sendto(wakeFd, &b, 1, MSG_DONTWAIT,
+                         reinterpret_cast<const struct sockaddr *>(&wakeAddr), wakeAddrLen) == 1) {
+                return;
+            }
+        }
+        ssize_t r = ::write(STDERR_FILENO, "SFOS_DIRECT_READY\n", 18);
+        (void)r;
+    }
 
     bool ensureMapped(int w, int h) {
         if (base) return w == screenW && h == screenH;
@@ -398,17 +589,123 @@ struct DirectScanout {
         hdr->width.store(uint32_t(w), std::memory_order_relaxed);
         hdr->height.store(uint32_t(h), std::memory_order_relaxed);
         hdr->active.store(0, std::memory_order_release);
-        fprintf(stderr, "SFOS_DIRECT_SHM=ready %dx%d bytes=%zu\n", w, h, expected);
+        hdr->appAhbMode.store(0, std::memory_order_release);
+        hdr->dirtyTop.store(0, std::memory_order_relaxed);
+        hdr->dirtyBottom.store(0, std::memory_order_relaxed);
+        for (int i = 0; i < 3; ++i) { slotDirtyTop[i] = 0; slotDirtyEnd[i] = h; }
+        initAhbAndWakeLocked(w, h);
+        fprintf(stderr, "SFOS_DIRECT_SHM=ready %dx%d bytes=%zu ahb=%d\n", w, h, expected, int(ahbActive));
         pthread_mutex_unlock(&mu);
         return true;
     }
 
     unsigned char *appSlotPtr(int slot) const {
-        return base + size_t(slot) * frameBytes;
+        return ahbActive ? ahbPtr[slot] : (base + size_t(slot) * frameBytes);
+    }
+
+    size_t appSlotStride() const {
+        return ahbActive ? ahbStrideBytes : (size_t(screenW) * 4u);
     }
 
     unsigned char *bgSlotPtr() const {
         return base + 3u * frameBytes;
+    }
+
+    void resetDirtyAll() {
+        shadowValid = false;
+        fullStreak = 0;
+        for (int i = 0; i < 3; ++i) { slotDirtyTop[i] = 0; slotDirtyEnd[i] = screenH; }
+    }
+
+    // Writes changed rows into slot (with DMA_BUF_IOCTL_SYNC when AHB-backed).
+    // Returns false if the new frame is pixel-identical to the already displayed frame.
+    bool writeAppFrame(int slot, const unsigned char *src, int w, int h, int &outSkipTop, int &outSkipBottom) {
+        const size_t srcStride = size_t(w) * 4u;
+        if (directShadow.size() != frameBytes) {
+            directShadow.assign(frameBytes, 0);
+            resetDirtyAll();
+        }
+        int first = 0, end = h;
+        const bool bypassShadow = fullStreak >= 2 && (fullStreak % 60) != 0;
+        if (!bypassShadow && shadowValid) {
+            const unsigned char *sh = directShadow.data();
+            while (first < end && std::memcmp(sh + size_t(first) * srcStride, src + size_t(first) * srcStride, srcStride) == 0)
+                ++first;
+            if (first == end) {
+                fullStreak = 0;
+                return false;
+            }
+            while (end > first + 1 && std::memcmp(sh + size_t(end - 1) * srcStride, src + size_t(end - 1) * srcStride, srcStride) == 0)
+                --end;
+        }
+        for (int k = 0; k < 3; ++k) {
+            if (first < slotDirtyTop[k]) slotDirtyTop[k] = first;
+            if (end > slotDirtyEnd[k]) slotDirtyEnd[k] = end;
+        }
+        const int copyFirst = (slotDirtyTop[slot] < slotDirtyEnd[slot]) ? slotDirtyTop[slot] : first;
+        const int copyEnd = (slotDirtyTop[slot] < slotDirtyEnd[slot]) ? slotDirtyEnd[slot] : end;
+        const int copyRows = copyEnd - copyFirst;
+        const size_t dstStride = appSlotStride();
+        unsigned char *dst = appSlotPtr(slot);
+
+        if (ahbActive && ahbFds[slot] >= 0) {
+            sfos_dma_buf_sync s{ SFOS_DMA_BUF_SYNC_START | SFOS_DMA_BUF_SYNC_WRITE };
+            ::ioctl(ahbFds[slot], SFOS_DMA_BUF_IOCTL_SYNC, &s);
+        }
+        pboCopier().copyRows(dst + size_t(copyFirst) * dstStride, dstStride,
+                             src + size_t(copyFirst) * srcStride, srcStride,
+                             srcStride, copyRows);
+        if (ahbActive && ahbFds[slot] >= 0) {
+            sfos_dma_buf_sync s{ SFOS_DMA_BUF_SYNC_END | SFOS_DMA_BUF_SYNC_WRITE };
+            ::ioctl(ahbFds[slot], SFOS_DMA_BUF_IOCTL_SYNC, &s);
+        }
+        slotDirtyTop[slot] = h;
+        slotDirtyEnd[slot] = 0;
+
+        const int changedRows = end - first;
+        if (changedRows >= (h * 3) / 4) {
+            ++fullStreak;
+            if (fullStreak >= 2 && (fullStreak % 60) != 0) {
+                shadowValid = false;
+                for (int k = 0; k < 3; ++k) {
+                    if (k != slot) { slotDirtyTop[k] = 0; slotDirtyEnd[k] = h; }
+                }
+            } else {
+                pboCopier().copy(directShadow.data() + size_t(first) * srcStride,
+                                 src + size_t(first) * srcStride,
+                                 size_t(changedRows) * srcStride);
+                shadowValid = true;
+            }
+        } else {
+            fullStreak = 0;
+            pboCopier().copy(directShadow.data() + size_t(first) * srcStride,
+                             src + size_t(first) * srcStride,
+                             size_t(changedRows) * srcStride);
+            shadowValid = true;
+        }
+        outSkipTop = first;
+        outSkipBottom = h - end;
+        return true;
+    }
+
+    const unsigned char *readCompactSlot(int slot) {
+        if (shadowValid && directShadow.size() == frameBytes) return directShadow.data();
+        if (!ahbActive) return base + size_t(slot) * frameBytes;
+        if (directShadow.size() != frameBytes) directShadow.assign(frameBytes, 0);
+        if (ahbFds[slot] >= 0) {
+            sfos_dma_buf_sync s{ SFOS_DMA_BUF_SYNC_START | SFOS_DMA_BUF_SYNC_READ };
+            ::ioctl(ahbFds[slot], SFOS_DMA_BUF_IOCTL_SYNC, &s);
+        }
+        const size_t compactStride = size_t(screenW) * 4u;
+        pboCopier().copyRows(directShadow.data(), compactStride,
+                             ahbPtr[slot], ahbStrideBytes,
+                             compactStride, screenH);
+        if (ahbFds[slot] >= 0) {
+            sfos_dma_buf_sync s{ SFOS_DMA_BUF_SYNC_END | SFOS_DMA_BUF_SYNC_READ };
+            ::ioctl(ahbFds[slot], SFOS_DMA_BUF_IOCTL_SYNC, &s);
+        }
+        shadowValid = true;
+        return directShadow.data();
     }
 };
 
@@ -691,7 +988,9 @@ public:
         if (d.base && d.eligible.load(std::memory_order_acquire)
                 && !d.hasAppFrame.load(std::memory_order_relaxed)
                 && !pending.isNull() && w == d.screenW && h == d.screenH) {
-            pboCopier().copy(d.appSlotPtr(0), pending.constBits(), d.frameBytes);
+            int st = 0, sb = 0;
+            d.resetDirtyAll();
+            d.writeAppFrame(0, pending.constBits(), w, h, st, sb);
             d.lastWrittenSlot.store(0, std::memory_order_release);
             d.hasAppFrame.store(true, std::memory_order_release);
         }
@@ -702,7 +1001,7 @@ public:
                 && d.base && w == d.screenW && h == d.screenH) {
             const int lastSlot = d.lastWrittenSlot.load(std::memory_order_acquire);
             if (lastSlot >= 0 && lastSlot < 3) {
-                p.uploadBuffer(slot, d.appSlotPtr(lastSlot), w, h, 0, h);
+                p.uploadBuffer(slot, d.readCompactSlot(lastSlot), w, h, 0, h);
                 slot->dirtyFull = true;
                 slot->fullStreak = 0;
                 bypassed = false;
@@ -791,6 +1090,7 @@ void sfos_direct_begin_frame(int eligible, uint64_t bgKey, int w, int h, int fps
         d.curBgKey.store(bgKey, std::memory_order_relaxed);
         d.bgCaptured.store(false, std::memory_order_release);
         d.hasAppFrame.store(false, std::memory_order_release);
+        d.resetDirtyAll();
         if (d.hdr->active.load(std::memory_order_relaxed) != 0) {
             d.hdr->active.store(0, std::memory_order_release);
         }
@@ -903,12 +1203,10 @@ int sfos_direct_consume_skip_swap(void) {
         d.hdr->appSlot.store(uint32_t(slot), std::memory_order_relaxed);
         d.hdr->active.store(1, std::memory_order_relaxed);
         d.hdr->appSeq.fetch_add(1, std::memory_order_release);
-        ssize_t r = ::write(STDERR_FILENO, "SFOS_DIRECT_READY\n", 18);
-        (void)r;
+        d.notifyReady();
     } else if (fpsOnly && d.hdr->active.load(std::memory_order_relaxed) == 1) {
         d.hdr->appSeq.fetch_add(1, std::memory_order_release);
-        ssize_t r = ::write(STDERR_FILENO, "SFOS_DIRECT_READY\n", 18);
-        (void)r;
+        d.notifyReady();
     }
     return 1;
 }
@@ -1009,10 +1307,14 @@ QSGTexture *_ZNK12QQuickWindow22createTextureFromImageERK6QImage(const void *sel
                 && image.width() == d.screenW && image.height() == d.screenH) {
             const int prev = d.lastWrittenSlot.load(std::memory_order_relaxed);
             const int nextSlot = (prev + 1) % 3;
-            pboCopier().copy(d.appSlotPtr(nextSlot), image.constBits(), d.frameBytes);
-            d.lastWrittenSlot.store(nextSlot, std::memory_order_release);
-            d.needsSyncFromDirect.store(true, std::memory_order_release);
-            g_pendingPublishSlot = nextSlot;
+            int st = 0, sb = 0;
+            if (d.writeAppFrame(nextSlot, image.constBits(), d.screenW, d.screenH, st, sb)) {
+                d.hdr->dirtyTop.store(uint32_t(st), std::memory_order_relaxed);
+                d.hdr->dirtyBottom.store(uint32_t(sb), std::memory_order_relaxed);
+                d.lastWrittenSlot.store(nextSlot, std::memory_order_release);
+                d.needsSyncFromDirect.store(true, std::memory_order_release);
+                g_pendingPublishSlot = nextSlot;
+            }
             releaseShmBufferEarly(image.constBits());
             return new FastWaylandTexture(image.size(), fmt != QImage::Format_RGB32, true);
         }

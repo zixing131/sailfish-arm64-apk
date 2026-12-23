@@ -615,6 +615,9 @@ final class QuickRuntime {
                 env.put("MESA_VK_WSI_DEBUG", "sw");
                 env.put("MESA_VK_WSI_PRESENT_MODE", "mailbox");
                 env.put("TU_DEBUG", "hiprio");
+                var shaderCache = Files.createDirectories(context.getCacheDir().toPath().resolve("mesa-shader-cache"));
+                env.put("MESA_SHADER_CACHE_DIR", shaderCache.toString());
+                env.put("MESA_SHADER_CACHE_MAX_SIZE", "256M");
                 env.put("SFOS_GPU", "1");
             } else env.put("mesa_glthread", "true");
             // NativeTouch already coalesces moves before Wayland delivery.

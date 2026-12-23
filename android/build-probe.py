@@ -228,7 +228,7 @@ def main():
     if args.boot_test:
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.sailfishos.nativeboot" android:versionCode="26" android:versionName="0.8.9-test">
+    package="org.sailfishos.nativeboot" android:versionCode="27" android:versionName="0.9.0-test">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
@@ -312,6 +312,10 @@ def main():
                 binary = (args.quick / 'tools/gpucheck').read_bytes()
                 verify_elf(binary, 'gpucheck')
                 apk.writestr('lib/arm64-v8a/libsf_gpucheck.so', binary, zipfile.ZIP_DEFLATED)
+            if desktop and (args.quick / 'host/libsfosdisplay.so').is_file():
+                binary = (args.quick / 'host/libsfosdisplay.so').read_bytes()
+                verify_elf(binary, 'libsfosdisplay.so')
+                apk.writestr('lib/arm64-v8a/libsfosdisplay.so', binary, zipfile.ZIP_DEFLATED)
             if args.device_tests or args.boot_test:
                 checks = ('networkcheck', 'alarmcheck') if args.boot_test else ('networkcheck', 'cameracheck', 'gallerycheck', 'contactscheck', 'audiocheck')
                 for check in checks:

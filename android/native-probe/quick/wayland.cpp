@@ -1,4 +1,5 @@
 #include "wayland.h"
+#include "direct-shm.h"
 #include <wayland-server.h>
 #include <QtCompositor/qwaylandbufferref.h>
 #include <QtCompositor/qwaylandsurface.h>
@@ -35,6 +36,11 @@
 #include <thread>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <cerrno>
 #include <ifaddrs.h>
 #include <arpa/inet.h>
 #include <net/if.h>
@@ -1643,6 +1649,72 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
                 || !(pixels = frames.map(0, frames.size()))) qFatal("Invalid Android frame mapping");
         // Both processes now own mappings. A crash must not leave a readable screen cache behind.
         if (::unlink("frames") != 0) qFatal("Could not unlink desktop buffers");
+        if (const QByteArray ahbSock = qgetenv("SFOS_AHB_SOCKET"); !ahbSock.isEmpty()
+                && size_t(ahbSock.size()) < sizeof(sockaddr_un::sun_path)) {
+            int sfd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            if (sfd >= 0) {
+                struct sockaddr_un addr{};
+                addr.sun_family = AF_UNIX;
+                std::memcpy(addr.sun_path, ahbSock.constData(), size_t(ahbSock.size()) + 1);
+                if (::connect(sfd, reinterpret_cast<struct sockaddr *>(&addr),
+                              socklen_t(sizeof(addr.sun_family) + ahbSock.size() + 1)) == 0) {
+                    AhbWireInfo info{};
+                    struct iovec iov{ &info, sizeof(info) };
+                    alignas(struct cmsghdr) char cbuf[CMSG_SPACE(sizeof(int) * SFOS_AHB_TOTAL_SLOTS)]{};
+                    struct msghdr msg{};
+                    msg.msg_iov = &iov;
+                    msg.msg_iovlen = 1;
+                    msg.msg_control = cbuf;
+                    msg.msg_controllen = sizeof(cbuf);
+                    ssize_t nr;
+                    do { nr = ::recvmsg(sfd, &msg, MSG_CMSG_CLOEXEC); } while (nr < 0 && errno == EINTR);
+                    int recFds[SFOS_AHB_TOTAL_SLOTS];
+                    for (int i = 0; i < SFOS_AHB_TOTAL_SLOTS; ++i) recFds[i] = -1;
+                    int gotFds = 0;
+                    for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
+                        if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
+                            const int cnt = int((cm->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+                            for (int i = 0; i < cnt && gotFds < SFOS_AHB_TOTAL_SLOTS; ++i)
+                                std::memcpy(&recFds[gotFds++], CMSG_DATA(cm) + size_t(i) * sizeof(int), sizeof(int));
+                        }
+                    }
+                    // Close direct slots [0..2] (owned by Lipstick); keep desktop slots [3..4].
+                    for (int i = 0; i < SFOS_AHB_DIRECT_SLOTS && i < gotFds; ++i) {
+                        if (recFds[i] >= 0) ::close(recFds[i]);
+                    }
+                    if (nr == ssize_t(sizeof(info)) && info.magic == SFOS_AHB_MAGIC
+                            && int(info.width) == desktopSize.width() && int(info.height) == desktopSize.height()
+                            && (info.flags & 2u) != 0 && gotFds >= SFOS_AHB_TOTAL_SLOTS
+                            && int(info.desktopStridePx) >= desktopSize.width()
+                            && size_t(info.desktopBytes) >= size_t(info.desktopStridePx) * 4u * size_t(desktopSize.height())) {
+                        bool ok = true;
+                        for (int i = 0; i < SFOS_AHB_DESKTOP_SLOTS; ++i) {
+                            const int fd = recFds[SFOS_AHB_DIRECT_SLOTS + i];
+                            void *p = ::mmap(nullptr, size_t(info.desktopBytes), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                            if (p == MAP_FAILED) { ok = false; break; }
+                            ahbDesktopFds[i] = fd;
+                            ahbDesktopPtr[i] = static_cast<uchar *>(p);
+                        }
+                        if (ok) {
+                            ahbDesktopStride = int(info.desktopStridePx) * 4;
+                            ahbDesktopBytes = size_t(info.desktopBytes);
+                            ahbDesktopReady = true;
+                            fprintf(stderr, "SFOS_DESKTOP_AHB=ready stride=%u bytes=%zu\n", info.desktopStridePx, ahbDesktopBytes);
+                        } else {
+                            for (int i = 0; i < SFOS_AHB_DESKTOP_SLOTS; ++i) {
+                                if (ahbDesktopPtr[i]) { ::munmap(ahbDesktopPtr[i], size_t(info.desktopBytes)); ahbDesktopPtr[i] = nullptr; }
+                                if (ahbDesktopFds[i] >= 0) { ::close(ahbDesktopFds[i]); ahbDesktopFds[i] = -1; }
+                                else if (recFds[SFOS_AHB_DIRECT_SLOTS + i] >= 0) ::close(recFds[SFOS_AHB_DIRECT_SLOTS + i]);
+                            }
+                        }
+                    } else {
+                        for (int i = SFOS_AHB_DIRECT_SLOTS; i < gotFds; ++i)
+                            if (recFds[i] >= 0) ::close(recFds[i]);
+                    }
+                }
+                ::close(sfd);
+            }
+        }
         configureCommands();
 #ifdef SFOS_SESSION
         auto *launcher = new Launcher(&client);
@@ -1698,6 +1770,8 @@ void Session::launch(QProcess &process, const QString &binary) {
     auto env = client.processEnvironment();
     env.remove("LD_PRELOAD");
     env.remove("SFOS_DIRECT_SHM");
+    env.remove("SFOS_AHB_SOCKET");
+    env.remove("SFOS_DIRECT_WAKE");
     env.insert("WAYLAND_DISPLAY", "sfos-desktop");
     env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
     const auto dir = QDir::current();
@@ -1715,8 +1789,14 @@ void Session::launch(QProcess &process, const QString &binary) {
     };
     if (keyboard.state() == QProcess::NotRunning) {
         auto input = env;
-        // The full-height input overlay needs transparent pixels above the keyboard.
-        useMesa(input);
+        // Run maliit-server on Turnip hardware GPU when available (libsfoscomp.so preserves alpha
+        // on Turnip wl_shm buffers so the transparent region above the keyboard composites cleanly).
+        if (input.value("SFOS_GPU") == "1") {
+            input.insert("QSG_RENDER_LOOP", "threaded");
+        } else {
+            input.insert("QSG_RENDER_LOOP", "basic");
+        }
+        input.insert("QSG_FIXED_ANIMATION_STEP", "1");
         input.insert("QML2_IMPORT_PATH", dir.absoluteFilePath("usr/share/maliit/plugins") + ":" + env.value("QML2_IMPORT_PATH"));
         if (dir.exists("libsfosfs.so")) input.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
         keyboard.setProcessEnvironment(input);
@@ -1775,7 +1855,8 @@ void Session::launch(QProcess &process, const QString &binary) {
     env.insert("MOZILLA_FIVE_HOME", dir.absolutePath());
     env.insert("XRE_LIBXPCOM_PATH", dir.absoluteFilePath("libxul.so"));
     if (webApp) {
-        // Gecko 115 / Sailfish.WebView crashes while opening its separate web surface with ANGLE Wayland backend.
+        // Gecko 115 / Sailfish.WebView segfaults inside ANGLE Wayland when managing its secondary web surface;
+        // keep WebView-primary apps on Mesa llvmpipe + basic render loop (still accelerated by zero-copy AHB display).
         useMesa(env);
         if (binary == "sailfish-browser" && dir.exists("networkcheck")) {
             if (!dir.mkpath("browser-test")) return;
@@ -1925,6 +2006,10 @@ Session::~Session() {
     stop(keyboard);
     stop(client);
     focus.reset();
+    for (int i = 0; i < 2; ++i) {
+        if (ahbDesktopPtr[i]) { ::munmap(ahbDesktopPtr[i], ahbDesktopBytes); ahbDesktopPtr[i] = nullptr; }
+        if (ahbDesktopFds[i] >= 0) { ::close(ahbDesktopFds[i]); ahbDesktopFds[i] = -1; }
+    }
 }
 
 void Session::present(QWaylandSurface *surface, const QImage &image) {
@@ -1956,10 +2041,27 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
     if (source.bytesPerLine() < stride) qFatal("Invalid desktop stride");
     // Compare to the published slot, not a pending commit: A -> B -> A before the tick needs no upload.
     const auto *published = pixels + (writing ^ 1) * frameBytes;
-    auto *dest = pixels + writing * frameBytes;
+    const bool useAhb = ahbDesktopReady && packing != 2;
     const bool pending = changed;
-    changed = rows.copy(dest, published, source.constBits(), stride, source.bytesPerLine(),
-                        source.height(), packing == publishedPacking);
+    if (useAhb) {
+        if (ahbDesktopFds[writing] >= 0) {
+            sfos_dma_buf_sync s{ SFOS_DMA_BUF_SYNC_START | SFOS_DMA_BUF_SYNC_WRITE };
+            ::ioctl(ahbDesktopFds[writing], SFOS_DMA_BUF_IOCTL_SYNC, &s);
+        }
+        changed = rows.copy(ahbDesktopPtr[writing], published, source.constBits(), stride, source.bytesPerLine(),
+                            source.height(), packing == publishedPacking && writingAhb,
+                            ahbDesktopStride, pixels + writing * frameBytes);
+        if (ahbDesktopFds[writing] >= 0) {
+            sfos_dma_buf_sync s{ SFOS_DMA_BUF_SYNC_END | SFOS_DMA_BUF_SYNC_WRITE };
+            ::ioctl(ahbDesktopFds[writing], SFOS_DMA_BUF_IOCTL_SYNC, &s);
+        }
+        writingAhb = true;
+    } else {
+        auto *dest = pixels + writing * frameBytes;
+        changed = rows.copy(dest, published, source.constBits(), stride, source.bytesPerLine(),
+                            source.height(), packing == publishedPacking && !writingAhb);
+        writingAhb = false;
+    }
     // A presentation-only request consumes a ready buffer without issuing another animation callback.
     if (changed && !pending) fputs("SFOS_FRAME_READY\n", stderr);
     // If Lipstick finished slightly after the previous VSync, immediately release its next frame callback
@@ -2005,7 +2107,7 @@ int Session::tick(unsigned op, const quint32 *points) {
         return request;
     }
     if (!changed) return -1;
-    int slot = rows.message(writing, packing);
+    int slot = rows.message(writing, packing, writingAhb);
     publishedPacking = packing;
     writing ^= 1;
     changed = false;

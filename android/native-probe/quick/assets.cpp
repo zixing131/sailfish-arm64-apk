@@ -863,19 +863,19 @@ public:
             bool nearEdge = false;
             if (ev->type() == QEvent::MouseButtonPress) {
                 const auto p = static_cast<QMouseEvent *>(ev)->pos();
-                nearEdge = (p.x() < 56 || p.x() > w - 56 || p.y() < 80 || p.y() > h - 80);
+                nearEdge = (p.x() < 28 || p.x() > w - 28 || p.y() < 28 || p.y() > h - 36);
             } else {
                 const auto *te = static_cast<QTouchEvent *>(ev);
                 for (const auto &pt : te->touchPoints()) {
                     const auto p = pt.pos();
-                    if (p.x() < 56 || p.x() > w - 56 || p.y() < 80 || p.y() > h - 80) {
+                    if (p.x() < 28 || p.x() > w - 28 || p.y() < 28 || p.y() > h - 36) {
                         nearEdge = true;
                         break;
                     }
                 }
             }
             if (nearEdge) {
-                edgeGuardUntilNs.store(monoNs() + 1500000000LL, std::memory_order_relaxed);
+                edgeGuardUntilNs.store(monoNs() + 500000000LL, std::memory_order_relaxed);
                 auto &api = directApi();
                 api.resolve();
                 if (api.forceDisable) api.forceDisable();
@@ -1174,10 +1174,11 @@ public:
                 if (cur.size.isValid() && cur.refreshRate != refreshMhz)
                     out->setMode({cur.size, refreshMhz});
             }
-            // Release client wl_surface_frame callbacks right as Lipstick begins compositing.
-            // QueuedConnection ensures wl_display calls always execute on Lipstick's GUI/Wayland thread
-            // even when QSG_RENDER_LOOP=threaded runs rendering on a separate thread.
-            connect(window, &QQuickWindow::beforeRendering, window, [comp] {
+            // Release client wl_surface_frame callbacks as soon as Lipstick enters scene sync
+            // (not after beforeRendering) so Sailfish GPU apps pipeline Frame N+1 in parallel with
+            // Lipstick's Direct Scanout handoff & Android display instead of serial ping-ponging.
+            // QueuedConnection guarantees wl_display calls always execute on Lipstick's GUI/Wayland thread.
+            connect(window, &QQuickWindow::beforeSynchronizing, window, [comp] {
                 comp->frameStarted();
                 comp->sendFrameCallbacks(comp->surfaces());
                 if (auto *dpy = comp->waylandDisplay()) wl_display_flush_clients(dpy);
