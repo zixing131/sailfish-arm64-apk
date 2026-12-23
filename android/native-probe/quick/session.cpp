@@ -350,8 +350,9 @@ bool SessionBus::start() {
         if (!physical.open(QIODevice::WriteOnly) || physical.write(keys) != keys.size() || !physical.flush()) return false;
         physical.close();
         QFile theme("display.d/00-native");
-        const double ratio = qMax(1, qRound(qMin(qgetenv("SFOS_WIDTH").toInt() / 480.0,
-                                                 qgetenv("SFOS_HEIGHT").toInt() / 960.0) * 4)) / 4.0;
+        // Match official Sailfish phone logical width (~576-617px, e.g. 1080/1.75=617, 1216/2.0=608, 720/1.25=576).
+        const double ratio = qMax(4, qRound(qMin(qgetenv("SFOS_WIDTH").toInt() / 600.0,
+                                                 qgetenv("SFOS_HEIGHT").toInt() / 1200.0) * 4)) / 4.0;
         const QByteArray scale = "[desktop/sailfish/silica]\ntheme_pixel_ratio=" + QByteArray::number(ratio, 'f', 2)
                                  + "\ntheme_icon_subdir='z2.0'\n[meegotouch/theme]\nname='sailfish-default'\n";
         if (!theme.open(QIODevice::WriteOnly) || theme.write(scale) != scale.size() || !theme.flush()) return false;

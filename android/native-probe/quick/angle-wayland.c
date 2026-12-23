@@ -13,6 +13,14 @@ EGLDisplay eglGetDisplay(EGLNativeDisplayType display) {
     return eglGetPlatformDisplay(EGL_PLATFORM_ANGLE_ANGLE, (void *)display, attrs);
 }
 
+// QtWaylandClient already throttles commits via wl_surface_frame; avoid a second FIFO wait inside ANGLE.
+EGLBoolean eglSwapInterval(EGLDisplay d, EGLint interval) {
+    static _Thread_local EGLBoolean (*setInterval)(EGLDisplay, EGLint);
+    (void)interval;
+    if (!setInterval) setInterval = (EGLBoolean (*)(EGLDisplay, EGLint))eglGetProcAddress("eglSwapInterval");
+    return setInterval ? setInterval(d, 0) : EGL_TRUE;
+}
+
 EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
     static _Thread_local PFNEGLSWAPBUFFERSPROC swap;
     static _Thread_local int reported;

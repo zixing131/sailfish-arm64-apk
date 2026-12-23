@@ -32,6 +32,8 @@ if [[ -f $kit/desktop.zip ]]; then
     "${cxx[@]}" -shared -Wl,-z,defs -pthread "$source_dir/contacts-ipc.cpp" -o "$kit/lib/libsfoscontacts.so"
     "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -fPIC -shared -Wl,-z,max-page-size=16384 \
         "$source_dir/sfosfs.c" -ldl -o "$kit/lib/libsfosfs.so"
+    "${cxx[@]}" -shared -Wl,-z,defs "$source_dir/fastcomp.cpp" \
+        -l:libQt5Quick.so.5 -l:libQt5Gui.so.5 -l:libQt5Core.so.5 -l:libEGL.so.1 -l:libGLESv2.so.2 -ldl -o "$kit/lib/libsfoscomp.so"
     "${cxx[@]}" -pie -I"$qt/QtNetwork" -I"$qt/QtDBus" "$source_dir/bluez-test.cpp" \
         -l:libQt5Qml.so.5 -l:libQt5Network.so.5 -l:libQt5DBus.so.5 -l:libQt5Core.so.5 -o "$kit/tools/bluez-test"
     "${cxx[@]}" -pie -I"$qt/QtNetwork" -I"$qt/QtDBus" "$source_dir/networkcheck.cpp" \
@@ -59,7 +61,8 @@ if [[ -f $kit/desktop.zip ]]; then
     "${runner[@]}" "$kit/tools/ld-linux-aarch64.so.1" --library-path "$kit/tools:$kit/lib" "$kit/tools/moc" \
         "${includes[@]}" "${paths[@]}" "$source_dir/assets.cpp" -o "$kit/assets.moc"
     "${cxx[@]}" -shared -Wl,-z,defs "${paths[@]}" -I"$kit" "$source_dir/assets.cpp" \
-        -l:liblipstick-qt5.so.0 -l:libQt5Quick.so.5 -l:libQt5Qml.so.5 -l:libwayland-client.so.0 -l:libQt5Gui.so.5 -l:libQt5Network.so.5 \
+        -l:liblipstick-qt5.so.0 -l:libQt5Compositor.so.5 -l:libwayland-server.so.0 \
+        -l:libQt5Quick.so.5 -l:libQt5Qml.so.5 -l:libwayland-client.so.0 -l:libQt5Gui.so.5 -l:libQt5Network.so.5 \
         -l:libQt5Core.so.5 -o "$kit/lib/libsfosdata.so"
 fi
 session=()

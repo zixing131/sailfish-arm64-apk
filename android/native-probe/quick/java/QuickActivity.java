@@ -58,7 +58,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     Button retry;
     private boolean desktop, testPackage;
     private DisplayPolicy displayPolicy;
-    private int gestureInset, cutoutLeft, cutoutRight;
+    private int gestureInset, cutoutLeft, cutoutRight, preferredRefreshMhz = 90000;
     private volatile int keyguard = 2;
 
     private void checkKeyguard() {
@@ -143,9 +143,12 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 if (hz <= 120.5f && hz > chosen) chosen = hz;
             }
             if (chosen > 0f) {
+                preferredRefreshMhz = Math.round(chosen * 1000f);
                 var attrs = getWindow().getAttributes();
                 attrs.preferredRefreshRate = chosen;
                 getWindow().setAttributes(attrs);
+            } else {
+                preferredRefreshMhz = Math.round(current.getRefreshRate() * 1000f);
             }
         }
         if (android.os.Build.VERSION.SDK_INT >= 33)
@@ -433,6 +436,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 env.put("SFOS_GESTURE_INSET", Integer.toString(gestureInset));
                 env.put("SFOS_CUTOUT_LEFT", Integer.toString(cutoutLeft));
                 env.put("SFOS_CUTOUT_RIGHT", Integer.toString(cutoutRight));
+                env.put("SFOS_REFRESH_MHZ", Integer.toString(preferredRefreshMhz));
                 buffers = QuickRuntime.mapFrames(work, env, screen.canvasWidth, screen.canvasHeight);
             }
             if (closing) return;

@@ -14,16 +14,10 @@
 static char g_root[PATH_MAX];
 static size_t g_root_len = 0;
 static int g_root_inited = 0;
-static int g_fs_disabled = 0;
-static int g_shm_alpha = 0;
 
 static void init_root(void) {
     if (g_root_inited) return;
     g_root_inited = 1;
-    const char *no_map = getenv("SFOS_FS_NO_MAP");
-    if (no_map && no_map[0] == '1') g_fs_disabled = 1;
-    const char *shm_alpha = getenv("SFOS_SHM_ALPHA");
-    if (shm_alpha && shm_alpha[0] == '1') g_shm_alpha = 1;
     const char *env = getenv("XDG_RUNTIME_DIR");
     if (env && env[0]) {
         size_t len = strlen(env);
@@ -46,8 +40,8 @@ static int raw_access(const char *path, int mode) {
 }
 
 static const char *map_path(const char *path, char *buf, size_t sz) {
+    if (!path || path[0] != '/' || (path[1] != 'u' && path[1] != 'e')) return path;
     if (!g_root_inited) init_root();
-    if (g_fs_disabled || !path || path[0] != '/' || (path[1] != 'u' && path[1] != 'e')) return path;
     if (!g_root_len) return path;
     if (path[1] == 'u') {
         if (strncmp(path, "/usr/libexec/", 13) == 0) {
@@ -307,15 +301,4 @@ int execvp(const char *path, char *const argv[]) {
 
 int execvpe(const char *path, char *const argv[], char *const envp[]) {
     return run_mapped_exec(path, argv, envp, 1);
-}
-
-// Turnip's Wayland WSI tags ANGLE's alpha-bearing wl_shm buffers as XRGB8888 (1).
-// Reporting ARGB8888 (0) in Lipstick enables Qt SceneGraph blending over ApplicationBackground.
-uint32_t wl_shm_buffer_get_format(void *buffer) {
-    static uint32_t (*real_fn)(void *) = NULL;
-    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "wl_shm_buffer_get_format");
-    uint32_t fmt = real_fn ? real_fn(buffer) : 0;
-    if (!g_root_inited) init_root();
-    if (g_shm_alpha && fmt == 1) return 0;
-    return fmt;
 }

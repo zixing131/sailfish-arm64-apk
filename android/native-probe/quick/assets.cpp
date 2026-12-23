@@ -14,7 +14,10 @@
 #include <QtGui/qpa/qplatformnativeinterface.h>
 #include <QtCore/qtimer.h>
 #include <QtCore/qtranslator.h>
+#include <QtCompositor/qwaylandcompositor.h>
+#include <QtCompositor/qwaylandoutput.h>
 #include <wayland-client.h>
+#include <wayland-server.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include "network.h"
@@ -116,9 +119,12 @@ class Resources final : public QObject, public QAbstractFileEngineHandler {
     const QString root;
     PictureIndex index;
     bool browser = false;
+    bool compositorMode = false;
 public:
     explicit Resources(const PathMap &map) : paths(map), root(map.root) {
         if (qgetenv("WAYLAND_DISPLAY") != "sfos-desktop") {
+            compositorMode = true;
+            qApp->installEventFilter(this);
             QTimer::singleShot(2000, this, [] {
                 auto home = QDir::home();
                 fprintf(stderr, "SFOS_BOOT_STATE modern=%d legacy=%d marker=%d\n",
@@ -197,6 +203,27 @@ public:
         if (event->type() != QEvent::Show) return false;
         auto *window = qobject_cast<QQuickWindow *>(obj);
         if (!window || window->property("sfosFlushing").toBool()) return false;
+        if (compositorMode) {
+            auto *comp = dynamic_cast<QWaylandCompositor *>(window);
+            if (!comp) return false;
+            window->setProperty("sfosFlushing", true);
+            const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
+            const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 120000) : 90000;
+            if (auto *out = comp->primaryOutput()) {
+                const auto cur = out->mode();
+                if (cur.size.isValid() && cur.refreshRate != refreshMhz)
+                    out->setMode({cur.size, refreshMhz});
+            }
+            // Release client wl_surface_frame callbacks right as Lipstick begins compositing,
+            // letting apps render frame K+1 in parallel with Lipstick's composite & readback of frame K.
+            connect(window, &QQuickWindow::beforeRendering, window, [comp] {
+                comp->frameStarted();
+                comp->sendFrameCallbacks(comp->surfaces());
+                if (auto *dpy = comp->waylandDisplay()) wl_display_flush_clients(dpy);
+            }, Qt::DirectConnection);
+            fprintf(stderr, "SFOS_COMPOSITOR_PIPELINE=parallel refresh=%d\n", refreshMhz);
+            return false;
+        }
         auto *iface = QGuiApplication::platformNativeInterface();
         auto *display = static_cast<wl_display *>(iface->nativeResourceForIntegration("wl_display"));
         if (!display) return false;

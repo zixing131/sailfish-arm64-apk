@@ -20,7 +20,7 @@ final class DesktopFiles {
     private DesktopFiles() {}
 
     private static void extract(InputStream stream, Path root, Path libraries, String appId) throws IOException {
-        long budget = appId == null ? 128L << 20 : 1L << 20;
+        long budget = appId == null ? 200L << 20 : 1L << 20;
         byte[] chunk = new byte[65536];
         try (var zip = new ZipInputStream(new BufferedInputStream(stream))) {
             for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
@@ -422,6 +422,7 @@ final class DesktopFiles {
     static boolean isStaticDesktopAsset(String name) {
         if (name.endsWith(".so")) return false;
         return name.startsWith("usr/share/ambience/")
+                || name.startsWith("usr/share/fonts/")
                 || name.startsWith("usr/share/sailfish-tutorial/")
                 || name.startsWith("usr/share/zoneinfo/")
                 || name.startsWith("usr/share/sounds/")
@@ -446,7 +447,7 @@ final class DesktopFiles {
     private static void linkStaticAssets(Path staticRoot, Path work) throws IOException {
         // Direct directory symlinks for completely immutable asset subtrees.
         for (String rel : new String[]{
-                "usr/share/ambience", "usr/share/sailfish-tutorial", "usr/share/sounds",
+                "usr/share/ambience", "usr/share/fonts", "usr/share/sailfish-tutorial", "usr/share/sounds",
                 "usr/lib64/mozembedlite", "etc/dconf/db",
                 "usr/share/themes/sailfish-default/meegotouch"}) {
             Path src = staticRoot.resolve(rel);
@@ -522,7 +523,7 @@ final class DesktopFiles {
         if (Files.exists(assetCache)) QuickRuntime.clean(assetCache.toFile());
         Files.createDirectories(staticRoot);
         Path tmpDyn = assetCache.resolve("dynamic.zip.tmp");
-        long budget = 160L << 20;
+        long budget = 220L << 20;
         byte[] chunk = new byte[65536];
         try (var zin = new ZipInputStream(new BufferedInputStream(stream));
              var zout = new ZipOutputStream(new java.io.BufferedOutputStream(Files.newOutputStream(tmpDyn)))) {

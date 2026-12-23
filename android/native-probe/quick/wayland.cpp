@@ -883,7 +883,9 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
     output(this, window, "Sailfish", "Native Quick"), desktopSize(window->size()),
     frameBytes(desktopSize.width() * desktopSize.height() * 4) {
     addDefaultShell();
-    output.setMode({window->size(), 60000});
+    const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
+    const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 120000) : 90000;
+    output.setMode({window->size(), refreshMhz});
     output.setPhysicalSize({68, window->height() * 68 / window->width()});
     setPrimaryOutput(&output);
     desktop = qEnvironmentVariableIsSet("SFOS_DESKTOP");
@@ -926,10 +928,8 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
         env.insert("vblank_mode", "0");
         env.insert("QT_QPA_GENERIC_PLUGINS", "sfosdata");
         env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
-        if (QDir::current().exists("libsfosfs.so")) {
-            env.insert("LD_PRELOAD", QDir::current().absoluteFilePath("libsfosfs.so"));
-            env.insert("SFOS_FS_NO_MAP", "1");
-            env.insert("SFOS_SHM_ALPHA", "1");
+        if (QDir::current().exists("libsfoscomp.so")) {
+            env.insert("LD_PRELOAD", QDir::current().absoluteFilePath("libsfoscomp.so"));
         }
     }
     env.insert("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1");
@@ -956,8 +956,6 @@ void Session::startWizard() {
 void Session::launch(QProcess &process, const QString &binary) {
     auto env = client.processEnvironment();
     env.remove("LD_PRELOAD");
-    env.remove("SFOS_FS_NO_MAP");
-    env.remove("SFOS_SHM_ALPHA");
     env.insert("WAYLAND_DISPLAY", "sfos-desktop");
     env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
     const auto dir = QDir::current();

@@ -198,8 +198,17 @@ final class QuickRuntime {
             }
         }
         var config = new File(work, "fonts.conf");
-        Files.write(config.toPath(), ("<fontconfig><dir>/system/fonts</dir><cachedir>" + context.getCacheDir() + "</cachedir></fontconfig>")
-                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String fontXml = "<?xml version=\"1.0\"?>\n<fontconfig>\n"
+                + (desktop ? "  <dir>" + new File(work, "usr/share/fonts").getPath() + "</dir>\n" : "")
+                + "  <dir>/system/fonts</dir>\n"
+                + "  <cachedir>" + context.getCacheDir() + "</cachedir>\n"
+                + "  <alias><family>Sail Sans Pro Light</family><accept><family>WenQuanYi Zen Hei</family><family>Noto Sans CJK SC</family></accept><default><family>sans-serif</family></default></alias>\n"
+                + "  <alias><family>Sail Sans Pro</family><accept><family>WenQuanYi Zen Hei</family><family>Noto Sans CJK SC</family></accept><default><family>sans-serif</family></default></alias>\n"
+                + "  <alias><family>sans-serif</family><prefer><family>Sail Sans Pro Light</family><family>WenQuanYi Zen Hei</family><family>Noto Sans CJK SC</family></prefer></alias>\n"
+                + "  <match target=\"pattern\"><test name=\"family\"><string>monospace</string></test><edit name=\"family\" mode=\"prepend\" binding=\"same\"><string>DejaVu Sans Mono</string></edit></match>\n"
+                + "  <alias><family>DejaVu Sans Mono</family><accept><family>WenQuanYi Zen Hei Mono</family><family>WenQuanYi Zen Hei</family></accept></alias>\n"
+                + "</fontconfig>\n";
+        Files.write(config.toPath(), fontXml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         File integration = new File(work, "wayland-graphics-integration-server");
         Files.createDirectory(integration.toPath());
         File clientPlugin = new File(work, "wayland-graphics-integration-client");
@@ -400,7 +409,9 @@ final class QuickRuntime {
                 env.put("ANGLE_DEFAULT_PLATFORM", "vulkan");
                 env.put("XDG_SESSION_TYPE", "wayland");
                 // Lipstick and the outer compositor advertise wl_shm, not linux-dmabuf.
+                // QtWaylandClient already paces via wl_surface_frame; avoid duplicate FIFO blocking in Turnip WSI.
                 env.put("MESA_VK_WSI_DEBUG", "sw");
+                env.put("MESA_VK_WSI_PRESENT_MODE", "immediate");
                 env.put("SFOS_GPU", "1");
             } else env.put("mesa_glthread", "true");
             // NativeTouch already coalesces moves before Wayland delivery.
