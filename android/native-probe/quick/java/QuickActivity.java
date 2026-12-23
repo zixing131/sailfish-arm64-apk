@@ -59,6 +59,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private boolean desktop, testPackage;
     private DisplayPolicy displayPolicy;
     private int gestureInset, preferredRefreshMhz = 90000;
+    private float lastBackTouchY = -1f, lastTouchDownY = -1f;
+    private long lastTouchDownTime;
     private String sfosCutouts = "", sfosRoundedCorners = "";
     private volatile int keyguard = 2;
 
@@ -156,6 +158,12 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         title.topMargin = Math.round(24 * getResources().getDisplayMetrics().density);
         layout.addView(status, title);
         setContentView(layout);
+        if (desktop) {
+            getWindow().getDecorView().addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                if (r - l != oldR - oldL || b - t != oldB - oldT) applyGestureExclusion();
+            });
+            getWindow().getDecorView().post(this::applyGestureExclusion);
+        }
         applyBars();
         // Prefer 90 Hz when available; otherwise request the highest rate up to 120 Hz (e.g. 120 Hz on 8 Gen 2 LTPO panels).
         var display = getDisplay();
@@ -181,8 +189,28 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 preferredRefreshMhz = Math.round(current.getRefreshRate() * 1000f);
             }
         }
-        if (android.os.Build.VERSION.SDK_INT >= 33)
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::finish);
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    new android.window.OnBackAnimationCallback() {
+                        @Override public void onBackStarted(android.window.BackEvent backEvent) {
+                            lastBackTouchY = backEvent != null ? backEvent.getTouchY() : -1f;
+                        }
+                        @Override public void onBackProgressed(android.window.BackEvent backEvent) {
+                            if (backEvent != null) lastBackTouchY = backEvent.getTouchY();
+                        }
+                        @Override public void onBackCancelled() {
+                            lastBackTouchY = -1f;
+                        }
+                        @Override public void onBackInvoked() {
+                            handleBackEvent(lastBackTouchY);
+                            lastBackTouchY = -1f;
+                        }
+                    });
+        } else if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> handleBackEvent(-1f));
+        }
         if (ACTION_SOFTWARE.equals(getIntent().getAction())) pendingSoftware = true;
     }
 
@@ -209,6 +237,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             if (saved.fullscreen != displayPolicy.fullscreen || saved.visibleBars() != displayPolicy.visibleBars()) {
                 recreate();
                 return;
+            }
+            if (saved.blockBackGesture != displayPolicy.blockBackGesture) {
+                displayPolicy = saved;
+                applyGestureExclusion();
             }
         }
         checkKeyguard();
@@ -302,6 +334,51 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 android.widget.Toast.LENGTH_SHORT).show();
     }
 
+    @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            lastTouchDownY = ev.getRawY();
+            lastTouchDownTime = SystemClock.uptimeMillis();
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        handleBackEvent(-1f);
+    }
+
+    private void handleBackEvent(float backEventY) {
+        float y = backEventY >= 0f ? backEventY
+                : (SystemClock.uptimeMillis() - lastTouchDownTime < 1500 ? lastTouchDownY : -1f);
+        int h = getWindow().getDecorView().getHeight();
+        if (desktop && displayPolicy != null && displayPolicy.blockBackGesture
+                && y >= 0f && h > 0 && y < h * 0.80f) {
+            Log.i(TAG, "SFOS_BACK_INTERCEPTED y=" + Math.round(y) + "/" + h);
+            return;
+        }
+        finish();
+    }
+
+    private void applyGestureExclusion() {
+        if (!desktop || android.os.Build.VERSION.SDK_INT < 29) return;
+        var decor = getWindow().getDecorView();
+        int w = decor.getWidth(), h = decor.getHeight();
+        if (w <= 0 || h <= 0) return;
+        if (!displayPolicy.blockBackGesture) {
+            decor.setSystemGestureExclusionRects(java.util.Collections.emptyList());
+            Log.i(TAG, "SFOS_GESTURE_EXCLUSION=off");
+            return;
+        }
+        int edge = Math.min(w / 4, Math.round(48 * getResources().getDisplayMetrics().density));
+        int excludeBottom = Math.round(h * 0.80f);
+        var rects = java.util.Arrays.asList(
+                new android.graphics.Rect(0, 0, edge, excludeBottom),
+                new android.graphics.Rect(w - edge, 0, w, excludeBottom)
+        );
+        decor.setSystemGestureExclusionRects(rects);
+        Log.i(TAG, "SFOS_GESTURE_EXCLUSION=on edge=" + edge + " y=0.." + excludeBottom + "/" + h);
+    }
+
     private void applyBars() {
         if (!desktop) return;
         var bars = getWindow().getInsetsController();
@@ -310,6 +387,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         int visible = displayPolicy.visibleBars();
         bars.show(visible);
         bars.hide(WindowInsets.Type.systemBars() & ~visible);
+        applyGestureExclusion();
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {

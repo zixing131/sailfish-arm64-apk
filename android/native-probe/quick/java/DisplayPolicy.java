@@ -7,24 +7,30 @@ import android.view.WindowMetrics;
 
 /** System bars and the pixel area used by both the preview and the native session. */
 final class DisplayPolicy {
-    final boolean fullscreen, avoidTop, avoidBottom;
+    final boolean fullscreen, avoidTop, avoidBottom, blockBackGesture;
 
     DisplayPolicy(boolean fullscreen, boolean avoidTop, boolean avoidBottom) {
+        this(fullscreen, avoidTop, avoidBottom, true);
+    }
+
+    DisplayPolicy(boolean fullscreen, boolean avoidTop, boolean avoidBottom, boolean blockBackGesture) {
         this.fullscreen = fullscreen;
         this.avoidTop = avoidTop;
         this.avoidBottom = avoidBottom;
+        this.blockBackGesture = blockBackGesture;
     }
 
     static DisplayPolicy load(Context context) {
         var prefs = context.getSharedPreferences("display", Context.MODE_PRIVATE);
         return new DisplayPolicy(prefs.getBoolean("fullscreen", true), prefs.getBoolean("avoidTop", false),
-                prefs.getBoolean("avoidBottom", false));
+                prefs.getBoolean("avoidBottom", false), prefs.getBoolean("blockBackGesture", true));
     }
 
     boolean save(Context context) {
         return context.getSharedPreferences("display", Context.MODE_PRIVATE).edit()
                 .putBoolean("fullscreen", fullscreen).putBoolean("avoidTop", avoidTop)
-                .putBoolean("avoidBottom", avoidBottom).commit();
+                .putBoolean("avoidBottom", avoidBottom)
+                .putBoolean("blockBackGesture", blockBackGesture).commit();
     }
 
     boolean reserveTop() { return !fullscreen || avoidTop; }

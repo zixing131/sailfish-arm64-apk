@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -40,9 +41,20 @@ static int raw_access(const char *path, int mode) {
 }
 
 static const char *map_path(const char *path, char *buf, size_t sz) {
-    if (!path || path[0] != '/' || (path[1] != 'u' && path[1] != 'e')) return path;
+    if (!path || path[0] != '/' || (path[1] != 'u' && path[1] != 'e' && path[1] != 'd')) return path;
     if (!g_root_inited) init_root();
     if (!g_root_len) return path;
+    if (path[1] == 'd') {
+        if (strcmp(path, "/dev/shm") == 0) {
+            int n = snprintf(buf, sz, "%s/tmp", g_root);
+            return (n > 0 && (size_t)n < sz) ? buf : path;
+        }
+        if (strncmp(path, "/dev/shm/", 9) == 0) {
+            int n = snprintf(buf, sz, "%s/tmp/%s", g_root, path + 9);
+            return (n > 0 && (size_t)n < sz) ? buf : path;
+        }
+        return path;
+    }
     if (path[1] == 'u') {
         if (strncmp(path, "/usr/libexec/", 13) == 0) {
             if (strcmp(path + 13, "ambience-wallpaper-tool") == 0) {
@@ -250,6 +262,54 @@ int inotify_add_watch(int fd, const char *path, uint32_t mask) {
     if (!real_fn) real_fn = dlsym(RTLD_NEXT, "inotify_add_watch");
     char buf[PATH_MAX];
     return real_fn(fd, map_path(path, buf, sizeof(buf)), mask);
+}
+
+int unlink(const char *path) {
+    static int (*real_fn)(const char *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "unlink");
+    char buf[PATH_MAX];
+    return real_fn(map_path(path, buf, sizeof(buf)));
+}
+
+int unlinkat(int dirfd, const char *path, int flags) {
+    static int (*real_fn)(int, const char *, int) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "unlinkat");
+    char buf[PATH_MAX];
+    return real_fn(dirfd, map_path(path, buf, sizeof(buf)), flags);
+}
+
+static int format_shm_path(const char *name, char *buf, size_t sz) {
+    if (!name) { errno = EINVAL; return -1; }
+    while (*name == '/') ++name;
+    if (!*name || strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strchr(name, '/') != NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!g_root_inited) init_root();
+    const char *base = g_root_len ? g_root : getenv("TMPDIR");
+    if (!base || !base[0]) { errno = ENOENT; return -1; }
+    int n = g_root_len
+            ? snprintf(buf, sz, "%s/tmp/sfos-shm-%s", g_root, name)
+            : snprintf(buf, sz, "%s/sfos-shm-%s", base, name);
+    if (n <= 0 || (size_t)n >= sz) { errno = ENAMETOOLONG; return -1; }
+    return 0;
+}
+
+int shm_open(const char *name, int oflag, mode_t mode) {
+    static int (*real_open)(const char *, int, ...) = NULL;
+    if (!real_open) real_open = dlsym(RTLD_NEXT, "open");
+    char buf[PATH_MAX];
+    if (format_shm_path(name, buf, sizeof(buf)) != 0) return -1;
+    int flags = oflag | O_NOFOLLOW | O_CLOEXEC;
+    return real_open(buf, flags, mode);
+}
+
+int shm_unlink(const char *name) {
+    static int (*real_unlink)(const char *) = NULL;
+    if (!real_unlink) real_unlink = dlsym(RTLD_NEXT, "unlink");
+    char buf[PATH_MAX];
+    if (format_shm_path(name, buf, sizeof(buf)) != 0) return -1;
+    return real_unlink(buf);
 }
 
 static int run_mapped_exec(const char *path, char *const argv[], char *const envp[], int use_path) {

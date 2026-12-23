@@ -1548,7 +1548,8 @@ void Session::launch(QProcess &process, const QString &binary) {
         env.insert("HOME", dir.absoluteFilePath("gallery-test"));
     if (dir.exists("local-libs/" + binary))
         env.insert("LD_LIBRARY_PATH", env.value("LD_LIBRARY_PATH") + ":" + dir.absoluteFilePath("local-libs/" + binary));
-    if ((localApps().contains(binary) || binary == "jolla-settings") && dir.exists("libsfosfs.so") && !env.contains("LD_PRELOAD"))
+    if ((localApps().contains(binary) || binary == "jolla-settings" || binary == "sailfish-browser")
+            && dir.exists("libsfosfs.so") && !env.contains("LD_PRELOAD"))
         env.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
     if (binary == "harbour-musicfox" && dir.exists("usr/libexec/musicfox-daemon"))
         env.insert("MUSICFOX_DAEMON", dir.absoluteFilePath("usr/libexec/musicfox-daemon"));
