@@ -224,6 +224,8 @@ public:
         env.insert("WAYLAND_DISPLAY", "sfos-desktop");
         env.insert("SFOS_SSH_PASSFILE", passPath);
         env.insert("SFOS_SSH_HOSTKEY_DIR", state);
+        env.insert("SFOS_RUNTIME", dir.absolutePath());
+        env.insert("SFOS_ROOT", dir.absolutePath());
         env.insert("SFOS_SSH_SHELL", QStringLiteral("/system/bin/sh"));
         env.insert("PATH", QStringLiteral("/system/bin:/vendor/bin:") + dir.absoluteFilePath("bin"));
         env.insert("PS1", "[defaultuser@SailfishNative \\W]$ ");
@@ -418,15 +420,7 @@ void configureCommands() {
         replace(home + "compositor.qml", "PeekFilter.keyboardBoundaryHeight: peekFilterConfigs.keyboardBoundaryHeight",
                 "PeekFilter.keyboardBoundaryHeight: peekFilterConfigs.keyboardBoundaryHeight + " + QByteArray::number(gestureInset));
     }
-    const int left = qgetenv("SFOS_CUTOUT_LEFT").toInt(), right = qgetenv("SFOS_CUTOUT_RIGHT").toInt();
-    if (left > 0 && right > left && right < qgetenv("SFOS_WIDTH").toInt()) {
-        // Keep the background edge to edge, but move the clock and top handle clear of a centered camera.
-        replace(home + "statusarea/StatusArea.qml", "x: Math.max((iconBar.width - width)/2 - parent.x, 0)",
-                "x: Math.max(0, Math.min(parent.width - width, " + QByteArray::number(left) + " - parent.x - width - Theme.paddingMedium))");
-        replace(home + "compositor.qml", "property bool doubleHandles: Screen.topCutout.height > 0", "property bool doubleHandles: true");
-        replace(home + "compositor.qml", "Screen.topCutout.width / 2 + Theme.paddingLarge + width / 2",
-                QByteArray::number((right - left + 1) / 2) + " + Theme.paddingLarge + width / 2");
-    }
+    // Cutouts and rounded corners are configured natively via /desktop/sailfish/silica/{cutouts,rounded_corners} in dconf.
     // Show Silica's own pressed state on touch-down; keep its drag cancellation and release handling.
     replace("usr/lib64/qt5/qml/Sailfish/Silica/BackgroundItem.qml",
             "property bool _pressEffectDelay: true", "property bool _pressEffectDelay: false");
@@ -812,7 +806,6 @@ Page {
                 automaticCheck: false
                 checked: root.devModeEnabled
                 text: qsTrId("settings_developermode-bu-enable_developer_mode")
-                description: root.devModeEnabled ? "已开启开发者模式（无需登录 Jolla 账户）" : "无需登录 Jolla 账户即可直接开启开发者模式与 SSH"
                 onClicked: {
                     devBackend.typedCall("SetDevMode", [{ "type": "b", "value": !root.devModeEnabled }], function(res) {
                         applyState(res)
@@ -830,7 +823,7 @@ Page {
                     checked: root.sshEnabled
                     text: qsTrId("settings_developermode-bu-enable_remote_connection")
                     description: root.sshRunning
-                        ? qsTrId("settings_developermode-la-allow_login_via_ssh_username").arg(root.username) + "（运行中 · 端口 " + root.sshPort + "）"
+                        ? qsTrId("settings_developermode-la-allow_login_via_ssh_username").arg(root.username) + "（支持 root / devel-su · 端口 " + root.sshPort + "）"
                         : (root.hasPassword
                             ? qsTrId("settings_developermode-la-allow_login_via_ssh_username").arg(root.username)
                             : qsTrId("settings_developermode-la-allow_login_via_ssh_username").arg(root.username) + "（请先设置或生成密码）")

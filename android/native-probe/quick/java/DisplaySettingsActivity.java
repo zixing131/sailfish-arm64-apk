@@ -26,7 +26,7 @@ public final class DisplaySettingsActivity extends Activity {
         setTheme(android.R.style.Theme_DeviceDefault_DayNight);
         super.onCreate(state);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
-        setTitle("旗鱼显示设置");
+        setTitle("风味旗鱼显示设置");
         if (Build.VERSION.SDK_INT < 35) getWindow().setDecorFitsSystemWindows(false);
         var attrs = getWindow().getAttributes();
         attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
@@ -62,7 +62,7 @@ public final class DisplaySettingsActivity extends Activity {
         avoidBottom = addSwitch(content, "避开底部手势导航区", initial.avoidBottom);
 
         var description = new TextView(this);
-        description.setText("关闭全屏时，顶部和底部都会预留空间。重新开启全屏后，会恢复之前的两项选择。");
+        description.setText("关闭「避开顶部状态栏和摄像头挖孔」时，将自动启用旗鱼原生刘海与圆角适配。关闭全屏时，顶部和底部都会预留空间。");
         description.setPadding(0, dp(8), 0, gap);
         content.addView(description);
         preview = new TextView(this);

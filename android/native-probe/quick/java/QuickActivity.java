@@ -58,7 +58,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     Button retry;
     private boolean desktop, testPackage;
     private DisplayPolicy displayPolicy;
-    private int gestureInset, cutoutLeft, cutoutRight, preferredRefreshMhz = 90000;
+    private int gestureInset, preferredRefreshMhz = 90000;
+    private String sfosCutouts = "", sfosRoundedCorners = "";
     private volatile int keyguard = 2;
 
     private void checkKeyguard() {
@@ -68,7 +69,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (retry != null) retry.setVisibility(locked ? android.view.View.GONE : android.view.View.VISIBLE);
         if (locked) {
             screen.setVisibility(android.view.View.INVISIBLE);
-            status.setText("请先在 Android 设置并解锁安全锁屏，再启动 Sailfish Native");
+            status.setText("请先在 Android 设置并解锁安全锁屏，再启动风味旗鱼");
             status.setVisibility(android.view.View.VISIBLE);
         } else if (retry != null) {
             status.setVisibility(android.view.View.GONE);
@@ -102,16 +103,45 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             var gestures = insets.getInsetsIgnoringVisibility(WindowInsets.Type.mandatorySystemGestures());
             gestureInset = Math.max(0, Math.max(gestures.top - bounds.top, gestures.bottom - bottom));
             var cutout = insets.getDisplayCutout();
-            if (cutout != null && bounds.top == 0) {
+            if (cutout != null) {
+                var rects = new java.util.ArrayList<String>();
                 for (var rect : cutout.getBoundingRects()) {
-                    if (rect.top == 0 && rect.left < window.centerX() && rect.right > window.centerX()) {
-                        cutoutLeft = rect.left;
-                        cutoutRight = rect.right;
+                    var clipped = new android.graphics.Rect(rect);
+                    if (clipped.intersect(bounds) && clipped.width() > 0 && clipped.height() > 0) {
+                        rects.add("[" + (clipped.left - bounds.left) + ", " + (clipped.top - bounds.top)
+                                + ", " + clipped.width() + ", " + clipped.height() + "]");
                     }
                 }
+                if (!rects.isEmpty()) sfosCutouts = "[" + String.join(", ", rects) + "]";
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                var corners = new java.util.ArrayList<String>();
+                int[] positions = {
+                        android.view.RoundedCorner.POSITION_TOP_LEFT,
+                        android.view.RoundedCorner.POSITION_TOP_RIGHT,
+                        android.view.RoundedCorner.POSITION_BOTTOM_LEFT,
+                        android.view.RoundedCorner.POSITION_BOTTOM_RIGHT
+                };
+                boolean[] atEdge = {
+                        bounds.left == 0 && bounds.top == 0,
+                        bounds.right == window.width() && bounds.top == 0,
+                        bounds.left == 0 && bounds.bottom == window.height(),
+                        bounds.right == window.width() && bounds.bottom == window.height()
+                };
+                for (int i = 0; i < positions.length; i++) {
+                    if (!atEdge[i]) continue;
+                    var rc = insets.getRoundedCorner(positions[i]);
+                    if (rc != null && rc.getRadius() > 0) {
+                        int r = rc.getRadius();
+                        int cx = (i == 1 || i == 3) ? -r : r;
+                        int cy = (i == 2 || i == 3) ? -r : r;
+                        corners.add("[" + cx + ", " + cy + ", " + r + "]");
+                    }
+                }
+                if (!corners.isEmpty()) sfosRoundedCorners = "[" + String.join(", ", corners) + "]";
             }
             Log.i(TAG, "SFOS_BOUNDS=" + bounds.toShortString() + " gestures=" + gestureInset
-                    + " cutout=" + cutoutLeft + ":" + cutoutRight);
+                    + " cutouts=" + sfosCutouts + " corners=" + sfosRoundedCorners);
         }
         screen = new QuickSurface(this, desktop ? bounds.width() : 360, desktop ? bounds.height() : 720, testPackage && !deviceChecks);
         touch = new NativeTouch(screen.canvasWidth, screen.canvasHeight);
@@ -121,7 +151,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         status.setGravity(Gravity.CENTER);
         status.setTextColor(Color.WHITE);
         status.setTextSize(16);
-        status.setText("正在启动 Sailfish Qt Quick…");
+        status.setText("正在启动风味旗鱼…");
         var title = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         title.topMargin = Math.round(24 * getResources().getDisplayMetrics().density);
         layout.addView(status, title);
@@ -434,8 +464,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     videos = new HostVideos(this, deviceChecks ? work.toPath().resolve("gallery-test") : getFilesDir().toPath(), work.toPath());
                 } catch (IOException | RuntimeException e) { Log.w(TAG, "视频索引不可用", e); }
                 env.put("SFOS_GESTURE_INSET", Integer.toString(gestureInset));
-                env.put("SFOS_CUTOUT_LEFT", Integer.toString(cutoutLeft));
-                env.put("SFOS_CUTOUT_RIGHT", Integer.toString(cutoutRight));
+                if (!sfosCutouts.isEmpty()) env.put("SFOS_CUTOUTS", sfosCutouts);
+                if (!sfosRoundedCorners.isEmpty()) env.put("SFOS_ROUNDED_CORNERS", sfosRoundedCorners);
                 env.put("SFOS_REFRESH_MHZ", Integer.toString(preferredRefreshMhz));
                 buffers = QuickRuntime.mapFrames(work, env, screen.canvasWidth, screen.canvasHeight);
             }

@@ -345,16 +345,36 @@ bool SessionBus::start() {
         }
         // Scale controls in quarter steps independently of the physical Wayland framebuffer.
         if (!dir.mkpath("display.d/locks")) return false;
+        const QByteArray rawCutouts = qgetenv("SFOS_CUTOUTS").trimmed();
+        const QByteArray rawCorners = qgetenv("SFOS_ROUNDED_CORNERS").trimmed();
+        auto validIntMatrix = [](const QByteArray &s) {
+            if (s.size() < 4 || !s.startsWith("[[") || !s.endsWith("]]")) return false;
+            for (char c : s) {
+                if (!((c >= '0' && c <= '9') || c == '[' || c == ']' || c == ',' || c == ' ' || c == '-')) return false;
+            }
+            return true;
+        };
+        const bool hasCutouts = validIntMatrix(rawCutouts);
+        const bool hasCorners = validIntMatrix(rawCorners);
         QFile physical("display.d/locks/00-output");
-        const QByteArray keys = "/desktop/sailfish/silica/theme_pixel_ratio\n/desktop/sailfish/silica/theme_icon_subdir\n";
+        QByteArray keys = "/desktop/sailfish/silica/theme_pixel_ratio\n/desktop/sailfish/silica/theme_icon_subdir\n";
+        if (hasCutouts) keys += "/desktop/sailfish/silica/cutouts\n";
+        if (hasCorners) keys += "/desktop/sailfish/silica/rounded_corners\n";
         if (!physical.open(QIODevice::WriteOnly) || physical.write(keys) != keys.size() || !physical.flush()) return false;
         physical.close();
         QFile theme("display.d/00-native");
         // Match official Sailfish phone logical width (~576-617px, e.g. 1080/1.75=617, 1216/2.0=608, 720/1.25=576).
         const double ratio = qMax(4, qRound(qMin(qgetenv("SFOS_WIDTH").toInt() / 600.0,
                                                  qgetenv("SFOS_HEIGHT").toInt() / 1200.0) * 4)) / 4.0;
-        const QByteArray scale = "[desktop/sailfish/silica]\ntheme_pixel_ratio=" + QByteArray::number(ratio, 'f', 2)
-                                 + "\ntheme_icon_subdir='z2.0'\n[meegotouch/theme]\nname='sailfish-default'\n";
+        QByteArray scale = "[desktop/sailfish/silica]\ntheme_pixel_ratio=" + QByteArray::number(ratio, 'f', 2)
+                         + "\ntheme_icon_subdir='z2.0'\n";
+        if (hasCutouts) scale += "cutouts=" + rawCutouts + "\n";
+        if (hasCorners) scale += "rounded_corners=" + rawCorners + "\n";
+        scale += "[meegotouch/theme]\nname='sailfish-default'\n";
+        if (hasCutouts || hasCorners)
+            fprintf(stderr, "SFOS_CUTOUT_DCONF cutouts=%s corners=%s\n",
+                    hasCutouts ? rawCutouts.constData() : "none",
+                    hasCorners ? rawCorners.constData() : "none");
         if (!theme.open(QIODevice::WriteOnly) || theme.write(scale) != scale.size() || !theme.flush()) return false;
         theme.close();
         QProcess setup;

@@ -198,13 +198,18 @@ final class QuickRuntime {
             }
         }
         var config = new File(work, "fonts.conf");
+        var fcCache = new File(work, "fontconfig-cache");
+        Files.createDirectories(fcCache.toPath());
         String fontXml = "<?xml version=\"1.0\"?>\n<fontconfig>\n"
-                + (desktop ? "  <dir>" + new File(work, "usr/share/fonts").getPath() + "</dir>\n" : "")
-                + "  <dir>/system/fonts</dir>\n"
-                + "  <cachedir>" + context.getCacheDir() + "</cachedir>\n"
-                + "  <alias><family>Sail Sans Pro Light</family><accept><family>WenQuanYi Zen Hei</family><family>Noto Sans CJK SC</family></accept><default><family>sans-serif</family></default></alias>\n"
-                + "  <alias><family>Sail Sans Pro</family><accept><family>WenQuanYi Zen Hei</family><family>Noto Sans CJK SC</family></accept><default><family>sans-serif</family></default></alias>\n"
-                + "  <alias><family>sans-serif</family><prefer><family>Sail Sans Pro Light</family><family>WenQuanYi Zen Hei</family><family>Noto Sans CJK SC</family></prefer></alias>\n"
+                + (desktop
+                    ? "  <dir>" + new File(work, "usr/share/fonts").getPath() + "</dir>\n"
+                    : "  <dir>/system/fonts</dir>\n")
+                + "  <cachedir>" + fcCache.getPath() + "</cachedir>\n"
+                + "  <match target=\"font\"><edit name=\"embeddedbitmap\" mode=\"assign\"><bool>false</bool></edit></match>\n"
+                + "  <alias><family>Sail Sans Pro Light</family><accept><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>Symbola</family><family>Noto Emoji</family></accept><default><family>sans-serif</family></default></alias>\n"
+                + "  <alias><family>Sail Sans Pro ExtraLight</family><accept><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>Symbola</family><family>Noto Emoji</family></accept><default><family>sans-serif</family></default></alias>\n"
+                + "  <alias><family>Sail Sans Pro</family><prefer><family>Sail Sans Pro Light</family><family>Sail Sans Pro ExtraLight</family><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family></prefer></alias>\n"
+                + "  <alias><family>sans-serif</family><prefer><family>Sail Sans Pro Light</family><family>WenQuanYi Zen Hei</family><family>DejaVu Sans</family><family>Liberation Sans</family></prefer></alias>\n"
                 + "  <match target=\"pattern\"><test name=\"family\"><string>monospace</string></test><edit name=\"family\" mode=\"prepend\" binding=\"same\"><string>DejaVu Sans Mono</string></edit></match>\n"
                 + "  <alias><family>DejaVu Sans Mono</family><accept><family>WenQuanYi Zen Hei Mono</family><family>WenQuanYi Zen Hei</family></accept></alias>\n"
                 + "</fontconfig>\n";
@@ -303,6 +308,28 @@ final class QuickRuntime {
             if (Files.exists(root.resolve("invoker"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 var bin = Files.createDirectories(root.resolve("bin"));
                 Files.createSymbolicLink(bin.resolve("invoker"), root.resolve("invoker"));
+            }
+            if (Files.exists(root.resolve("sfos-su"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                var bin = Files.createDirectories(root.resolve("bin"));
+                Files.createSymbolicLink(bin.resolve("devel-su"), root.resolve("sfos-su"));
+                Files.createSymbolicLink(bin.resolve("su"), root.resolve("sfos-su"));
+            }
+            {
+                var bin = Files.createDirectories(root.resolve("bin"));
+                var rootBin = Files.createDirectories(root.resolve("root-bin"));
+                String rt = root.toAbsolutePath().toString();
+                String ld = rt + "/ld-linux-aarch64.so.1";
+                var scripts = new java.util.LinkedHashMap<java.nio.file.Path, String>();
+                scripts.put(bin.resolve("dconf"), "#!/system/bin/sh\nexec \"" + ld + "\" --inhibit-cache \"" + rt + "/dconf-cli\" \"$@\"\n");
+                scripts.put(rootBin.resolve("whoami"), "#!/system/bin/sh\necho root\n");
+                scripts.put(rootBin.resolve("id"), "#!/system/bin/sh\nif [ \"$1\" = \"-u\" ]; then echo 0; elif [ \"$1\" = \"-un\" ]; then echo root; elif [ \"$1\" = \"-g\" ]; then echo 0; elif [ \"$1\" = \"-gn\" ]; then echo root; else echo \"uid=0(root) gid=0(root) groups=0(root)\"; fi\n");
+                scripts.put(rootBin.resolve("dconf"), "#!/system/bin/sh\nexec \"" + ld + "\" --inhibit-cache \"" + rt + "/dconf-cli\" \"$@\"\n");
+                scripts.put(rootBin.resolve("sfos-exec"), "#!/system/bin/sh\nif [ $# -lt 1 ]; then echo 'Usage: sfos-exec <binary> [args...]' >&2; exit 2; fi\nBIN=\"$1\"; shift\nif [ ! -e \"$BIN\" ] && [ -e \"" + rt + "/$BIN\" ]; then BIN=\"" + rt + "/$BIN\"; fi\nLD_PRELOAD=\"" + rt + "/libsfosfs.so:" + rt + "/libsfosroot.so\" exec \"" + ld + "\" --inhibit-cache \"$BIN\" \"$@\"\n");
+                for (var entry : scripts.entrySet()) {
+                    Files.deleteIfExists(entry.getKey());
+                    Files.write(entry.getKey(), entry.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    Os.chmod(entry.getKey().toString(), 0755);
+                }
             }
             boolean daily = "org.sailfishos.nativedesktop".equals(context.getPackageName()) && !QuickActivity.deviceChecks;
             var homePath = context.getFilesDir().toPath();

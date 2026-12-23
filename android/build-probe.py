@@ -227,7 +227,7 @@ def main():
     if args.boot_test:
         manifest = WORK / 'AndroidManifest.xml'
         manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.sailfishos.nativeboot" android:versionCode="11" android:versionName="0.7.4-test">
+    package="org.sailfishos.nativeboot" android:versionCode="12" android:versionName="0.7.5-test">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
@@ -236,10 +236,10 @@ def main():
 </manifest>''', encoding='utf-8')
     elif desktop:
         package = 'org.sailfishos.nativechecks' if test_profile else 'org.sailfishos.nativedesktop'
-        label = 'Sailfish Native Test' if test_profile else 'Sailfish Native'
+        label = 'Sailfish Native Test' if test_profile else '风味旗鱼'
         rename = ['--rename-manifest-package', package]
         xml = manifest.read_text(encoding='utf-8').replace('android:label="Sailfish Native Graphics"',
-                                                          f'android:label="{label}"')
+                                                          f'android:label="{label}" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"')
         xml = xml.replace('    <application', '    <uses-permission android:name="android.permission.INTERNET"/>\n'
                           '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n'
                           '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>\n'
@@ -252,7 +252,7 @@ def main():
                           '    <uses-feature android:name="android.hardware.microphone" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
                           '    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>\n    <application')
-        xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.7.4"')
+        xml = xml.replace('android:versionName="0.6-m2"', 'android:versionName="0.7.5"')
         if args.release:
             xml = xml.replace('<application ', '<application android:debuggable="false" ')
         xml = xml.replace('</activity>', '<meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>'

@@ -253,7 +253,7 @@ def add_native(apk, path, src, verify_elf, runtime=None, quick=None):
         apk.write(src / 'Main.qml', 'assets/Main.qml')
         apk.write(src / 'Panel.qml', 'assets/Panel.qml')
         if (quick / 'desktop.zip').is_file():
-            for name in (*APPS, MEECALC, SAILFISHCLUB, FILEOPERATIONS, 'rpmdec', 'rpm', 'xdg-open', 'invoker', 'sfos-sshd', 'libsfosfs.so', 'libsfoscomp.so', 'ambienced', 'ambience-wallpaper-tool', 'libmpris-qt5.so.1', 'libmpris-qt5-qml-plugin.so', *SIGNON_BINS, 'lipstick', 'maliit-server', 'ofonod', 'mission-control-5', 'commhistoryd', 'voicecall-manager', 'contacts-init',
+            for name in (*APPS, MEECALC, SAILFISHCLUB, FILEOPERATIONS, 'rpmdec', 'rpm', 'xdg-open', 'invoker', 'sfos-sshd', 'sfos-su', 'libsfosroot.so', 'libsfosfs.so', 'libsfoscomp.so', 'ambienced', 'ambience-wallpaper-tool', 'libmpris-qt5.so.1', 'libmpris-qt5-qml-plugin.so', *SIGNON_BINS, 'lipstick', 'maliit-server', 'ofonod', 'mission-control-5', 'commhistoryd', 'voicecall-manager', 'contacts-init',
                          SAILFISHAPP, 'libvoicecall.so.1', 'libmission-control-plugins.so.0', 'libtelepathy-glib.so.0', 'libdbus-glib-1.so.2',
                          'libmaliit-plugins.so.2', 'libsfoscontacts.so', 'timed', 'libiodata-qt5.so.0', 'profiled',
                          'dbus-daemon', 'pictures', 'libtracker-parser-libicu.so', 'libsfosdata.so', 'libsfoscamera.so', 'libqconnmanbearer.so', 'libnss_sfos.so.2',
