@@ -48,6 +48,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private volatile HostNetwork network;
     private volatile HostBluetooth bluetooth;
     private volatile HostLocation location;
+    private volatile HostOrientation orientation;
+    private volatile HostClipboard clipboard;
     private volatile long lastRelease;
     private long nextMove;
     private volatile boolean resumed;
@@ -257,6 +259,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (network != null) network.refreshRadios();
         if (bluetooth != null) bluetooth.sendAdapterState();
         if (location != null) location.refreshState();
+        if (orientation != null) orientation.setResumed(true);
         if (session.getState() == Thread.State.NEW) session.start();
         if (pendingSoftware && videoForeground()) {
             pendingSoftware = false;
@@ -341,18 +344,49 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         });
     }
 
+    void setWindowBrightness(float fraction) {
+        runOnUiThread(() -> {
+            if (closing || isFinishing() || isDestroyed()) return;
+            var lp = getWindow().getAttributes();
+            lp.screenBrightness = fraction;
+            getWindow().setAttributes(lp);
+            Log.i(TAG, "SFOS_BRIGHTNESS=" + (fraction < 0f ? "auto" : String.valueOf(Math.round(fraction * 100f))));
+        });
+    }
+
+    private void startSettingsWithFallback(String primaryAction, String fallbackAction) {
+        try {
+            startActivity(new Intent(primaryAction));
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            if (fallbackAction != null) {
+                startActivity(new Intent(fallbackAction));
+            } else {
+                throw e;
+            }
+        }
+    }
+
     private void openRadio(int message) {
         if (!resumed || !focused || closing || lastRelease == 0
-                || SystemClock.uptimeMillis() - lastRelease > 1500) return;
+                || SystemClock.uptimeMillis() - lastRelease > 2500) return;
         lastRelease = 0;
         if (deviceChecks || testPackage || !"org.sailfishos.nativedesktop".equals(getPackageName())) {
             Log.i(TAG, "SFOS_RADIO_TEST_BLOCKED=" + message);
             return;
         }
         try {
-            if (message == -6) startActivity(new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY));
-            else if (message == -2) startActivity(new Intent(Settings.Panel.ACTION_WIFI));
+            if (message == -6) startSettingsWithFallback(Settings.Panel.ACTION_INTERNET_CONNECTIVITY, Settings.ACTION_WIRELESS_SETTINGS);
+            else if (message == -2) startSettingsWithFallback(Settings.Panel.ACTION_WIFI, Settings.ACTION_WIFI_SETTINGS);
             else if (message == -4) startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+            else if (message == -7) startSettingsWithFallback(Settings.ACTION_AIRPLANE_MODE_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS);
+            else if (message == -8) {
+                boolean hasLoc = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        || checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
+                if (!hasLoc) requestLocationPermissions();
+                else startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+            } else if (message == -9) startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS));
             else if (android.os.Build.VERSION.SDK_INT >= 31 && HostNetwork.bluetooth(this) == 1)
                 requestPermissions(new String[]{
                         android.Manifest.permission.BLUETOOTH_CONNECT,
@@ -364,7 +398,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 if (network != null) network.pairedDevices(true);
             } else startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
         } catch (android.content.ActivityNotFoundException | SecurityException e) {
-            android.widget.Toast.makeText(this, "请在 Android 系统设置中管理无线连接", android.widget.Toast.LENGTH_SHORT).show();
+            android.widget.Toast.makeText(this, "请在 Android 系统设置中管理该项", android.widget.Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -491,6 +525,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 if (desktop && touch != null) touch.signal(false);
                 wakeVsync();
             }
+            if (clipboard != null) clipboard.syncFromAndroid();
         }
         focused = hasFocus;
         if (pairedRequested && network != null) network.pairedDevices(videoForeground());
@@ -526,6 +561,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (camera != null) camera.pause();
         if (videos != null) videos.pause();
         if (audio != null) audio.setResumed(false);
+        if (orientation != null) orientation.setResumed(false);
         if (pairedRequested && network != null) network.pairedDevices(false);
         touch.cancel();
         if (desktop) {
@@ -655,6 +691,14 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     catch (IOException | RuntimeException e) { Log.w(TAG, "蓝牙桥接不可用", e); }
                     try { location = new HostLocation(this, work); }
                     catch (IOException | RuntimeException e) { Log.w(TAG, "GPS 定位桥接不可用", e); }
+                    try {
+                        orientation = new HostOrientation(this, work, env);
+                        orientation.setResumed(resumed);
+                    } catch (IOException | RuntimeException e) { Log.w(TAG, "自动旋转桥接不可用", e); }
+                    try {
+                        clipboard = new HostClipboard(this, work, env);
+                        if (focused) clipboard.syncFromAndroid();
+                    } catch (IOException | RuntimeException e) { Log.w(TAG, "剪贴板桥接不可用", e); }
                 }
                 try { power = new HostPower(this, work, network.handler); }
                 catch (IOException | SecurityException e) { Log.w(TAG, "电池状态不可用", e); }
@@ -778,7 +822,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                             continue;
                         }
                         idleTicks = 0;
-                        if (message >= -6 && message <= -2) {
+                        if (message >= -10 && message <= -2) {
                             runOnUiThread(() -> openRadio(message));
                             continue;
                         }
@@ -828,7 +872,9 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             if (videos != null) videos.close();
             if (audio != null) audio.close();
             if (power != null) power.close();
-            if (location != null) location.close();
+            if (location != null) { location.close(); location = null; }
+            if (orientation != null) { orientation.close(); orientation = null; }
+            if (clipboard != null) { clipboard.close(); clipboard = null; }
             if (bluetooth != null) bluetooth.close();
             if (network != null) network.close();
             sessionWork = null;

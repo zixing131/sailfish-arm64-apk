@@ -7,6 +7,7 @@
 #include <QtCompositor/qwaylandclient.h>
 #include <cstring>
 #include <QtCore/qdir.h>
+#include <QtCore/qdatastream.h>
 #include <QtCore/qtimer.h>
 #include <QtCore/qurl.h>
 #include <QtGui/qbackingstore.h>
@@ -16,11 +17,14 @@
 #include <QtGui/qwindow.h>
 #ifdef SFOS_SESSION
 #include <QtQml/qqmlengine.h>
+#include <QtDBus/qdbusargument.h>
 #include <QtDBus/qdbusconnection.h>
 #include <QtDBus/qdbusconnectioninterface.h>
+#include <QtDBus/qdbusextratypes.h>
 #include <QtDBus/qdbusreply.h>
 #include <QtDBus/qdbusvirtualobject.h>
 #include <QtDBus/qdbusmessage.h>
+#include <QtDBus/qdbuspendingcall.h>
 #include <functional>
 #include <QtQuick/qquickview.h>
 #include <GLES2/gl2.h>
@@ -364,7 +368,85 @@ public:
                               "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"GenerateSshPassword\">"
                               "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"Wifi\"/>"
                               "<method name=\"Bluetooth\"/><method name=\"ManageBluetooth\"/><method name=\"PairedDevices\"/>"
-                              "<method name=\"Internet\"/></interface>");
+                              "<method name=\"Internet\"/><method name=\"Airplane\"/><method name=\"Location\"/>"
+                              "<method name=\"Display\"/>"
+                              "<method name=\"InvokeRemoteAction\"><arg type=\"s\" direction=\"in\"/></method>"
+                              "<method name=\"InvokeAppDBus\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/>"
+                              "<arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"av\" direction=\"in\"/></method>"
+                              "</interface>");
+    }
+    static QString desktopForService(const QString &service) {
+        if (service == "com.jolla.settings") return QStringLiteral("jolla-settings.desktop");
+        if (service == "com.jolla.clock") return QStringLiteral("jolla-clock.desktop");
+        if (service == "com.jolla.camera") return QStringLiteral("jolla-camera.desktop");
+        if (service == "com.jolla.gallery") return QStringLiteral("jolla-gallery.desktop");
+        if (service == "org.sailfishos.browser.ui" || service == "org.sailfishos.browser")
+            return QStringLiteral("sailfish-browser.desktop");
+        if (service == "com.jolla.contacts.ui") return QStringLiteral("jolla-contacts.desktop");
+        if (service == "org.sailfishos.Messages") return QStringLiteral("jolla-messages.desktop");
+        if (service == "com.jolla.voicecall.ui") return QStringLiteral("voicecall-ui.desktop");
+        if (service == "com.jolla.jollastore") return QStringLiteral("store-client.desktop");
+        return {};
+    }
+    static QVariant decodeRemoteArg(const QString &tok) {
+        const QByteArray raw = QByteArray::fromBase64(tok.toLatin1());
+        if (!raw.isEmpty() && raw.toBase64() == tok.toLatin1()) {
+            QDataStream ds(raw);
+            QVariant v;
+            ds >> v;
+            if (ds.status() == QDataStream::Ok && v.isValid()) return v;
+        }
+        if (tok == "true") return true;
+        if (tok == "false") return false;
+        if (tok.size() >= 2 && ((tok.startsWith('\'') && tok.endsWith('\'')) || (tok.startsWith('"') && tok.endsWith('"'))))
+            return tok.mid(1, tok.size() - 2);
+        bool ok = false;
+        const int num = tok.toInt(&ok);
+        if (ok) return num;
+        return tok;
+    }
+    bool invokeAppDBus(uint callerPid, const QString &service, const QString &path, const QString &iface,
+                       const QString &method, const QVariantList &args, const QDBusConnection &bus) {
+        if (service == "com.jolla.lipstick.ConnectionSelector") {
+            return radio && radio(callerPid, -6);
+        }
+        const QString desktop = desktopForService(service);
+        if (!desktop.isEmpty()) open(desktop);
+        auto sendCall = [this, desktop, service, path, iface, method, args, bus]() {
+            auto call = QDBusMessage::createMethodCall(service, path, iface, method);
+            if (!args.isEmpty()) call.setArguments(args);
+            bus.asyncCall(call, 5000);
+            if (!desktop.isEmpty() && appPid) {
+                const qint64 pid = appPid(desktop);
+                if (pid > 0) emitActivatePid(pid, bus);
+            }
+            fprintf(stderr, "SFOS_APP_DBUS svc=%s method=%s args=%d\n",
+                    qPrintable(service), qPrintable(method), args.size());
+        };
+        if (bus.interface() && bus.interface()->isServiceRegistered(service)) {
+            sendCall();
+            return true;
+        }
+        if (desktop.isEmpty()) return false;
+        auto attempts = std::make_shared<int>(0);
+        auto *timer = new QTimer(this);
+        timer->setInterval(120);
+        QObject::connect(timer, &QTimer::timeout, this, [timer, attempts, service, bus, sendCall]() {
+            (*attempts)++;
+            if (bus.interface() && bus.interface()->isServiceRegistered(service)) {
+                timer->stop();
+                timer->deleteLater();
+                sendCall();
+                return;
+            }
+            if (*attempts >= 50) {
+                timer->stop();
+                timer->deleteLater();
+                fprintf(stderr, "SFOS_APP_DBUS_TIMEOUT svc=%s\n", qPrintable(service));
+            }
+        });
+        timer->start();
+        return true;
     }
     void emitActivatePid(qint64 pid, const QDBusConnection &bus) const {
         if (pid <= 0) return;
@@ -713,9 +795,38 @@ public:
             QFile ef("etc/locale.conf");
             if (ef.open(QIODevice::WriteOnly | QIODevice::Truncate)) ef.write(body);
             fprintf(stderr, "SFOS_SET_LOCALE=%s\n", qPrintable(loc));
+        } else if (method == "InvokeRemoteAction" && message.signature() == "s") {
+            const QString raw = message.arguments().first().toString().trimmed();
+            const QStringList parts = raw.split(QRegularExpression("\\s+"), QString::SkipEmptyParts);
+            if (parts.size() < 4) return false;
+            const QString svc = parts.at(0), path = parts.at(1), iface = parts.at(2), meth = parts.at(3);
+            QVariantList args;
+            for (int i = 4; i < parts.size(); ++i) args.append(decodeRemoteArg(parts.at(i)));
+            if (svc == "com.jolla.camera" && meth == "showFrontViewfinder" && args.isEmpty()) args.append(true);
+            const auto pid = bus.interface()->servicePid(message.service());
+            invokeAppDBus(pid.isValid() ? pid.value() : 0u, svc, path, iface, meth, args, bus);
+        } else if (method == "InvokeAppDBus" && message.signature() == "ssssav") {
+            const QString svc = message.arguments().at(0).toString();
+            const QString path = message.arguments().at(1).toString();
+            const QString iface = message.arguments().at(2).toString();
+            const QString meth = message.arguments().at(3).toString();
+            QVariantList args;
+            const QDBusArgument dbusArgs = message.arguments().at(4).value<QDBusArgument>();
+            if (dbusArgs.currentType() == QDBusArgument::ArrayType) {
+                dbusArgs.beginArray();
+                while (!dbusArgs.atEnd()) {
+                    QDBusVariant dv;
+                    dbusArgs >> dv;
+                    args.append(dv.variant());
+                }
+                dbusArgs.endArray();
+            }
+            const auto pid = bus.interface()->servicePid(message.service());
+            invokeAppDBus(pid.isValid() ? pid.value() : 0u, svc, path, iface, meth, args, bus);
         } else if (message.arguments().isEmpty()) {
             static const QMap<QString, int> requests{{"Wifi", -2}, {"Bluetooth", -3}, {"ManageBluetooth", -4},
-                                                      {"PairedDevices", -5}, {"Internet", -6}};
+                                                      {"PairedDevices", -5}, {"Internet", -6}, {"Airplane", -7},
+                                                      {"Location", -8}, {"Display", -9}};
             if (!requests.contains(method)) return false;
             const auto pid = bus.interface()->servicePid(message.service());
             if (!pid.isValid() || !radio(pid.value(), requests.value(method))) return false;
@@ -767,6 +878,13 @@ void configureCommands() {
                 defaultValue: true
             })qml");
     replace(home + "main.qml", "hintTimer.start()", "if (hintTimer.showHints.value) hintTimer.start()");
+    // Enable native landscape rotation for Home screen, Switcher, App Launcher, TopMenu, and LockScreen.
+    replace(home + "main.qml",
+            "key: \"/desktop/lipstick-jolla-home/allow_homescreen_rotation\"\n        defaultValue: false",
+            "key: \"/desktop/lipstick-jolla-home/allow_homescreen_rotation\"\n        defaultValue: true");
+    replace(home + "lockscreen/LockScreen.qml",
+            "key: \"/desktop/lipstick-jolla-home/allow_homescreen_rotation\"\n        defaultValue: false",
+            "key: \"/desktop/lipstick-jolla-home/allow_homescreen_rotation\"\n        defaultValue: true");
     // Lipstick matches the first executable, not the arguments following the glibc loader.
     auto bind = [&dir](const QString &binary) {
         const auto command = commandFor(binary);
@@ -837,6 +955,46 @@ void configureCommands() {
                 Desktop.instance.switcher.activateWindowFor(item)
             })
         })qml");
+    replace(home + "compositor.qml",
+            "function invokeRemoteAction(remoteAction, trusted) {\n        launchManager.invokeRemoteAction(remoteAction, trusted)\n    }",
+            R"qml(function invokeRemoteAction(remoteAction, trusted) {
+        if (remoteAction && String(remoteAction).length > 0) {
+            var s = String(remoteAction).trim()
+            var svc = s.split(/\s+/)[0]
+            if (svc === "com.jolla.lipstick.ConnectionSelector"
+                    || svc === "com.jolla.clock" || svc === "com.jolla.camera"
+                    || svc === "com.jolla.settings" || svc === "com.jolla.gallery"
+                    || svc === "org.sailfishos.browser.ui" || svc === "org.sailfishos.browser") {
+                if (Lipstick.compositor.topMenuLayer && Lipstick.compositor.topMenuLayer.exposed) {
+                    Lipstick.compositor.topMenuLayer.hide()
+                }
+                androidApps.call("InvokeRemoteAction", [s])
+                return
+            }
+        }
+        launchManager.invokeRemoteAction(remoteAction, trusted)
+    })qml");
+    replace(home + "compositor.qml",
+            "function invokeDBusMethod(service, path, iface, method, arguments) {\n        launchManager.invokeDBusMethod(service, path, iface, method, arguments || [])\n    }",
+            R"qml(function invokeDBusMethod(service, path, iface, method, arguments) {
+        if (service === "com.jolla.lipstick.ConnectionSelector"
+                || service === "com.jolla.clock" || service === "com.jolla.camera"
+                || service === "com.jolla.settings" || service === "com.jolla.gallery"
+                || service === "org.sailfishos.browser.ui" || service === "org.sailfishos.browser") {
+            if (Lipstick.compositor.topMenuLayer && Lipstick.compositor.topMenuLayer.exposed) {
+                Lipstick.compositor.topMenuLayer.hide()
+            }
+            androidApps.typedCall("InvokeAppDBus", [
+                { "type": "s", "value": String(service) },
+                { "type": "s", "value": String(path) },
+                { "type": "s", "value": String(iface) },
+                { "type": "s", "value": String(method) },
+                { "type": "av", "value": arguments || [] }
+            ])
+            return
+        }
+        launchManager.invokeDBusMethod(service, path, iface, method, arguments || [])
+    })qml");
     replace(home + "launcher/LauncherGrid.qml", "id: launcherIcon\n",
             "id: launcherIcon\n            size: Math.min(Theme.iconSizeLauncher, Math.floor(gridview.cellWidth * 0.7))\n");
     // Silica resolves dotted page names to system paths. Qt probes their sibling types outside the file engine.
@@ -1032,6 +1190,96 @@ void configureCommands() {
                         ? qsTrId("settings_network-la-connected_state") : qsTrId("settings_network-la-limited_state")
                 return label + "\n" + route.name
             })qml");
+    // Link TopMenu quick toggles & sliders directly to Android system settings and bridges.
+    const QString wlanSw = "usr/share/jolla-settings/pages/wlan/WlanSwitch.qml";
+    replace(wlanSw, "id: wifiSwitch", "id: wifiSwitch" + hostRadio);
+    replace(wlanSw,
+            "var powered = !checked\n            wifiTechnology.powered = powered\n\n"
+            "            if (powered && connDialogConfig.rise) {\n"
+            "                selectorTimer.restart()\n            } else {\n"
+            "                selectorTimer.stop()\n            }",
+            "hostRadio.call('Wifi', [])");
+    replace(wlanSw, "onClicked: connectionSelector.openConnection()", "onClicked: hostRadio.call('Internet', [])");
+
+    const QString btSw = "usr/share/jolla-settings/pages/bluetooth/EnableSwitch.qml";
+    replace(btSw, "id: pwrSwitch", "id: pwrSwitch" + hostRadio);
+    replace(btSw, "btTech.powered = !btTech.powered\n        busy = true", "hostRadio.call('Bluetooth', [])");
+    replace(btSw, "onClicked: settingsApp.call(\"findBluetoothDevices\")", "onClicked: hostRadio.call('ManageBluetooth', [])");
+
+    const QString flightSw = "usr/share/jolla-settings/pages/flight/EnableSwitch.qml";
+    replace(flightSw, "import com.jolla.settings 1.0", "import com.jolla.settings 1.0\nimport Nemo.DBus 2.0");
+    replace(flightSw, "id: root", "id: root" + hostRadio);
+    replace(flightSw, "busy = true\n            flightMode.setActive(!checked)", "hostRadio.call('Airplane', [])");
+
+    const QString flightPg = "usr/share/jolla-settings/pages/flight/flightpage.qml";
+    replace(flightPg, "import com.jolla.settings 1.0", "import com.jolla.settings 1.0\nimport Nemo.DBus 2.0");
+    replace(flightPg, "id: root", "id: root" + hostRadio);
+    replace(flightPg, "busy = true\n                flightMode.setActive(!flightSwitch.checked)", "hostRadio.call('Airplane', [])");
+
+    const QString locSw = "usr/share/jolla-settings/pages/gps_and_location/LocationSwitch.qml";
+    replace(locSw, "import com.jolla.settings.system 1.0",
+            "import com.jolla.settings.system 1.0\nimport Connman 0.2\nimport Nemo.DBus 2.0");
+    replace(locSw, "checked: locationSettings.locationEnabled",
+            "checked: gpsTech.powered" + hostRadio + "\n    NetworkTechnology { id: gpsTech; path: '/net/connman/technology/gps' }");
+    replace(locSw,
+            "var newState = !checked\n            locationSettings.locationEnabled = newState\n\n"
+            "            // allow to exit gps flight mode if location is explicitly enabled, see location.qml\n"
+            "            if (newState && locationSettings.gpsEnabled) {\n"
+            "                locationSettings.gpsFlightMode = false\n            }",
+            "hostRadio.call('Location', [])");
+
+    const QString locPg = "usr/share/jolla-settings/pages/gps_and_location/location.qml";
+    replace(locPg, "import com.jolla.settings 1.0",
+            "import com.jolla.settings 1.0\nimport Connman 0.2\nimport Nemo.DBus 2.0");
+    replace(locPg, "id: root",
+            "id: root" + hostRadio + "\n    NetworkTechnology { id: gpsTech; path: '/net/connman/technology/gps' }");
+    replace(locPg, "checked: locationSettings.locationEnabled", "checked: gpsTech.powered");
+    replace(locPg,
+            "var newState = !checked\n                    locationSettings.locationEnabled = newState\n"
+            "                    root.checkFlightMode()",
+            "hostRadio.call('Location', [])");
+
+    const QString brightSw = "usr/share/jolla-settings/pages/display/BrightnessSettingsSlider.qml";
+    replace(brightSw, "import org.nemomobile.systemsettings 1.0",
+            "import org.nemomobile.systemsettings 1.0\nimport Nemo.DBus 2.0");
+    replace(brightSw, "id: root", "id: root" + hostRadio + R"qml(
+    readonly property bool _zh: Qt.locale().name.indexOf("zh") === 0
+    menu: ContextMenu {
+        MenuItem {
+            text: displaySettings.autoBrightnessEnabled
+                ? (root._zh ? "关闭自动调整亮度" : "Disable adaptive brightness")
+                : (root._zh ? "开启自动调整亮度" : "Enable adaptive brightness")
+            onClicked: displaySettings.autoBrightnessEnabled = !displaySettings.autoBrightnessEnabled
+        }
+        MenuItem {
+            text: root._zh ? "打开 Android 显示设置" : "Android display settings"
+            onClicked: hostRadio.call('Display', [])
+        }
+        SettingsMenuItem {
+            onClicked: root.goToSettings()
+        }
+    })qml");
+
+    const QString orientSw = "usr/share/jolla-settings/pages/display/OrientationLock.qml";
+    replace(orientSw, "import org.nemomobile.systemsettings 1.0",
+            "import org.nemomobile.systemsettings 1.0\nimport Nemo.DBus 2.0");
+    replace(orientSw, "DisplaySettings { id: displaySettings }",
+            "DisplaySettings { id: displaySettings }" + hostRadio + R"qml(
+    menu: ContextMenu {
+        MenuItem {
+            text: Qt.locale().name.indexOf("zh") === 0 ? "打开 Android 自动旋转设置" : "Android display & rotation settings"
+            onClicked: hostRadio.call('Display', [])
+        }
+        SettingsMenuItem {
+            onClicked: goToSettings()
+        }
+    })qml");
+
+    const QString displayPg = "usr/share/jolla-settings/pages/display/display.qml";
+    replace(displayPg,
+            "visible: deviceInfo.hasFeature(DeviceInfo.FeatureLightSensor)\n                         && deviceInfo.hasFeature(DeviceInfo.FeatureDisplayBacklight)",
+            "visible: true");
+    replace(displayPg, "visible: deviceInfo.hasFeature(DeviceInfo.FeatureDisplayBacklight)", "visible: true", 2);
     // Compile the two multi-service pages off the UI thread, without opening them or starting discovery.
     const auto pages = rootUrl + "/usr/share/jolla-settings/pages/";
     replace("usr/share/jolla-settings/pages/MainPage.qml", "id: mainPage", "id: mainPage\n"
@@ -2621,6 +2869,7 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
     addDefaultShell();
     const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
     const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 144000) : 120000;
+    minCallbackNs = 500000000000LL / refreshMhz;
     output.setMode({window->size(), refreshMhz});
     output.setPhysicalSize({68, window->height() * 68 / window->width()});
     setPrimaryOutput(&output);
@@ -2730,8 +2979,12 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
         };
         launcher->radio = [this](uint pid, int action) {
             auto it = applications.find("jolla-settings.desktop");
-            if (!pid || it == applications.end() || it->second.processId() != pid || !focus) return false;
+            const bool isSettings = (it != applications.end() && it->second.processId() == pid);
+            const bool isLipstick = (client.state() != QProcess::NotRunning && client.processId() == pid);
+            if (!pid || (!isSettings && !isLipstick) || !focus) return false;
             radioRequest = action;
+            fputs("SFOS_FRAME_READY\n", stderr);
+            fflush(stderr);
             return true;
         };
         launcher->initDevMode();
@@ -2784,6 +3037,8 @@ void Session::startKeyboard() {
     input.remove("SFOS_DIRECT_SHM");
     input.remove("SFOS_AHB_SOCKET");
     input.remove("SFOS_DIRECT_WAKE");
+    input.remove("SFOS_ORIENT_BRIDGE");
+    input.remove("SFOS_CLIP_BRIDGE");
     input.insert("WAYLAND_DISPLAY", "sfos-desktop");
     input.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
     const auto dir = QDir::current();
@@ -2836,6 +3091,8 @@ void Session::launch(QProcess &process, const QString &binary) {
     env.remove("SFOS_DIRECT_SHM");
     env.remove("SFOS_AHB_SOCKET");
     env.remove("SFOS_DIRECT_WAKE");
+    env.remove("SFOS_ORIENT_BRIDGE");
+    env.remove("SFOS_CLIP_BRIDGE");
     env.insert("WAYLAND_DISPLAY", "sfos-desktop");
     env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
     const auto dir = QDir::current();
@@ -2891,6 +3148,56 @@ void Session::launch(QProcess &process, const QString &binary) {
     env.insert("GRE_HOME", dir.absolutePath());
     env.insert("MOZILLA_FIVE_HOME", dir.absolutePath());
     env.insert("XRE_LIBXPCOM_PATH", dir.absoluteFilePath("libxul.so"));
+    if (webApp) {
+        const int envRefresh = env.value("SFOS_REFRESH_MHZ").toInt();
+        const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 144000) : 120000;
+        const int dispHz = qBound(60, (refreshMhz + 500) / 1000, 144);
+        // Pace Gecko's SoftwareVsyncThread slightly ahead of unsynced Android Choreographer VSync
+        // (62 Hz on 60 Hz panels, 125 Hz on 120 Hz panels) so WebRender always has a fresh frame
+        // ready before each VSync instead of phase-beating down to half refresh rate (30/60 FPS).
+        const int geckoHz = dispHz + (dispHz >= 100 ? 5 : 2);
+        const QByteArray perfBlock =
+            "\n// SFOS_PERF_BEGIN\n"
+            "user_pref(\"layout.frame_rate\", " + QByteArray::number(geckoHz) + ");\n"
+            "user_pref(\"gfx.webrender.all\", true);\n"
+            "user_pref(\"gfx.webrender.enabled\", true);\n"
+            "user_pref(\"gfx.webrender.software\", false);\n"
+            "user_pref(\"gfx.webrender.pbo-uploads\", true);\n"
+            "user_pref(\"gfx.webrender.precache-shaders\", true);\n"
+            "user_pref(\"gfx.webrender.program-binary-disk\", true);\n"
+            "user_pref(\"gfx.webrender.allow-partial-present-buffer-age\", true);\n"
+            "user_pref(\"layers.acceleration.force-enabled\", true);\n"
+            "user_pref(\"gfx.vsync.compositor.unobserve-count\", 10);\n"
+            "user_pref(\"nglayout.initialpaint.delay\", 0);\n"
+            "// SFOS_PERF_END\n";
+        auto upsertGeckoPerf = [&](const QString &filePath, bool createDir) {
+            if (createDir) QDir().mkpath(QFileInfo(filePath).absolutePath());
+            QByteArray existing;
+            QFileInfo fi(filePath);
+            if (fi.exists()) {
+                QFile rf(filePath);
+                if (rf.open(QIODevice::ReadOnly)) existing = rf.readAll();
+            }
+            const int beginIdx = existing.indexOf("\n// SFOS_PERF_BEGIN\n");
+            const int beginIdx0 = beginIdx >= 0 ? beginIdx : existing.indexOf("// SFOS_PERF_BEGIN\n");
+            const int endIdx = existing.indexOf("// SFOS_PERF_END\n");
+            if (beginIdx0 >= 0 && endIdx > beginIdx0) {
+                existing.remove(beginIdx0, (endIdx + int(sizeof("// SFOS_PERF_END\n") - 1)) - beginIdx0);
+            }
+            const QByteArray updated = existing + perfBlock;
+            if (fi.isSymLink()) QFile::remove(filePath);
+            QFile wf(filePath);
+            if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                wf.write(updated);
+                wf.flush();
+            }
+        };
+        const QString sysPrefs = dir.absoluteFilePath("usr/share/sailfish-browser/data/prefs.js");
+        if (QFileInfo::exists(sysPrefs)) upsertGeckoPerf(sysPrefs, false);
+        const QString homeDir = env.value("HOME", QDir::homePath());
+        upsertGeckoPerf(homeDir + "/.local/share/org.sailfishos/browser/.mozilla/user.js", true);
+        fprintf(stderr, "SFOS_BROWSER_PERF=gecko_hz:%d disp_hz:%d\n", geckoHz, dispHz);
+    }
     if (webApp && binary == "sailfish-browser" && dir.exists("networkcheck")) {
         if (!dir.mkpath("browser-test")) return;
         const auto root = dir.absoluteFilePath("browser-test");
@@ -2947,7 +3254,8 @@ void Session::launch(QProcess &process, const QString &binary) {
     }
     // Allow Sailfish GPU apps to run QML + Vulkan rendering in parallel on Qt's threaded render loop.
     // Sailfish Browser, Sailfish.WebView, and libmpv shared-texture apps keep Qt's basic scenegraph
-    // loop so offscreen GL texture sharing across main/cover/PiP windows stays thread-safe in ANGLE.
+    // loop so Gecko EmbedLite / offscreen GL textures stay crash-free across Adreno/PanVK (while
+    // angle-wayland.c disables GUI-thread swap sleeps and Lipstick engages 2-layer Direct Scanout).
     // Always keep QSG_FIXED_ANIMATION_STEP=1 so QSGAnimationDriver stays in wall-clock TimerMode.
     if (env.value("SFOS_GPU") == "1" && !webApp && !usesMpv) {
         env.insert("QSG_RENDER_LOOP", "threaded");
@@ -3096,6 +3404,16 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
         QObject::connect(surface, &QWaylandSurface::surfaceDestroyed, surface, [this, surface] {
             if (focus && focus->surface() == surface) focus.reset();
         });
+        QObject::connect(surface, &QWaylandSurface::redraw, surface, [this] {
+            if (missedVsync && (!frameCallbackTimer.isValid() || frameCallbackTimer.nsecsElapsed() >= minCallbackNs)) {
+                missedVsync = false;
+                frameCallbackTimer.restart();
+                frameStarted();
+                sendFrameCallbacks(surfaces());
+                if (auto *dpy = waylandDisplay()) wl_display_flush_clients(dpy);
+                cleanupGraphicsResources();
+            }
+        });
         fprintf(stderr, "SFOS_LIPSTICK_SURFACE pid=%lld size=%dx%d\n", (long long)client.processId(), image.width(), image.height());
     }
     // The renderer owns the last published slot until its next request. Coalesce intervening commits.
@@ -3137,6 +3455,7 @@ void Session::present(QWaylandSurface *surface, const QImage &image) {
     // instead of stalling an entire 8.3 ms VSync cycle (eliminates the 120 -> 60 FPS cliff drop).
     if (missedVsync) {
         missedVsync = false;
+        frameCallbackTimer.restart();
         frameStarted();
         sendFrameCallbacks(surfaces());
         if (auto *dpy = waylandDisplay()) wl_display_flush_clients(dpy);

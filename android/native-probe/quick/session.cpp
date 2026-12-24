@@ -19,6 +19,7 @@
 #include <QtGui/qguiapplication.h>
 #include <QtGui/qopenglcontext.h>
 #include <QtGui/qoffscreensurface.h>
+#include <QtNetwork/qlocalsocket.h>
 #include <cstdio>
 #include <elf.h>
 #include <unistd.h>
@@ -68,7 +69,9 @@ class Display : public QDBusVirtualObject {
         }
         power.swap(next);
         const int brightness = uchar(data.at(4)), automatic = uchar(data.at(5));
-        QVariantMap settings;
+        QVariantMap settings = config;
+        settings.insert("/system/osso/dsm/display/als_enabled", true);
+        settings.insert("/system/osso/dsm/display/max_display_brightness_levels", 100);
         if (brightness >= 1 && brightness <= 100) settings.insert("/system/osso/dsm/display/display_brightness", brightness);
         if (automatic <= 1) settings.insert("/system/osso/dsm/display/als_autobrightness", bool(automatic));
         for (auto it = settings.cbegin(); it != settings.cend(); ++it) {
@@ -78,6 +81,15 @@ class Display : public QDBusVirtualObject {
             bus.send(signal);
         }
         config.swap(settings);
+    }
+    void sendPowerControl(quint8 op, quint8 val) {
+        QLocalSocket sock;
+        sock.connectToServer(QDir::current().absoluteFilePath("power-ctl"));
+        if (!sock.waitForConnected(250)) return;
+        const char pkt[2] = {char(op), char(val)};
+        sock.write(pkt, 2);
+        sock.flush();
+        sock.waitForBytesWritten(250);
     }
     void showLockScreen() {
         auto show = QDBusMessage::createMethodCall("org.nemomobile.lipstick", "/screenlock",
@@ -132,6 +144,28 @@ public:
             const auto key = message.signature() == "o" ? arg.value<QDBusObjectPath>().path() : arg.toString();
             if (!config.contains(key)) return connection.send(message.createErrorReply(QDBusError::UnknownProperty, "No Android setting"));
             return connection.send(message.createReply(QVariant::fromValue(QDBusVariant(config.value(key)))));
+        }
+        if (method == "set_config" && (message.signature() == "ov" || message.signature() == "sv")) {
+            const auto arg = message.arguments().at(0);
+            const auto key = message.signature().startsWith('o') ? arg.value<QDBusObjectPath>().path() : arg.toString();
+            QVariant val = message.arguments().at(1);
+            if (val.canConvert<QDBusVariant>()) val = val.value<QDBusVariant>().variant();
+            if (key == "/system/osso/dsm/display/display_brightness") {
+                const int pct = qBound(1, val.toInt(), 100);
+                val = pct;
+                if (config.value(key).toInt() != pct) sendPowerControl(1, quint8(pct));
+            } else if (key == "/system/osso/dsm/display/als_autobrightness") {
+                const bool on = val.toBool();
+                val = on;
+                if (!config.contains(key) || config.value(key).toBool() != on) sendPowerControl(2, quint8(on ? 1 : 0));
+            }
+            if (config.value(key) != val) {
+                config.insert(key, val);
+                auto signal = QDBusMessage::createSignal("/com/nokia/mce/signal", "com.nokia.mce.signal", "config_change_ind");
+                signal << key << QVariant::fromValue(QDBusVariant(val));
+                bus.send(signal);
+            }
+            return !message.isReplyRequired() || connection.send(message.createReply(true));
         }
         if (method.startsWith("get_") && message.arguments().isEmpty()) {
             auto value = power.constFind(method.mid(4));
@@ -384,7 +418,8 @@ bool SessionBus::start() {
                          + "\ntheme_icon_subdir='z2.0'\n";
         if (hasCutouts) scale += "cutouts=" + rawCutouts + "\n";
         if (hasCorners) scale += "rounded_corners=" + rawCorners + "\n";
-        scale += "[meegotouch/theme]\nname='sailfish-default'\n";
+        scale += "[meegotouch/theme]\nname='sailfish-default'\n"
+                 "[desktop/lipstick-jolla-home]\nallow_homescreen_rotation=true\n";
         if (hasCutouts || hasCorners)
             fprintf(stderr, "SFOS_CUTOUT_DCONF cutouts=%s corners=%s\n",
                     hasCutouts ? rawCutouts.constData() : "none",

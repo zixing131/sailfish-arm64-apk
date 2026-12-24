@@ -107,6 +107,18 @@ final class DesktopFiles {
                         + "user_pref(\"media.mediasource.mp4.enabled\", true);\n"
                         + "user_pref(\"media.rdd-process.enabled\", false);\n";
             }
+            if (!txt.contains("gfx.webrender.program-binary-disk")) {
+                txt += "user_pref(\"gfx.webrender.all\", true);\n"
+                        + "user_pref(\"gfx.webrender.enabled\", true);\n"
+                        + "user_pref(\"gfx.webrender.software\", false);\n"
+                        + "user_pref(\"gfx.webrender.pbo-uploads\", true);\n"
+                        + "user_pref(\"gfx.webrender.precache-shaders\", true);\n"
+                        + "user_pref(\"gfx.webrender.program-binary-disk\", true);\n"
+                        + "user_pref(\"gfx.webrender.allow-partial-present-buffer-age\", true);\n"
+                        + "user_pref(\"layers.acceleration.force-enabled\", true);\n"
+                        + "user_pref(\"gfx.vsync.compositor.unobserve-count\", 10);\n"
+                        + "user_pref(\"nglayout.initialpaint.delay\", 0);\n";
+            }
             return txt;
         }
         txt = txt.replace(

@@ -68,6 +68,7 @@ class Geoclue final : public QDBusVirtualObject {
 
     bool hostEnabled = true;
     bool hostHasPerm = false;
+    bool stateInitialized = false;
     bool trackingActive = false;
     int updateIntervalMs = 1000;
     std::function<void(bool)> stateCallback;
@@ -183,7 +184,9 @@ class Geoclue final : public QDBusVirtualObject {
         if (evt == "state") {
             const bool en = obj.value("enabled").toBool(true);
             const bool perm = obj.value("hasPerm").toBool(false);
-            const bool changed = (en != hostEnabled);
+            const bool firstState = !stateInitialized;
+            const bool changed = firstState || (en != hostEnabled);
+            stateInitialized = true;
             hostEnabled = en;
             hostHasPerm = perm;
             if (changed) {

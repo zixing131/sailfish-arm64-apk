@@ -24,13 +24,19 @@ bool failed(const char *step, GError *error) {
 struct Album {
     TrackerSparqlConnection *db;
     QDir folder;
+    QString tag;
     bool video;
     QMap<QString, QPair<qint64, qint64>> indexed;
     guint pending = 0;
 
+    QByteArray itemUrn(const QString &name) const {
+        return QByteArray("urn:sfos:media:") + tag.toUtf8() + ":" + name.toUtf8().toPercentEncoding();
+    }
+
     bool add(const QFileInfo &entry) {
         QSize size;
         const char *orientation = "nfo:orientation-top";
+        const char *mime = video ? "video/mp4" : "image/jpeg";
         qint64 duration = 0;
         if (video) {
             QLocalSocket socket;
@@ -48,9 +54,14 @@ struct Album {
             // Tracker restricts nfo:orientation to images; Android has already rotated the poster.
             if (rotation == 90 || rotation == 270) size.transpose();
         } else {
-            QImageReader reader(entry.filePath(), "jpeg");
+            QImageReader reader(entry.filePath());
             size = reader.size();
-            if (!reader.canRead() || size.isEmpty() || qint64(size.width()) * size.height() > 13000000) return false;
+            if (!reader.canRead() || size.isEmpty() || qint64(size.width()) * size.height() > 100000000LL) return false;
+            const QByteArray fmt = reader.format().toLower();
+            if (fmt == "png") mime = "image/png";
+            else if (fmt == "webp") mime = "image/webp";
+            else if (fmt == "gif") mime = "image/gif";
+            else mime = "image/jpeg";
             switch (reader.transformation()) {
             case QImageIOHandler::TransformationRotate90: orientation = "nfo:orientation-right"; break;
             case QImageIOHandler::TransformationRotate180: orientation = "nfo:orientation-bottom"; break;
@@ -70,11 +81,12 @@ struct Album {
         tracker_resource_set_int64(file, "nfo:fileSize", entry.size());
         auto *stamp = g_date_time_new_from_unix_utc(entry.lastModified().toMSecsSinceEpoch() / 1000);
         tracker_resource_set_datetime(file, "nfo:fileLastModified", stamp);
-        auto *item = tracker_resource_new(qPrintable("urn:sfos:media:" + entry.fileName()));
+        const QByteArray urn = itemUrn(entry.fileName());
+        auto *item = tracker_resource_new(urn.constData());
         tracker_resource_set_uri(item, "rdf:type", video ? "nmm:Video" : "nmm:Photo");
         tracker_resource_set_take_relation(item, "nie:isStoredAs", file);
         tracker_resource_set_string(item, "nie:title", qPrintable(entry.completeBaseName()));
-        tracker_resource_set_string(item, "nie:mimeType", video ? "video/mp4" : "image/jpeg");
+        tracker_resource_set_string(item, "nie:mimeType", mime);
         tracker_resource_set_datetime(item, "nie:contentCreated", stamp);
         if (!video) tracker_resource_set_uri(item, "nfo:orientation", orientation);
         tracker_resource_set_int(item, "nfo:width", size.width());
@@ -89,13 +101,16 @@ struct Album {
     }
 
     void refresh() {
-        // Only the host's final camera names are eligible, never temporary files, symlinks or Android media.
-        static const QRegularExpression allowed("\\A[0-9]{8}_[0-9]{6}_[0-9]{3}\\.(jpg|mp4)\\z");
+        static const QRegularExpression allowedVideo("\\A[0-9]{8}_[0-9]{6}_[0-9]{3}\\.mp4\\z");
+        const QStringList filters = video
+            ? QStringList{"*.mp4"}
+            : QStringList{"*.jpg", "*.jpeg", "*.JPG", "*.JPEG", "*.png", "*.PNG"};
         auto removed = indexed.keys().toSet();
         folder.refresh();
-        for (const auto &entry : folder.entryInfoList({video ? "*.mp4" : "*.jpg"}, QDir::Files | QDir::Readable | QDir::NoSymLinks)) {
+        for (const auto &entry : folder.entryInfoList(filters, QDir::Files | QDir::Readable | QDir::NoSymLinks)) {
             const auto name = entry.fileName();
-            if (!allowed.match(name).hasMatch() || entry.canonicalPath() != folder.absolutePath()) continue;
+            if (name.startsWith('.') || entry.size() <= 0 || entry.canonicalPath() != folder.absolutePath()) continue;
+            if (video && !allowedVideo.match(name).hasMatch()) continue;
             const auto version = qMakePair(entry.size(), entry.lastModified().toMSecsSinceEpoch());
             if (indexed.value(name) != version) {
                 if (!add(entry)) continue;
@@ -105,10 +120,11 @@ struct Album {
         }
         for (const auto &name : removed) {
             GError *error = nullptr;
+            const QByteArray urn = itemUrn(name);
             const auto uri = QUrl::fromLocalFile(folder.absoluteFilePath(name)).toEncoded();
-            const auto query = QString("DELETE WHERE { GRAPH tracker:%1 { <urn:sfos:media:%2> ?p ?o } };"
+            const auto query = QString("DELETE WHERE { GRAPH tracker:%1 { <%2> ?p ?o } };"
                                        "DELETE WHERE { GRAPH tracker:%1 { <%3> ?p ?o } }")
-                               .arg(video ? "Video" : "Pictures", name, QString::fromLatin1(uri));
+                               .arg(video ? "Video" : "Pictures", QString::fromLatin1(urn), QString::fromLatin1(uri));
             tracker_sparql_connection_update(db, qPrintable(query), nullptr, &error);
             if (error) failed("remove", error);
             else {
@@ -241,24 +257,30 @@ int main(int argc, char **argv) {
     tracker_endpoint_set_allowed_services(TRACKER_ENDPOINT(endpoint), services);
     tracker_sparql_connection_update(db, "CREATE SILENT GRAPH tracker:Documents", nullptr, &error);
     if (error) g_clear_error(&error);
-    Album photos{db, QDir(home + "/Pictures/Camera"), false, {}};
-    Album videos{db, QDir(home + "/Videos/Camera"), true, {}};
+    Album photos{db, QDir(home + "/Pictures/Camera"), "cam", false, {}};
+    Album rootPhotos{db, QDir(home + "/Pictures"), "pic", false, {}};
+    Album screenshots{db, QDir(home + "/Pictures/Screenshots"), "scr", false, {}};
+    Album videos{db, QDir(home + "/Videos/Camera"), "vid", true, {}};
     DocumentFolder docHome{db, QDir(home + "/Documents"), "docs", {}};
     DocumentFolder docDownloads{db, QDir(home + "/Downloads"), "dl", {}};
     DocumentFolder docQuickShare{db, QDir(home + "/Downloads/QuickShare"), "qs", {}};
-    for (auto *album : {&photos, &videos}) {
+    for (auto *album : {&photos, &rootPhotos, &screenshots, &videos}) {
         const auto path = album->folder.absolutePath();
-        if (!QDir().mkpath(path) || album->folder.canonicalPath() != path) return 2;
+        if (!QDir().mkpath(path) || album->folder.canonicalPath() != path) {
+            if (album == &photos || album == &videos) return 2;
+            continue;
+        }
         auto *dir = g_file_new_for_path(qPrintable(path));
         auto *monitor = g_file_monitor_directory(dir, G_FILE_MONITOR_NONE, nullptr, &error);
         g_object_unref(dir);
-        if (!monitor) { failed("watch", error); return 6; }
-        g_signal_connect(monitor, "changed", G_CALLBACK(changed), album);
-        // Don't delay service registration while scanning an existing album.
-        g_idle_add([](gpointer data) -> gboolean {
-            static_cast<Album *>(data)->refresh();
-            return G_SOURCE_REMOVE;
-        }, album);
+        if (!monitor) {
+            if (album == &photos || album == &videos) { failed("watch", error); return 6; }
+            if (error) g_clear_error(&error);
+        } else {
+            g_signal_connect(monitor, "changed", G_CALLBACK(changed), album);
+        }
+        // Index existing photos synchronously so Gallery sees every capture immediately on open.
+        album->refresh();
     }
     for (auto *docs : {&docHome, &docDownloads, &docQuickShare}) {
         const auto path = docs->folder.absolutePath();

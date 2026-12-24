@@ -129,10 +129,16 @@ static void sleep_us(long long us) {
 }
 
 EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
+    struct SurfacePace {
+        EGLSurface surf;
+        long long next_deadline;
+    };
     static _Thread_local int (*consume_direct_skip)(void);
     static _Thread_local int checked_direct;
     static _Thread_local int reported, init_pace;
-    static _Thread_local long long clamp_us, next_deadline;
+    static _Thread_local long long clamp_us;
+    static _Thread_local struct SurfacePace pace_slots[8];
+    static _Thread_local int pace_rr;
     if (!checked_direct) {
         checked_direct = 1;
         consume_direct_skip = (int (*)(void))dlsym(RTLD_DEFAULT, "sfos_direct_consume_skip_swap");
@@ -143,16 +149,23 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
     angle_egl_handle();
     if (!init_pace) {
         init_pace = 1;
-        const char *ref = getenv("SFOS_REFRESH_MHZ");
-        long long mhz = ref ? atoll(ref) : 120000LL;
-        if (mhz < 60000LL) mhz = 120000LL;
-        if (mhz > 144000LL) mhz = 144000LL;
-        // Let wl_surface_frame + Android Choreographer own exact 120/144 Hz VSync pacing;
-        // clamp runaway clients slightly above display refresh (~136 Hz at 120 Hz) with
-        // generous sleep-slack margin so timer jitter never throttles 120 FPS animations
-        // while still capping runaway 200+ FPS power draw.
-        long long target_us = 1000000000LL / mhz;
-        clamp_us = target_us > 2500 ? (target_us - 1000) : target_us;
+        const char *no_sleep = getenv("SFOS_NO_SWAP_SLEEP");
+        const char *loop = getenv("QSG_RENDER_LOOP");
+        // Never nanosleep inside eglSwapBuffers on Qt's basic (GUI-thread) render loop:
+        // sleeping on the GUI thread stalls touch/Gecko IPC and causes 60Hz->30Hz VSync beats.
+        // Lipstick's wl_surface_frame + Android Choreographer already own VSync pacing.
+        if ((no_sleep && no_sleep[0] == '1') || (loop && strcmp(loop, "basic") == 0)) {
+            clamp_us = 0;
+        } else {
+            const char *ref = getenv("SFOS_REFRESH_MHZ");
+            long long mhz = ref ? atoll(ref) : 120000LL;
+            if (mhz < 60000LL) mhz = 60000LL;
+            if (mhz > 144000LL) mhz = 144000LL;
+            // Only cap runaway unthrottled bursts safely above display refresh so 60/120/144 Hz
+            // Wayland frame pacing never collides with timer jitter.
+            long long target_us = 1000000000LL / mhz;
+            clamp_us = target_us > 3500 ? (target_us - 1500) : target_us;
+        }
     }
     if (!g_real_swap_buffers || !g_real_swap_buffers(d, s)) return EGL_FALSE;
     if (!reported) {
@@ -164,15 +177,26 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
         }
     }
     if (clamp_us > 0) {
+        struct SurfacePace *slot = NULL;
+        for (int i = 0; i < 8; ++i) {
+            if (pace_slots[i].surf == s) { slot = &pace_slots[i]; break; }
+            if (!slot && pace_slots[i].surf == EGL_NO_SURFACE) slot = &pace_slots[i];
+        }
+        if (!slot) {
+            slot = &pace_slots[pace_rr & 7];
+            pace_rr++;
+            slot->next_deadline = 0;
+        }
+        slot->surf = s;
         long long t1 = now_us();
-        if (!next_deadline || t1 - next_deadline > clamp_us * 2) {
-            next_deadline = t1 + clamp_us;
+        if (!slot->next_deadline || t1 - slot->next_deadline > clamp_us * 2) {
+            slot->next_deadline = t1 + clamp_us;
         } else {
-            long long rem = next_deadline - t1;
-            if (rem > 400) sleep_us(rem - 200);
+            long long rem = slot->next_deadline - t1;
+            if (rem > 500) sleep_us(rem - 250);
             long long after = now_us();
-            next_deadline += clamp_us;
-            if (next_deadline < after) next_deadline = after + clamp_us;
+            slot->next_deadline += clamp_us;
+            if (slot->next_deadline < after) slot->next_deadline = after + clamp_us;
         }
     }
     return EGL_TRUE;

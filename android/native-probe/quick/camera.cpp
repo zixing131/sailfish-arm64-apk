@@ -508,7 +508,14 @@ class CameraService final : public QMediaService {
         stop();
         if (!control.isCaptureModeSupported(control.captureMode())) control.setCaptureMode(QCamera::CaptureStillImage);
         if (control.state() == QCamera::UnloadedState) return control.update(QCamera::UnloadedStatus);
-        if (control.state() == QCamera::LoadedState || QGuiApplication::applicationState() != Qt::ApplicationActive) {
+        if (QGuiApplication::applicationState() != Qt::ApplicationActive) {
+            // Settle quietly to LoadedStatus while backgrounded; bouncing LoadingStatus -> singleShot(0)
+            // -> LoadedStatus causes jolla-camera's QML state watcher to re-request ActiveState in a 100% CPU loop.
+            control.update(QCamera::LoadedStatus);
+            return;
+        }
+        if (control.state() == QCamera::LoadedState) {
+            if (control.status() == QCamera::LoadedStatus) return;
             // Synchronous readiness re-enters CaptureView's cameraState binding before it can request ActiveState.
             control.update(QCamera::LoadingStatus);
             QTimer::singleShot(0, this, [this] {

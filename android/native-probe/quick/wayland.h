@@ -2,6 +2,7 @@
 #include <QtGui/qwindow.h>
 #include <QtGui/qimage.h>
 #include <QtCore/qcoreevent.h>
+#include <QtCore/qelapsedtimer.h>
 #include <QtCompositor/qwaylandcompositor.h>
 #include <QtCompositor/qwaylandoutput.h>
 #include "child.h"
@@ -25,6 +26,8 @@ public:
     QImage pending;
     bool changed = false;
     bool missedVsync = false;
+    QElapsedTimer frameCallbackTimer;
+    qint64 minCallbackNs = 4000000LL;
 private:
     QWaylandOutput output;
     Child client, wizard, keyboard;

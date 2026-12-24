@@ -442,6 +442,11 @@ struct DirectScanout {
     std::atomic<bool> hasAppFrame{false};
     std::atomic<int> lastWrittenSlot{-1};
     std::atomic<bool> needsSyncFromDirect{false};
+    std::atomic<bool> needsSyncOverlayFromDirect{false};
+    std::atomic<bool> twoLayerMode{false};
+    std::atomic<const void *> botSurface{nullptr};
+    std::atomic<const void *> topSurface{nullptr};
+    std::atomic<bool> loggedSkip{false};
     void *wlDisplay = nullptr;
     void *wlSurface = nullptr;
 
@@ -600,6 +605,9 @@ struct DirectScanout {
         hdr->appAhbMode.store(0, std::memory_order_release);
         hdr->dirtyTop.store(0, std::memory_order_relaxed);
         hdr->dirtyBottom.store(0, std::memory_order_relaxed);
+        hdr->layerOrder.store(0, std::memory_order_relaxed);
+        hdr->bgDirtyTop.store(0, std::memory_order_relaxed);
+        hdr->bgDirtyBottom.store(0, std::memory_order_relaxed);
         for (int i = 0; i < 3; ++i) { slotDirtyTop[i] = 0; slotDirtyEnd[i] = h; }
         initAhbAndWakeLocked(w, h);
         fprintf(stderr, "SFOS_DIRECT_SHM=ready %dx%d bytes=%zu ahb=%d\n", w, h, expected, int(ahbActive));
@@ -714,6 +722,48 @@ struct DirectScanout {
         return true;
     }
 
+    // Writes changed rows of the 2-layer top overlay (e.g. Sailfish Browser chrome toolbar) into
+    // CPU-cached bgSlotPtr() and records dirty row bounds so QuickSurface uploads only ~150 rows via PBO.
+    // Returns false when the overlay frame is pixel-identical to what is already in bgSlotPtr().
+    bool writeOverlayFrame(const unsigned char *src, int w, int h, size_t srcPitch, bool forceFull) {
+        if (!base || !hdr || !src || w != screenW || h != screenH) return false;
+        const size_t rowBytes = size_t(w) * 4u;
+        if (srcPitch < rowBytes) srcPitch = rowBytes;
+        unsigned char *dst = bgSlotPtr();
+        int first = 0, end = h;
+        if (!forceFull && bgCaptured.load(std::memory_order_acquire)) {
+            while (first + 8 <= end && std::memcmp(dst + size_t(first) * rowBytes, src + size_t(first) * srcPitch, rowBytes) == 0)
+                first += 8;
+            if (first > 0) {
+                int back = first > 7 ? (first - 7) : 0;
+                while (back < first && std::memcmp(dst + size_t(back) * rowBytes, src + size_t(back) * srcPitch, rowBytes) == 0)
+                    ++back;
+                first = back;
+            }
+            while (first < end && std::memcmp(dst + size_t(first) * rowBytes, src + size_t(first) * srcPitch, rowBytes) == 0)
+                ++first;
+            if (first == end) return false;
+            while (end - 8 > first && std::memcmp(dst + size_t(end - 1) * rowBytes, src + size_t(end - 1) * srcPitch, rowBytes) == 0)
+                end -= 8;
+            {
+                int fwd = end + 7 < h ? (end + 7) : h;
+                while (fwd > end && std::memcmp(dst + size_t(fwd - 1) * rowBytes, src + size_t(fwd - 1) * srcPitch, rowBytes) == 0)
+                    --fwd;
+                end = fwd;
+            }
+            while (end > first + 1 && std::memcmp(dst + size_t(end - 1) * rowBytes, src + size_t(end - 1) * srcPitch, rowBytes) == 0)
+                --end;
+        }
+        const int rows = end - first;
+        pboCopier().copyRows(dst + size_t(first) * rowBytes, rowBytes,
+                             src + size_t(first) * srcPitch, srcPitch, rowBytes, rows);
+        hdr->bgDirtyTop.store(uint32_t(first), std::memory_order_relaxed);
+        hdr->bgDirtyBottom.store(uint32_t(h - end), std::memory_order_relaxed);
+        hdr->bgSeq.fetch_add(1, std::memory_order_release);
+        bgCaptured.store(true, std::memory_order_release);
+        return true;
+    }
+
     const unsigned char *readCompactSlot(int slot) {
         if (shadowValid && directShadow.size() == frameBytes) return directShadow.data();
         if (!ahbActive) return base + size_t(slot) * frameBytes;
@@ -743,6 +793,7 @@ DirectScanout &direct() {
 static thread_local int g_skipFrame = 0;
 static thread_local int g_pendingPublishSlot = -1;
 static thread_local bool g_pendingFpsOnly = false;
+static thread_local const void *g_curWaylandSurface = nullptr;
 
 static void (*real_wl_resource_post_event_ptr)() = nullptr;
 
@@ -816,6 +867,7 @@ struct TexSlot {
     bool inUse = false;
     bool dirtyFull = true;
     int fullStreak = 0;
+    const void *ownerSurface = nullptr;
     std::vector<unsigned char> shadow;
 };
 
@@ -848,7 +900,7 @@ struct PoolState {
         pboOk = false;
         pbos[0] = pbos[1] = pbos[2] = pbos[3] = 0;
         pboCap = 0;
-        for (auto &s : entries) { s.tex = 0; s.w = s.h = 0; s.inUse = false; s.dirtyFull = true; s.fullStreak = 0; s.shadow.clear(); }
+        for (auto &s : entries) { s.tex = 0; s.w = s.h = 0; s.inUse = false; s.dirtyFull = true; s.fullStreak = 0; s.ownerSurface = nullptr; s.shadow.clear(); }
         shadowCount = 0;
         const char *exts = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
         if (exts && std::strstr(exts, "GL_EXT_texture_format_BGRA8888")) bgraOk = true;
@@ -869,21 +921,32 @@ struct PoolState {
         fprintf(stderr, "SFOS_FASTTEX bgra=%d swiz=%d pbo=%d ring=4 ver=%s\n", int(bgraOk), int(es3SwizzleOk), int(pboOk), ver ? ver : "?");
     }
 
-    TexSlot *acquire(int w, int h) {
+    TexSlot *acquire(int w, int h, const void *surf = nullptr) {
         pthread_mutex_lock(&mu);
+        TexSlot *freeExact = nullptr;
         TexSlot *freeSame = nullptr;
         TexSlot *freeOther = nullptr;
         for (auto &s : entries) {
             if (s.inUse) continue;
-            if (s.tex && s.w == w && s.h == h) { freeSame = &s; break; }
-            if (!freeOther) freeOther = &s;
+            if (s.tex && s.w == w && s.h == h) {
+                if (surf && s.ownerSurface == surf) { freeExact = &s; break; }
+                if (!freeSame) freeSame = &s;
+            } else if (!freeOther) {
+                freeOther = &s;
+            }
         }
-        TexSlot *s = freeSame ? freeSame : freeOther;
+        TexSlot *s = freeExact ? freeExact : (freeSame ? freeSame : freeOther);
         if (!s) {
             pthread_mutex_unlock(&mu);
             return nullptr;
         }
+        const bool sameOwner = (surf != nullptr && s->ownerSurface == surf && s->w == w && s->h == h);
         s->inUse = true;
+        s->ownerSurface = surf;
+        if (!sameOwner) {
+            s->dirtyFull = true;
+            s->fullStreak = 0;
+        }
         ++activeCount;
         pthread_mutex_unlock(&mu);
         if (s->tex && (s->w != w || s->h != h)) {
@@ -929,6 +992,23 @@ struct PoolState {
         s->inUse = false;
         if (activeCount > 0) --activeCount;
         pthread_mutex_unlock(&mu);
+    }
+
+    // Copy the latest cached shadow pixels for a fullscreen QWaylandSurface (if still fresh)
+    // so 2-layer Direct Scanout engages on Frame 0 without an FBO grabToImage round-trip.
+    bool copySurfaceShadow(const void *surf, int w, int h, std::vector<unsigned char> &out) {
+        if (!surf || w <= 0 || h <= 0) return false;
+        const size_t expected = size_t(w) * size_t(h) * 4u;
+        pthread_mutex_lock(&mu);
+        for (const auto &s : entries) {
+            if (s.ownerSurface == surf && s.w == w && s.h == h && !s.dirtyFull && s.shadow.size() == expected) {
+                out = s.shadow;
+                pthread_mutex_unlock(&mu);
+                return true;
+            }
+        }
+        pthread_mutex_unlock(&mu);
+        return false;
     }
 
     void uploadBuffer(TexSlot *slot, const unsigned char *src, int w, int h, size_t srcPitch, int first, int rows) {
@@ -990,14 +1070,16 @@ class FastWaylandTexture final : public QSGTexture {
     QSize sz;
     bool alpha;
     bool bypassed = false;
+    bool isOverlaySlot = false;
+    const void *ownerSurface = nullptr;
     TexSlot *slot = nullptr;
 
 public:
-    FastWaylandTexture(const QImage &img, bool hasAlpha)
-        : pending(img), sz(img.size()), alpha(hasAlpha) {}
+    FastWaylandTexture(const QImage &img, bool hasAlpha, bool overlay = false, const void *surf = nullptr)
+        : pending(img), sz(img.size()), alpha(hasAlpha), isOverlaySlot(overlay), ownerSurface(surf) {}
 
-    FastWaylandTexture(const QSize &size, bool hasAlpha, bool isBypassed)
-        : sz(size), alpha(hasAlpha), bypassed(isBypassed) {}
+    FastWaylandTexture(const QSize &size, bool hasAlpha, bool isBypassed, bool overlay = false, const void *surf = nullptr)
+        : sz(size), alpha(hasAlpha), bypassed(isBypassed), isOverlaySlot(overlay), ownerSurface(surf) {}
 
     ~FastWaylandTexture() override {
         if (slot) pool().release(slot);
@@ -1013,7 +1095,7 @@ public:
         auto &p = pool();
         p.initForCurrentContext();
         if (!slot) {
-            slot = p.acquire(sz.width(), sz.height());
+            slot = p.acquire(sz.width(), sz.height(), ownerSurface);
             if (!slot) {
                 pending = QImage();
                 return false;
@@ -1029,20 +1111,24 @@ public:
         const size_t rowBytes = size_t(w) * 4u;
         const size_t srcPitch = size_t(pending.bytesPerLine());
 
-        // Seed direct slot 0 on the setup frame so Direct Scanout can engage immediately on the next commit.
+        // Seed direct slots on the setup frame so Direct Scanout can engage immediately on the next commit.
         if (d.base && d.eligible.load(std::memory_order_acquire)
-                && !d.hasAppFrame.load(std::memory_order_relaxed)
                 && w == d.screenW && h == d.screenH) {
-            int st = 0, sb = 0;
-            d.resetDirtyAll();
-            d.writeAppFrame(0, pending.constBits(), w, h, srcPitch, st, sb);
-            d.lastWrittenSlot.store(0, std::memory_order_release);
-            d.hasAppFrame.store(true, std::memory_order_release);
+            if (isOverlaySlot && d.twoLayerMode.load(std::memory_order_acquire)) {
+                d.writeOverlayFrame(pending.constBits(), w, h, srcPitch, !d.bgCaptured.load(std::memory_order_acquire));
+            } else if (!isOverlaySlot && !d.hasAppFrame.load(std::memory_order_relaxed)) {
+                int st = 0, sb = 0;
+                d.resetDirtyAll();
+                d.writeAppFrame(0, pending.constBits(), w, h, srcPitch, st, sb);
+                d.lastWrittenSlot.store(0, std::memory_order_release);
+                d.hasAppFrame.store(true, std::memory_order_release);
+            }
         }
 
         const unsigned char *src = pending.constBits();
         int first = 0, end = h;
-        const bool bypassShadow = slot->fullStreak >= 2 && (slot->fullStreak % 240) != 0;
+        const bool keepShadowFresh = (w == d.screenW && h == d.screenH && p.activeCount >= 2);
+        const bool bypassShadow = !keepShadowFresh && slot->fullStreak >= 2 && (slot->fullStreak % 240) != 0;
         if (!bypassShadow && !slot->dirtyFull && slot->shadow.size() == rowBytes * size_t(h)) {
             unsigned char *sh = slot->shadow.data();
             while (first < end && std::memcmp(sh + size_t(first) * rowBytes, src + size_t(first) * srcPitch, rowBytes) == 0)
@@ -1056,7 +1142,7 @@ public:
             const int rows = end - first;
             if (rows >= (h * 3) / 4) {
                 ++slot->fullStreak;
-                if (slot->fullStreak >= 2 && (slot->fullStreak % 240) != 0) {
+                if (!keepShadowFresh && slot->fullStreak >= 2 && (slot->fullStreak % 240) != 0) {
                     slot->dirtyFull = true;
                 } else {
                     if (slot->shadow.size() == rowBytes * size_t(h))
@@ -1076,7 +1162,8 @@ public:
             slot->fullStreak = 0;
         }
         if (d.base && w == d.screenW && h == d.screenH) {
-            d.needsSyncFromDirect.store(false, std::memory_order_release);
+            if (isOverlaySlot) d.needsSyncOverlayFromDirect.store(false, std::memory_order_release);
+            else d.needsSyncFromDirect.store(false, std::memory_order_release);
         }
         releaseShmBufferEarly(src);
         pending = QImage();
@@ -1091,7 +1178,7 @@ public:
         auto &p = pool();
         p.initForCurrentContext();
         if (!slot) {
-            slot = p.acquire(sz.width(), sz.height());
+            slot = p.acquire(sz.width(), sz.height(), ownerSurface);
             if (!slot) return;
         }
         glBindTexture(GL_TEXTURE_2D, slot->tex);
@@ -1103,15 +1190,22 @@ public:
 
         // If exiting Direct Scanout while the app did not submit a fresh frame, sync the latest
         // direct-scanout pixels back into Lipstick's texture so edge-swipes/overlays never flicker.
-        if (pending.isNull() && (bypassed || d.needsSyncFromDirect.load(std::memory_order_acquire))
-                && d.base && w == d.screenW && h == d.screenH) {
-            const int lastSlot = d.lastWrittenSlot.load(std::memory_order_acquire);
-            if (lastSlot >= 0 && lastSlot < 3) {
-                p.uploadBuffer(slot, d.readCompactSlot(lastSlot), w, h, size_t(w) * 4u, 0, h);
+        if (pending.isNull() && d.base && w == d.screenW && h == d.screenH) {
+            if (isOverlaySlot && (bypassed || d.needsSyncOverlayFromDirect.load(std::memory_order_acquire))) {
+                p.uploadBuffer(slot, d.bgSlotPtr(), w, h, size_t(w) * 4u, 0, h);
                 slot->dirtyFull = true;
                 slot->fullStreak = 0;
                 bypassed = false;
-                d.needsSyncFromDirect.store(false, std::memory_order_release);
+                d.needsSyncOverlayFromDirect.store(false, std::memory_order_release);
+            } else if (!isOverlaySlot && (bypassed || d.needsSyncFromDirect.load(std::memory_order_acquire))) {
+                const int lastSlot = d.lastWrittenSlot.load(std::memory_order_acquire);
+                if (lastSlot >= 0 && lastSlot < 3) {
+                    p.uploadBuffer(slot, d.readCompactSlot(lastSlot), w, h, size_t(w) * 4u, 0, h);
+                    slot->dirtyFull = true;
+                    slot->fullStreak = 0;
+                    bypassed = false;
+                    d.needsSyncFromDirect.store(false, std::memory_order_release);
+                }
             }
         }
 
@@ -1176,7 +1270,18 @@ extern "C" {
 
 // --- Direct Scanout C ABI (invoked by libsfosdata.so and libangle-wayland.so inside Lipstick) ---
 
-void sfos_direct_begin_frame(int eligible, uint64_t bgKey, int w, int h, int fpsIdleUpdate) {
+static const void *surfaceFromItem(const void *item) {
+    if (!item) return nullptr;
+    static void *(*real_surface)(const void *) = nullptr;
+    if (!real_surface)
+        real_surface = reinterpret_cast<void *(*)(const void *)>(dlsym(RTLD_DEFAULT, "_ZNK19QWaylandSurfaceView7surfaceEv"));
+    if (!real_surface) return nullptr;
+    // QWaylandSurfaceItem inherits QQuickItem (+0x0) and QWaylandSurfaceView (+0x20).
+    return real_surface(static_cast<const char *>(item) + 0x20);
+}
+
+void sfos_direct_begin_frame_ex(int eligible, uint64_t bgKey, int w, int h, int fpsIdleUpdate,
+                                int twoLayer, const void *botItem, const void *topItem) {
     auto &d = direct();
     if (!d.ensureMapped(w, h)) {
         g_skipFrame = 0;
@@ -1189,31 +1294,78 @@ void sfos_direct_begin_frame(int eligible, uint64_t bgKey, int w, int h, int fps
             d.hdr->active.store(0, std::memory_order_release);
         }
         d.eligible.store(false, std::memory_order_release);
+        d.twoLayerMode.store(false, std::memory_order_release);
+        d.botSurface.store(nullptr, std::memory_order_release);
+        d.topSurface.store(nullptr, std::memory_order_release);
+        d.loggedSkip.store(false, std::memory_order_relaxed);
         g_skipFrame = 0;
         g_pendingPublishSlot = -1;
         g_pendingFpsOnly = false;
         return;
     }
+    const void *botSurf = surfaceFromItem(botItem);
+    const void *topSurf = surfaceFromItem(topItem);
+    const bool wantTwo = (twoLayer != 0 && botSurf != nullptr && topSurf != nullptr && botSurf != topSurf);
     const uint64_t prevKey = d.curBgKey.load(std::memory_order_relaxed);
-    if (bgKey != prevKey) {
+    if (bgKey != prevKey || wantTwo != d.twoLayerMode.load(std::memory_order_relaxed)) {
         d.curBgKey.store(bgKey, std::memory_order_relaxed);
         d.bgCaptured.store(false, std::memory_order_release);
         d.hasAppFrame.store(false, std::memory_order_release);
+        d.loggedSkip.store(false, std::memory_order_relaxed);
         d.resetDirtyAll();
         if (d.hdr->active.load(std::memory_order_relaxed) != 0) {
             d.hdr->active.store(0, std::memory_order_release);
         }
     }
+    d.twoLayerMode.store(wantTwo, std::memory_order_release);
+    d.botSurface.store(botSurf, std::memory_order_release);
+    d.topSurface.store(topSurf, std::memory_order_release);
+    d.hdr->layerOrder.store(wantTwo ? 1u : 0u, std::memory_order_release);
     d.eligible.store(true, std::memory_order_release);
+
+    // Zero-grab instant seeding from PoolState's live per-surface wl_shm shadow cache so 2-layer
+    // apps (Sailfish Browser) engage g_skipFrame=1 on Frame 0 with zero FBO grabToImage overhead.
+    if (wantTwo) {
+        if (!d.bgCaptured.load(std::memory_order_acquire)) {
+            std::vector<unsigned char> snap;
+            if (pool().copySurfaceShadow(topSurf, w, h, snap)) {
+                d.writeOverlayFrame(snap.data(), w, h, size_t(w) * 4u, true);
+            }
+        }
+        if (!d.hasAppFrame.load(std::memory_order_acquire)) {
+            std::vector<unsigned char> snap;
+            if (pool().copySurfaceShadow(botSurf, w, h, snap)) {
+                int st = 0, sb = 0;
+                d.resetDirtyAll();
+                d.writeAppFrame(0, snap.data(), w, h, size_t(w) * 4u, st, sb);
+                d.lastWrittenSlot.store(0, std::memory_order_release);
+                d.hasAppFrame.store(true, std::memory_order_release);
+            }
+        }
+    }
+
     if (d.bgCaptured.load(std::memory_order_acquire) && d.hasAppFrame.load(std::memory_order_acquire)) {
         g_skipFrame = 1;
         g_pendingPublishSlot = -1;
         g_pendingFpsOnly = (fpsIdleUpdate != 0);
+        if (!d.loggedSkip.exchange(true, std::memory_order_relaxed)) {
+            fprintf(stderr, "SFOS_DIRECT_SKIP=engaged mode=%s\n", wantTwo ? "2layer" : "1layer");
+        }
     } else {
         g_skipFrame = 0;
         g_pendingPublishSlot = -1;
         g_pendingFpsOnly = false;
     }
+}
+
+int sfos_direct_is_bg_captured(uint64_t bgKey) {
+    auto &d = direct();
+    return (d.base && bgKey != 0 && bgKey == d.curBgKey.load(std::memory_order_acquire)
+            && d.bgCaptured.load(std::memory_order_acquire)) ? 1 : 0;
+}
+
+void sfos_direct_begin_frame(int eligible, uint64_t bgKey, int w, int h, int fpsIdleUpdate) {
+    sfos_direct_begin_frame_ex(eligible, bgKey, w, h, fpsIdleUpdate, 0, nullptr, nullptr);
 }
 
 void sfos_direct_force_disable(void) {
@@ -1229,6 +1381,8 @@ void sfos_direct_set_bg_rgba(uint64_t bgKey, const void *rgba, int w, int h) {
     if (!rgba || !d.ensureMapped(w, h)) return;
     if (bgKey == 0 || bgKey != d.curBgKey.load(std::memory_order_acquire)) return;
     pboCopier().copy(d.bgSlotPtr(), rgba, d.frameBytes);
+    d.hdr->bgDirtyTop.store(0, std::memory_order_relaxed);
+    d.hdr->bgDirtyBottom.store(0, std::memory_order_relaxed);
     d.hdr->bgSeq.fetch_add(1, std::memory_order_release);
     d.bgCaptured.store(true, std::memory_order_release);
 }
@@ -1240,6 +1394,8 @@ void sfos_direct_set_bg_solid(uint64_t bgKey, uint32_t rgbaPixel, int w, int h) 
     auto *dst = reinterpret_cast<uint32_t *>(d.bgSlotPtr());
     const size_t pixels = size_t(w) * size_t(h);
     for (size_t i = 0; i < pixels; ++i) dst[i] = rgbaPixel;
+    d.hdr->bgDirtyTop.store(0, std::memory_order_relaxed);
+    d.hdr->bgDirtyBottom.store(0, std::memory_order_relaxed);
     d.hdr->bgSeq.fetch_add(1, std::memory_order_release);
     d.bgCaptured.store(true, std::memory_order_release);
 }
@@ -1441,6 +1597,17 @@ void _ZN16WindowPixmapItem23handleWindowSizeChangedEv(void *self) {
     if (real_fn) real_fn(self);
 }
 
+// Track the currently uploading QWaylandSurface on the render thread: libQt5Compositor calls
+// QWaylandSurface::mainOutput() via PLT right before QQuickWindow::createTextureFromImage(), so
+// 2-layer Direct Scanout routes bottom (WebView) and top (Chrome overlay) surfaces unambiguously.
+void *_ZNK15QWaylandSurface10mainOutputEv(const void *self) {
+    static void *(*real_fn)(const void *) = nullptr;
+    if (!real_fn)
+        real_fn = reinterpret_cast<void *(*)(const void *)>(dlsym(RTLD_NEXT, "_ZNK15QWaylandSurface10mainOutputEv"));
+    g_curWaylandSurface = self;
+    return real_fn ? real_fn(self) : nullptr;
+}
+
 // Fast-path Wayland wl_shm surface textures in Lipstick: either direct-scanout into shared ring
 // (0.6 ms copy, 0 ms Turnip GPU) or pooled GL_RGBA8+swizzle PBO upload for normal compositing.
 QSGTexture *_ZNK12QQuickWindow22createTextureFromImageERK6QImage(const void *self, const QImage &image) {
@@ -1448,14 +1615,27 @@ QSGTexture *_ZNK12QQuickWindow22createTextureFromImageERK6QImage(const void *sel
     if (!real_fn)
         real_fn = reinterpret_cast<QSGTexture *(*)(const void *, const QImage &)>(
             dlsym(RTLD_NEXT, "_ZNK12QQuickWindow22createTextureFromImageERK6QImage"));
+    const void *curSurf = g_curWaylandSurface;
+    g_curWaylandSurface = nullptr;
     const auto fmt = image.format();
     if (image.width() >= 500 && image.height() >= 500
             && image.bytesPerLine() >= image.width() * 4
             && (image.bytesPerLine() & 3) == 0
             && (fmt == QImage::Format_ARGB32_Premultiplied || fmt == QImage::Format_ARGB32 || fmt == QImage::Format_RGB32)) {
         auto &d = direct();
+        const bool isTwo = d.twoLayerMode.load(std::memory_order_acquire);
+        const bool isOverlay = isTwo && curSurf != nullptr
+                && curSurf == d.topSurface.load(std::memory_order_acquire);
         if (__builtin_expect(g_skipFrame != 0, 0) && d.base
                 && image.width() == d.screenW && image.height() == d.screenH) {
+            if (isOverlay) {
+                if (d.writeOverlayFrame(image.constBits(), d.screenW, d.screenH, size_t(image.bytesPerLine()), false)) {
+                    d.needsSyncOverlayFromDirect.store(true, std::memory_order_release);
+                    g_pendingFpsOnly = true;
+                }
+                releaseShmBufferEarly(image.constBits());
+                return new FastWaylandTexture(image.size(), true, true, true, curSurf);
+            }
             const int prev = d.lastWrittenSlot.load(std::memory_order_relaxed);
             const int nextSlot = (prev + 1) % 3;
             int st = 0, sb = 0;
@@ -1467,7 +1647,7 @@ QSGTexture *_ZNK12QQuickWindow22createTextureFromImageERK6QImage(const void *sel
                 g_pendingPublishSlot = nextSlot;
             }
             releaseShmBufferEarly(image.constBits());
-            return new FastWaylandTexture(image.size(), fmt != QImage::Format_RGB32, true);
+            return new FastWaylandTexture(image.size(), fmt != QImage::Format_RGB32, true, false, curSurf);
         }
         auto &p = pool();
         if (QOpenGLContext::currentContext()) {
@@ -1475,7 +1655,7 @@ QSGTexture *_ZNK12QQuickWindow22createTextureFromImageERK6QImage(const void *sel
             if (p.es3SwizzleOk || p.bgraOk) {
                 // Upload immediately while the Wayland/GUI thread is blocked in Qt's scenegraph sync barrier
                 // so a crashing client cannot munmap its wl_shm_pool before bind() reads image.constBits().
-                auto *tex = new FastWaylandTexture(image, fmt != QImage::Format_RGB32);
+                auto *tex = new FastWaylandTexture(image, fmt != QImage::Format_RGB32, isOverlay, curSurf);
                 if (tex->uploadNow()) return tex;
                 delete tex;
             }

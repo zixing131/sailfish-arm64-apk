@@ -4,9 +4,13 @@
 #include <QtCore/qdiriterator.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qfile.h>
+#include <QtCore/qmetaobject.h>
+#include <QtCore/qmimedata.h>
 #include <QtCore/qobject.h>
+#include <QtCore/qsocketnotifier.h>
 #include <QtCore/private/qfsfileengine_p.h>
 #include <QtCore/private/qabstractanimation_p.h>
+#include <QtGui/qclipboard.h>
 #include <QtGui/qfont.h>
 #include <QtGui/qfontmetrics.h>
 #include <QtGui/qgenericplugin.h>
@@ -38,17 +42,24 @@
 #include <wayland-client.h>
 #include <wayland-server.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <arpa/inet.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/statvfs.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include "network.h"
 #include "pictures.h"
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <functional>
 #include <mutex>
 #include <vector>
 
@@ -93,9 +104,11 @@ int parseCornerInsetFromEnv(int width) {
 
 struct DirectApi {
     void (*beginFrame)(int, uint64_t, int, int, int) = nullptr;
+    void (*beginFrameEx)(int, uint64_t, int, int, int, int, const void *, const void *) = nullptr;
     void (*forceDisable)() = nullptr;
     void (*setBgRgba)(uint64_t, const void *, int, int) = nullptr;
     void (*setBgSolid)(uint64_t, uint32_t, int, int) = nullptr;
+    int (*isBgCaptured)(uint64_t) = nullptr;
     int (*isSkippingFrame)() = nullptr;
     int (*hasFrameWork)() = nullptr;
     void (*setFpsAtlas)(const void *, int, int, int, int, int, int) = nullptr;
@@ -107,9 +120,12 @@ struct DirectApi {
         if (resolved) return;
         resolved = true;
         beginFrame = reinterpret_cast<void (*)(int, uint64_t, int, int, int)>(dlsym(RTLD_DEFAULT, "sfos_direct_begin_frame"));
+        beginFrameEx = reinterpret_cast<void (*)(int, uint64_t, int, int, int, int, const void *, const void *)>(
+                dlsym(RTLD_DEFAULT, "sfos_direct_begin_frame_ex"));
         forceDisable = reinterpret_cast<void (*)()>(dlsym(RTLD_DEFAULT, "sfos_direct_force_disable"));
         setBgRgba = reinterpret_cast<void (*)(uint64_t, const void *, int, int)>(dlsym(RTLD_DEFAULT, "sfos_direct_set_bg_rgba"));
         setBgSolid = reinterpret_cast<void (*)(uint64_t, uint32_t, int, int)>(dlsym(RTLD_DEFAULT, "sfos_direct_set_bg_solid"));
+        isBgCaptured = reinterpret_cast<int (*)(uint64_t)>(dlsym(RTLD_DEFAULT, "sfos_direct_is_bg_captured"));
         isSkippingFrame = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "sfos_direct_is_skipping_frame"));
         hasFrameWork = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "sfos_direct_has_frame_work"));
         setFpsAtlas = reinterpret_cast<void (*)(const void *, int, int, int, int, int, int)>(dlsym(RTLD_DEFAULT, "sfos_direct_set_fps_atlas"));
@@ -573,24 +589,38 @@ public:
     }
 };
 
+} // namespace
+
 // Detects when a single fullscreen Sailfish app is unobscured in Lipstick and activates
 // Direct Scanout (bypassing Lipstick's Turnip GPU upload+draw+readback for locked 120 FPS).
 class DirectScanoutController final : public QObject {
+    Q_OBJECT
     QQuickWindow *win;
     FramerateOverlay *fps;
     QObject *cachedRoot = nullptr;
     bool surfaceBound = false;
+    bool ambienceHooksBound = false;
+    QByteArray lastAmbSig;
     std::atomic<long long> edgeGuardUntilNs{0};
+    std::atomic<long long> ambienceGuardUntilNs{0};
     std::atomic<uint64_t> grabbedBgKey{0};
     std::atomic<uint64_t> pendingGrabKey{0};
+    std::atomic<uint64_t> orientEpoch{1};
+
+    struct BindAmbienceEvent final : QEvent {
+        static constexpr Type EventType = static_cast<Type>(QEvent::User + 42);
+        QPointer<QObject> wallpaper;
+        explicit BindAmbienceEvent(QObject *wp) : QEvent(EventType), wallpaper(wp) {}
+    };
 
     struct BgGrabEvent final : QEvent {
         static constexpr Type EventType = static_cast<Type>(QEvent::User + 41);
         uint64_t key;
         QPointer<QQuickItem> item;
         int w, h;
-        BgGrabEvent(uint64_t k, QQuickItem *it, int width, int height)
-            : QEvent(EventType), key(k), item(it), w(width), h(height) {}
+        bool bgraPremul;
+        BgGrabEvent(uint64_t k, QQuickItem *it, int width, int height, bool bgra = false)
+            : QEvent(EventType), key(k), item(it), w(width), h(height), bgraPremul(bgra) {}
     };
 
     static long long monoNs() {
@@ -630,14 +660,25 @@ class DirectScanoutController final : public QObject {
         return nullptr;
     }
 
-    static void scanVisibleTree(QQuickItem *item, int &waylandCount, QQuickItem *&singleSurface,
+    static void scanVisibleTree(QQuickItem *item, int &waylandCount, QQuickItem *surfs[2],
                                 bool &hasOverlay, const char *&overlayName) {
         if (!item || !item->isVisible() || item->opacity() <= 0.01) return;
+        const auto children = item->childItems();
+        QList<QQuickItem *> negKids, posKids;
+        for (auto *ch : children) {
+            if (!ch) continue;
+            if (ch->z() < 0.0) negKids.append(ch);
+            else posKids.append(ch);
+        }
+        auto zLess = [](QQuickItem *a, QQuickItem *b) { return a->z() < b->z(); };
+        if (negKids.size() > 1) std::stable_sort(negKids.begin(), negKids.end(), zLess);
+        if (posKids.size() > 1) std::stable_sort(posKids.begin(), posKids.end(), zLess);
+        for (auto *ch : negKids) scanVisibleTree(ch, waylandCount, surfs, hasOverlay, overlayName);
         const char *cls = item->metaObject()->className();
         if (item->inherits("QWaylandSurfaceItem")) {
             if (item->width() > 0 && item->height() > 0) {
+                if (waylandCount < 2) surfs[waylandCount] = item;
                 ++waylandCount;
-                singleSurface = item;
             }
         }
         if (std::strstr(cls, "CloseGestureHint")) {
@@ -653,16 +694,14 @@ class DirectScanoutController final : public QObject {
             }
         }
         if (std::strstr(cls, "OverlayLayer")) {
-            for (auto *ch : item->childItems()) {
+            for (auto *ch : children) {
                 if (ch && ch->isVisible() && ch->opacity() > 0.01 && ch->width() > 0 && ch->height() > 0) {
                     hasOverlay = true;
                     overlayName = ch->metaObject()->className();
                 }
             }
         }
-        for (auto *ch : item->childItems()) {
-            scanVisibleTree(ch, waylandCount, singleSurface, hasOverlay, overlayName);
-        }
+        for (auto *ch : posKids) scanVisibleTree(ch, waylandCount, surfs, hasOverlay, overlayName);
     }
 
     void onBeforeSync() {
@@ -685,13 +724,57 @@ class DirectScanoutController final : public QObject {
         const int fpsUpdate = (fps && fps->consumeDirectFpsUpdate()) ? 1 : 0;
 
         bool eligible = false;
+        bool twoLayer = false;
         uint64_t bgKey = 0;
         bool wantRenderBg = false;
         QQuickItem *bgGrabTarget = nullptr;
+        QQuickItem *botItem = nullptr;
+        QQuickItem *topItem = nullptr;
 
         const long long now = monoNs();
-        if (now >= edgeGuardUntilNs.load(std::memory_order_relaxed)) {
-            QObject *root = findCompositorRoot();
+        QObject *root = findCompositorRoot();
+        QObject *wallpaper = root ? root->property("wallpaper").value<QObject *>() : nullptr;
+        QByteArray curAmbSig;
+        if (wallpaper) {
+            if (!ambienceHooksBound) {
+                ambienceHooksBound = true;
+                QCoreApplication::postEvent(this, new BindAmbienceEvent(wallpaper));
+            }
+            QObject *amb = wallpaper->property("ambience").value<QObject *>();
+            QObject *appWp = wallpaper->property("applicationWallpaperItem").value<QObject *>();
+            QObject *appLayerTmp = root ? root->property("appLayer").value<QObject *>() : nullptr;
+            QQuickItem *underlayTmp = appLayerTmp ? appLayerTmp->property("underlayItem").value<QQuickItem *>() : nullptr;
+            QObject *appBgCurItem = nullptr;
+            if (underlayTmp) {
+                for (auto *ch : underlayTmp->childItems()) {
+                    if (ch && ch->isVisible() && ch->width() > 0 && ch->height() > 0) {
+                        appBgCurItem = ch->property("item").value<QObject *>();
+                        break;
+                    }
+                }
+            }
+            curAmbSig = QByteArray::number(reinterpret_cast<quintptr>(appWp), 16) + "|"
+                      + QByteArray::number(reinterpret_cast<quintptr>(appBgCurItem), 16);
+            if (amb) {
+                curAmbSig += "|" + amb->property("url").toString().toUtf8()
+                           + "|" + amb->property("applicationWallpaperUrl").toString().toUtf8()
+                           + "|" + amb->property("wallpaperUrl").toString().toUtf8()
+                           + "|" + amb->property("wallpaperFilter").toString().toUtf8()
+                           + "|" + amb->property("colorScheme").toString().toUtf8()
+                           + "|" + amb->property("highlightColor").toString().toUtf8();
+            }
+            if (!lastAmbSig.isEmpty() && curAmbSig != lastAmbSig) {
+                lastAmbSig = curAmbSig;
+                ambienceGuardUntilNs.store(now + 1200000000LL, std::memory_order_relaxed);
+                grabbedBgKey.store(0, std::memory_order_release);
+                pendingGrabKey.store(0, std::memory_order_release);
+                if (api.forceDisable) api.forceDisable();
+            } else if (lastAmbSig.isEmpty()) {
+                lastAmbSig = curAmbSig;
+            }
+        }
+        if (now >= edgeGuardUntilNs.load(std::memory_order_relaxed)
+                && now >= ambienceGuardUntilNs.load(std::memory_order_relaxed)) {
             if (root && !isPropTrue(root, "deviceIsLocked") && !isPropTrue(root, "floatingScreenshotButtonActive")
                     && !isPropTrue(root, "homeVisible")
                     && root->property("keyboardHeight").toReal() <= 0.5) {
@@ -708,7 +791,6 @@ class DirectScanoutController final : public QObject {
                 QObject *shutdownLayer = root->property("shutdownLayer").value<QObject *>();
                 QObject *notifOverview = root->property("notificationOverviewLayer").value<QObject *>();
                 QObject *peekLayer = root->property("peekingLayer").value<QObject *>();
-                QObject *wallpaper = root->property("wallpaper").value<QObject *>();
 
                 if (appLayer && appWin && topmost == appWin
                         && isPropTrue(appLayer, "opaque") && !isPropTrue(appLayer, "renderSnapshot")
@@ -740,50 +822,81 @@ class DirectScanoutController final : public QObject {
                                 && std::abs(appItem->width() - win->width()) <= 1.0
                                 && std::abs(appItem->height() - win->height()) <= 1.0) {
                             int wlCount = 0;
-                            QQuickItem *surf = nullptr;
+                            QQuickItem *surfs[2] = {nullptr, nullptr};
                             bool hasOverlay = false;
                             const char *overlayName = "";
-                            scanVisibleTree(win->contentItem(), wlCount, surf, hasOverlay, overlayName);
-                            if (!hasOverlay && wlCount == 1 && surf) {
-                                const QPointF s0 = surf->mapToScene(QPointF(0, 0));
-                                const QPointF s1 = surf->mapToScene(QPointF(surf->width(), surf->height()));
-                                if (std::abs(s0.x()) <= 0.5 && std::abs(s0.y()) <= 0.5
-                                        && std::abs(s1.x() - win->width()) <= 1.0
-                                        && std::abs(s1.y() - win->height()) <= 1.0) {
-                                    const bool renderBg = isPropTrue(appLayer, "renderBackground")
-                                            || isPropTrue(appWin, "renderBackground");
-                                    QQuickItem *underlay = appLayer->property("underlayItem").value<QQuickItem *>();
-                                    QQuickItem *appBg = nullptr;
-                                    bool bgAnim = false;
-                                    if (renderBg && underlay) {
-                                        for (auto *ch : underlay->childItems()) {
-                                            if (ch && ch->isVisible() && ch->width() > 0 && ch->height() > 0) {
-                                                if (isPropTrue(ch, "animating") || isPropTrue(ch, "overrideAnimating"))
-                                                    bgAnim = true;
-                                                appBg = ch;
-                                                break;
+                            scanVisibleTree(win->contentItem(), wlCount, surfs, hasOverlay, overlayName);
+                            auto coversScreen = [this](QQuickItem *s) -> bool {
+                                if (!s) return false;
+                                const QPointF p0 = s->mapToScene(QPointF(0, 0));
+                                const QPointF p1 = s->mapToScene(QPointF(s->width(), s->height()));
+                                return std::abs(p0.x()) <= 0.5 && std::abs(p0.y()) <= 0.5
+                                        && std::abs(p1.x() - win->width()) <= 1.0
+                                        && std::abs(p1.y() - win->height()) <= 1.0;
+                            };
+                            if (!hasOverlay && wlCount == 1 && coversScreen(surfs[0])) {
+                                const bool renderBg = isPropTrue(appLayer, "renderBackground")
+                                        || isPropTrue(appWin, "renderBackground");
+                                QQuickItem *underlay = appLayer->property("underlayItem").value<QQuickItem *>();
+                                QQuickItem *appBg = nullptr;
+                                bool bgAnim = false;
+                                if (renderBg && underlay) {
+                                    for (auto *ch : underlay->childItems()) {
+                                        if (ch && ch->isVisible() && ch->width() > 0 && ch->height() > 0) {
+                                            if (isPropTrue(ch, "animating") || isPropTrue(ch, "overrideAnimating")
+                                                    || isPropTrue(ch, "delayReload")
+                                                    || ch->property("replacedItem").value<QObject *>() != nullptr)
+                                                bgAnim = true;
+                                            if (QObject *bgIt = ch->property("item").value<QObject *>()) {
+                                                if (bgIt->property("opacity").toReal() < 0.99) bgAnim = true;
+                                            } else {
+                                                bgAnim = true;
                                             }
+                                            appBg = ch;
+                                            break;
                                         }
                                     }
-                                    if (!bgAnim && (!renderBg || appBg)) {
-                                        eligible = true;
-                                        wantRenderBg = renderBg;
-                                        bgGrabTarget = appBg;
-                                        uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(appWin)) * 11400714819323198485ULL;
-                                        if (renderBg) key ^= 0x9e3779b97f4a7c15ULL;
-                                        if (wallpaper) {
-                                            if (QObject *amb = wallpaper->property("ambience").value<QObject *>()) {
-                                                const QByteArray u = (amb->property("url").toString()
-                                                        + "|" + amb->property("colorScheme").toString()
-                                                        + "|" + amb->property("highlightColor").toString()).toUtf8();
-                                                uint64_t h = 1469598103934665603ULL;
-                                                for (char c : u) h = (h ^ uint8_t(c)) * 1099511628211ULL;
-                                                key ^= h;
-                                            }
+                                    if (wallpaper) {
+                                        if (QObject *appWp = wallpaper->property("applicationWallpaperItem").value<QObject *>()) {
+                                            if (appWp->property("opacity").toReal() < 0.99) bgAnim = true;
                                         }
-                                        if (key == 0) key = 1;
-                                        bgKey = key;
                                     }
+                                }
+                                if (!bgAnim && (!renderBg || appBg)) {
+                                    eligible = true;
+                                    wantRenderBg = renderBg;
+                                    bgGrabTarget = appBg;
+                                    botItem = surfs[0];
+                                    uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(appWin)) * 11400714819323198485ULL;
+                                    key ^= orientEpoch.load(std::memory_order_relaxed) * 0x517cc1b727220a95ULL;
+                                    if (renderBg) key ^= 0x9e3779b97f4a7c15ULL;
+                                    if (!curAmbSig.isEmpty()) {
+                                        uint64_t h = 1469598103934665603ULL;
+                                        for (char c : curAmbSig) h = (h ^ uint8_t(c)) * 1099511628211ULL;
+                                        key ^= h;
+                                    }
+                                    if (key == 0) key = 1;
+                                    bgKey = key;
+                                }
+                            } else if (!hasOverlay && wlCount == 2 && coversScreen(surfs[0]) && coversScreen(surfs[1])) {
+                                // Stacked dual-surface fullscreen app (e.g. Sailfish Browser: opaque WebView
+                                // bottom + transparent Chrome toolbar overlay top). Composite directly on
+                                // Android GLES 3, bypassing Lipstick PanVK upload + draw + readback.
+                                const qint64 pid0 = surfs[0]->property("processId").toLongLong();
+                                const qint64 pid1 = surfs[1]->property("processId").toLongLong();
+                                if (pid0 == pid1) {
+                                    eligible = true;
+                                    twoLayer = true;
+                                    wantRenderBg = true;
+                                    botItem = surfs[0];
+                                    topItem = surfs[1];
+                                    bgGrabTarget = surfs[1];
+                                    uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(surfs[0])) * 11400714819323198485ULL
+                                            ^ static_cast<uint64_t>(reinterpret_cast<uintptr_t>(surfs[1])) * 0xbf58476d1ce4e5b9ULL
+                                            ^ (orientEpoch.load(std::memory_order_relaxed) * 0x517cc1b727220a95ULL)
+                                            ^ 0x243f6a8885a308d3ULL;
+                                    if (key == 0) key = 2;
+                                    bgKey = key;
                                 }
                             }
                         }
@@ -791,9 +904,22 @@ class DirectScanoutController final : public QObject {
                 }
             }
         }
-        api.beginFrame(eligible ? 1 : 0, bgKey, fbW, fbH, fpsUpdate);
+        static int lastDirectMode = -1;
+        const int curMode = eligible ? (twoLayer ? 2 : 1) : 0;
+        if (curMode != lastDirectMode) {
+            lastDirectMode = curMode;
+            fprintf(stderr, "SFOS_DIRECT_MODE=%s\n", curMode == 2 ? "2layer" : (curMode == 1 ? "1layer" : "off"));
+        }
+        if (api.beginFrameEx) {
+            api.beginFrameEx(eligible ? 1 : 0, bgKey, fbW, fbH, fpsUpdate, twoLayer ? 1 : 0, botItem, topItem);
+        } else {
+            api.beginFrame(eligible ? 1 : 0, bgKey, fbW, fbH, fpsUpdate);
+        }
         if (eligible && bgKey != 0 && bgKey != grabbedBgKey.load(std::memory_order_acquire)) {
-            if (!wantRenderBg) {
+            if (api.isBgCaptured && api.isBgCaptured(bgKey)) {
+                grabbedBgKey.store(bgKey, std::memory_order_release);
+                pendingGrabKey.store(0, std::memory_order_release);
+            } else if (!wantRenderBg) {
                 if (api.setBgSolid) {
                     api.setBgSolid(bgKey, 0xFF000000u, fbW, fbH);
                     grabbedBgKey.store(bgKey, std::memory_order_release);
@@ -801,12 +927,42 @@ class DirectScanoutController final : public QObject {
                 }
             } else if (bgGrabTarget && bgKey != pendingGrabKey.load(std::memory_order_acquire)) {
                 pendingGrabKey.store(bgKey, std::memory_order_release);
-                QCoreApplication::postEvent(this, new BgGrabEvent(bgKey, bgGrabTarget, fbW, fbH));
+                QCoreApplication::postEvent(this, new BgGrabEvent(bgKey, bgGrabTarget, fbW, fbH, twoLayer));
             }
         }
     }
 
+    void onAmbienceInvalidated(bool startGuard) {
+        if (startGuard) ambienceGuardUntilNs.store(monoNs() + 1300000000LL, std::memory_order_relaxed);
+        else ambienceGuardUntilNs.store(0, std::memory_order_relaxed);
+        grabbedBgKey.store(0, std::memory_order_release);
+        pendingGrabKey.store(0, std::memory_order_release);
+        auto &api = directApi();
+        api.resolve();
+        if (api.forceDisable) api.forceDisable();
+        win->update();
+    }
+
     bool event(QEvent *ev) override {
+        if (ev->type() == BindAmbienceEvent::EventType) {
+            auto *be = static_cast<BindAmbienceEvent *>(ev);
+            if (QObject *wp = be->wallpaper.data()) {
+                auto hook = [this](QObject *src, const char *sig, bool guard) {
+                    if (src && src->metaObject()->indexOfSignal(QMetaObject::normalizedSignature(sig + 1)) >= 0) {
+                        connect(src, sig, this, guard ? SLOT(onAmbienceChanging()) : SLOT(onAmbienceDone()));
+                    }
+                };
+                hook(wp, SIGNAL(transitionComplete()), false);
+                hook(wp, SIGNAL(applicationWallpaperItemChanged()), true);
+                if (QObject *amb = wp->property("ambience").value<QObject *>()) {
+                    hook(amb, SIGNAL(urlChanged()), true);
+                    hook(amb, SIGNAL(applicationWallpaperUrlChanged()), true);
+                    hook(amb, SIGNAL(wallpaperUrlChanged()), true);
+                    hook(amb, SIGNAL(highlightColorChanged()), true);
+                }
+            }
+            return true;
+        }
         if (ev->type() == BgGrabEvent::EventType) {
             auto *ge = static_cast<BgGrabEvent *>(ev);
             if (ge->key != pendingGrabKey.load(std::memory_order_acquire) || !ge->item || !ge->item->isVisible()) {
@@ -821,12 +977,13 @@ class DirectScanoutController final : public QObject {
             }
             const uint64_t key = ge->key;
             const int w = ge->w, h = ge->h;
-            connect(res.data(), &QQuickItemGrabResult::ready, this, [this, res, key, w, h]() {
+            const bool bgra = ge->bgraPremul;
+            connect(res.data(), &QQuickItemGrabResult::ready, this, [this, res, key, w, h, bgra]() {
                 QImage img = res->image();
                 if (!img.isNull()) {
                     if (img.width() != w || img.height() != h)
                         img = img.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-                    img = img.convertToFormat(QImage::Format_RGBA8888);
+                    img = img.convertToFormat(bgra ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGBA8888);
                     auto &api = directApi();
                     api.resolve();
                     if (api.setBgRgba && img.bytesPerLine() == w * 4) {
@@ -842,6 +999,10 @@ class DirectScanoutController final : public QObject {
         return QObject::event(ev);
     }
 
+private slots:
+    void onAmbienceChanging() { onAmbienceInvalidated(true); }
+    void onAmbienceDone() { onAmbienceInvalidated(false); }
+
 public:
     DirectScanoutController(QQuickWindow *window, FramerateOverlay *overlay)
         : QObject(window), win(window), fps(overlay) {
@@ -854,6 +1015,16 @@ public:
             if (api.setWaylandSurface && dpy && surf) api.setWaylandSurface(dpy, surf);
         }
         connect(win, &QQuickWindow::beforeSynchronizing, this, [this] { onBeforeSync(); }, Qt::DirectConnection);
+    }
+
+    void onOrientationChanged() {
+        orientEpoch.fetch_add(1, std::memory_order_relaxed);
+        grabbedBgKey.store(0, std::memory_order_release);
+        pendingGrabKey.store(0, std::memory_order_release);
+        auto &api = directApi();
+        api.resolve();
+        if (api.forceDisable) api.forceDisable();
+        win->update();
     }
 
     bool eventFilter(QObject *obj, QEvent *ev) override {
@@ -886,8 +1057,6 @@ public:
         return false;
     }
 };
-
-} // namespace
 
 static void reportBusy(QQuickItem *item) {
     if (!item || !item->isVisible()) return;
@@ -1050,6 +1219,287 @@ const QMetaObject ExternalUrlHandler::staticMetaObject = {
       qt_meta_data_ExternalUrlHandler, ExternalUrlHandler::qt_static_metacall, nullptr, nullptr }
 };
 
+static int connectUnixSocket(const QByteArray &path) {
+    if (path.isEmpty() || size_t(path.size()) >= sizeof(sockaddr_un::sun_path)) return -1;
+    int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, path.constData(), size_t(path.size()) + 1);
+    if (::connect(fd, reinterpret_cast<struct sockaddr *>(&addr),
+                  socklen_t(sizeof(addr.sun_family) + path.size() + 1)) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    return fd;
+}
+
+class OrientationBridge final : public QObject {
+    Q_OBJECT
+    QQuickWindow *win;
+    std::function<void()> onRotated;
+    QByteArray sockPath;
+    int fd = -1;
+    QSocketNotifier *notifier = nullptr;
+    int retries = 0;
+    bool hasState = false;
+    bool autoRotate = false;
+    Qt::ScreenOrientation lastOrient = Qt::PortraitOrientation;
+
+    void closeSocket() {
+        if (notifier) {
+            notifier->setEnabled(false);
+            notifier->deleteLater();
+            notifier = nullptr;
+        }
+        if (fd >= 0) {
+            ::close(fd);
+            fd = -1;
+        }
+    }
+
+    void applyOrientation() {
+        if (!win || !hasState) return;
+        const Qt::ScreenOrientation target = autoRotate ? lastOrient : Qt::PortraitOrientation;
+        const int curSensor = win->property("sensorOrientation").toInt();
+        bool updatedSensor = false;
+        if (curSensor != int(target)) {
+            // Update LipstickCompositor::m_sensorOrientation (+184 in liblipstick-qt5.so.0) after verifying
+            // the live slot matches Q_PROPERTY(sensorOrientation) so updateWindows() never snaps back.
+            int *slot = reinterpret_cast<int *>(reinterpret_cast<char *>(win) + 184);
+            if (*slot == curSensor) {
+                *slot = int(target);
+                updatedSensor = true;
+                QMetaObject::invokeMethod(win, "sensorOrientationChanged", Qt::DirectConnection);
+            }
+        }
+        const QString lock = win->property("orientationLock").toString();
+        const bool dynamic = lock.isEmpty() || lock == QStringLiteral("dynamic");
+        bool changedScreen = false;
+        if (dynamic && win->property("screenOrientation").toInt() != int(target)) {
+            win->setProperty("screenOrientation", QVariant::fromValue(target));
+            changedScreen = true;
+        }
+        if (updatedSensor || changedScreen) {
+            if (onRotated) onRotated();
+            fprintf(stderr, "SFOS_ORIENTATION=applied orient=%d auto=%d sensor=%d\n",
+                    int(target), int(autoRotate), int(updatedSensor));
+        }
+    }
+
+private slots:
+    void tryConnect() {
+        if (fd >= 0 || sockPath.isEmpty()) return;
+        fd = connectUnixSocket(sockPath);
+        if (fd < 0) {
+            if (retries++ < 30) QTimer::singleShot(200, this, SLOT(tryConnect()));
+            return;
+        }
+        retries = 0;
+        notifier = new QSocketNotifier(fd, QSocketNotifier::Read, this);
+        connect(notifier, &QSocketNotifier::activated, this, &OrientationBridge::onReadable);
+        fprintf(stderr, "SFOS_ORIENTATION=connected\n");
+    }
+
+    void onReadable() {
+        if (fd < 0) return;
+        uint8_t buf[64];
+        bool updated = false;
+        for (;;) {
+            const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+            if (n > 0) {
+                const uint8_t b = buf[n - 1];
+                const bool ar = (b & 0x80u) != 0;
+                const int raw = int(b & 0x0Fu);
+                Qt::ScreenOrientation ori = Qt::PortraitOrientation;
+                if (raw == int(Qt::PortraitOrientation) || raw == int(Qt::LandscapeOrientation)
+                        || raw == int(Qt::InvertedPortraitOrientation) || raw == int(Qt::InvertedLandscapeOrientation)) {
+                    ori = static_cast<Qt::ScreenOrientation>(raw);
+                }
+                autoRotate = ar;
+                lastOrient = ori;
+                hasState = true;
+                updated = true;
+            } else if (n == 0) {
+                closeSocket();
+                QTimer::singleShot(500, this, SLOT(tryConnect()));
+                break;
+            } else {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                if (errno == EINTR) continue;
+                closeSocket();
+                QTimer::singleShot(500, this, SLOT(tryConnect()));
+                break;
+            }
+        }
+        if (updated) applyOrientation();
+    }
+
+    void onLockChanged() {
+        applyOrientation();
+    }
+
+public:
+    OrientationBridge(QQuickWindow *window, std::function<void()> rotatedCb, const QByteArray &path)
+        : QObject(window), win(window), onRotated(std::move(rotatedCb)), sockPath(path) {
+        if (win && win->metaObject()->indexOfSignal("orientationLockChanged()") >= 0) {
+            QObject::connect(win, SIGNAL(orientationLockChanged()), this, SLOT(onLockChanged()));
+        }
+        tryConnect();
+    }
+
+    ~OrientationBridge() override { closeSocket(); }
+};
+
+class ClipboardBridge final : public QObject {
+    Q_OBJECT
+    static constexpr uint32_t kMaxClipBytes = 512u * 1024u;
+    QByteArray sockPath;
+    int fd = -1;
+    QSocketNotifier *notifier = nullptr;
+    int retries = 0;
+    QByteArray rxBuf;
+    QString lastText;
+    bool suppressLocal = false;
+
+    void closeSocket() {
+        if (notifier) {
+            notifier->setEnabled(false);
+            notifier->deleteLater();
+            notifier = nullptr;
+        }
+        if (fd >= 0) {
+            ::close(fd);
+            fd = -1;
+        }
+        rxBuf.clear();
+    }
+
+    bool writeAll(const char *data, size_t len) {
+        if (fd < 0) return false;
+        size_t sent = 0;
+        while (sent < len) {
+            const ssize_t n = ::send(fd, data + sent, len - sent, MSG_NOSIGNAL);
+            if (n > 0) {
+                sent += size_t(n);
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                return false;
+            } else {
+                closeSocket();
+                QTimer::singleShot(500, this, SLOT(tryConnect()));
+                return false;
+            }
+        }
+        return true;
+    }
+
+private slots:
+    void tryConnect() {
+        if (fd >= 0 || sockPath.isEmpty()) return;
+        fd = connectUnixSocket(sockPath);
+        if (fd < 0) {
+            if (retries++ < 30) QTimer::singleShot(200, this, SLOT(tryConnect()));
+            return;
+        }
+        retries = 0;
+        notifier = new QSocketNotifier(fd, QSocketNotifier::Read, this);
+        connect(notifier, &QSocketNotifier::activated, this, &ClipboardBridge::onReadable);
+        fprintf(stderr, "SFOS_CLIPBOARD=connected\n");
+    }
+
+    void onReadable() {
+        if (fd < 0) return;
+        char buf[8192];
+        for (;;) {
+            const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+            if (n > 0) {
+                rxBuf.append(buf, int(n));
+                if (uint32_t(rxBuf.size()) > kMaxClipBytes + 16u) {
+                    closeSocket();
+                    QTimer::singleShot(500, this, SLOT(tryConnect()));
+                    return;
+                }
+            } else if (n == 0) {
+                closeSocket();
+                QTimer::singleShot(500, this, SLOT(tryConnect()));
+                return;
+            } else {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                if (errno == EINTR) continue;
+                closeSocket();
+                QTimer::singleShot(500, this, SLOT(tryConnect()));
+                return;
+            }
+        }
+        while (rxBuf.size() >= 4) {
+            uint32_t beLen = 0;
+            std::memcpy(&beLen, rxBuf.constData(), 4);
+            const uint32_t len = ntohl(beLen);
+            if (len == 0 || len > kMaxClipBytes) {
+                closeSocket();
+                QTimer::singleShot(500, this, SLOT(tryConnect()));
+                return;
+            }
+            if (uint32_t(rxBuf.size()) < 4u + len) break;
+            const QString text = QString::fromUtf8(rxBuf.constData() + 4, int(len));
+            rxBuf.remove(0, int(4u + len));
+            if (!text.isEmpty() && text != lastText) {
+                lastText = text;
+                if (auto *cb = QGuiApplication::clipboard()) {
+                    suppressLocal = true;
+                    cb->setText(text, QClipboard::Clipboard);
+                    suppressLocal = false;
+                    fprintf(stderr, "SFOS_CLIP_SYNC=android_to_sfos bytes=%u\n", len);
+                }
+            }
+        }
+    }
+
+    void onLocalClipboardChanged() {
+        if (suppressLocal || fd < 0) return;
+        auto *cb = QGuiApplication::clipboard();
+        if (!cb) return;
+        QString text = cb->text(QClipboard::Clipboard);
+        if (text.isEmpty()) {
+            if (const QMimeData *md = cb->mimeData(QClipboard::Clipboard)) {
+                for (const char *mime : {"text/plain;charset=utf-8", "UTF8_STRING", "text/plain"}) {
+                    const QByteArray raw = md->data(QLatin1String(mime));
+                    if (!raw.isEmpty()) {
+                        text = QString::fromUtf8(raw);
+                        break;
+                    }
+                }
+            }
+        }
+        if (text.isEmpty() || text == lastText) return;
+        const QByteArray utf8 = text.toUtf8();
+        if (utf8.isEmpty() || uint32_t(utf8.size()) > kMaxClipBytes) return;
+        lastText = text;
+        const uint32_t beLen = htonl(uint32_t(utf8.size()));
+        QByteArray frame;
+        frame.reserve(4 + utf8.size());
+        frame.append(reinterpret_cast<const char *>(&beLen), 4);
+        frame.append(utf8);
+        if (writeAll(frame.constData(), size_t(frame.size()))) {
+            fprintf(stderr, "SFOS_CLIP_SYNC=sfos_to_android bytes=%d\n", utf8.size());
+        }
+    }
+
+public:
+    ClipboardBridge(QObject *parent, const QByteArray &path) : QObject(parent), sockPath(path) {
+        if (auto *cb = QGuiApplication::clipboard()) {
+            connect(cb, &QClipboard::dataChanged, this, &ClipboardBridge::onLocalClipboardChanged);
+        }
+        tryConnect();
+    }
+
+    ~ClipboardBridge() override { closeSocket(); }
+};
+
 // Configure Qt 5.6's per-thread QUnifiedTimer for high-refresh (120/144 Hz) animations.
 // With QSG_FIXED_ANIMATION_STEP=1, QSGAnimationDriver stays in real wall-clock TimerMode on BOTH
 // the GUI thread and QSGRenderThread; QUnifiedTimer defaults to 16 ms (62.5 FPS) unless unlocked
@@ -1057,7 +1507,7 @@ const QMetaObject ExternalUrlHandler::staticMetaObject = {
 static int sfosAnimIntervalMs() {
     const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
     const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 144000) : 120000;
-    return qBound(4, (1000000 / refreshMhz) - 2, 7);
+    return qBound(4, (1000000 / refreshMhz) - 2, 14);
 }
 
 static void configureThreadAnimTimer(bool create) {
@@ -1199,7 +1649,13 @@ public:
                 if (auto *dpy = comp->waylandDisplay()) wl_display_flush_clients(dpy);
             }, Qt::QueuedConnection);
             auto *fpsOverlay = new FramerateOverlay(window, true);
-            new DirectScanoutController(window, fpsOverlay);
+            auto *directCtrl = new DirectScanoutController(window, fpsOverlay);
+            if (const QByteArray orientPath = qgetenv("SFOS_ORIENT_BRIDGE"); !orientPath.isEmpty()) {
+                new OrientationBridge(window, [directCtrl] { directCtrl->onOrientationChanged(); }, orientPath);
+            }
+            if (const QByteArray clipPath = qgetenv("SFOS_CLIP_BRIDGE"); !clipPath.isEmpty()) {
+                new ClipboardBridge(window, clipPath);
+            }
             // QSGAnimationDriver sets consistentTiming=true when QSG_FIXED_ANIMATION_STEP=1 on BOTH
             // the GUI thread and QSGRenderThread (and whenever a new window/render thread starts).
             // Unlock timingInterval once per thread and keep real wall-clock timing on both threads.

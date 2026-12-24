@@ -67,7 +67,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
     private boolean directPending;
     private int panelTex, bgTex, appTex, fpsAtlasTex;
     private boolean bgTexReady, appTexReady;
-    private int lastBgSeq = -1, lastAppSeq = -1, lastFpsAtlasSeq = -1;
+    private int lastBgSeq = -1, lastAppSeq = -1, lastFpsAtlasSeq = -1, lastLayerOrder = -1;
     private int lastFpsAtlasW, lastFpsAtlasH, lastFpsCellW;
     private final int[] pbos = new int[4];
     private int pboIndex, pboCapacity;
@@ -380,7 +380,7 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         pboIndex = pboCapacity = 0;
         textureHeight = 0;
         bgTexReady = appTexReady = false;
-        lastBgSeq = lastAppSeq = lastFpsAtlasSeq = -1;
+        lastBgSeq = lastAppSeq = lastFpsAtlasSeq = lastLayerOrder = -1;
         lastFpsAtlasW = lastFpsAtlasH = lastFpsCellW = 0;
         synchronized (current) { upload = visible; }
         glClearColor(0.024f, 0.11f, 0.17f, 1);
@@ -487,20 +487,24 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         int fpsCellW = hdr.getInt(52);
         int fpsHistPos = hdr.getInt(56);
         boolean appAhb = hdr.getInt(540) == 1 && appSlot >= 0 && appSlot < 3 && ahbDirectTex[appSlot] != 0;
+        int layerOrder = hdr.getInt(552);
 
-        if (bgSeq != lastBgSeq) {
-            glBindTexture(GL_TEXTURE_2D, bgTex);
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-            var bgDup = db.bg.duplicate();
-            bgDup.position(0).limit(canvasWidth * canvasHeight * 4);
+        if (bgSeq != lastBgSeq || layerOrder != lastLayerOrder) {
             if (!bgTexReady) {
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, canvasWidth, canvasHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, bgDup);
+                glBindTexture(GL_TEXTURE_2D, bgTex);
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, canvasWidth, canvasHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
                 bgTexReady = true;
+                uploadPartialViaPbo(db.bg, bgTex, 0, 0);
             } else {
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, canvasWidth, canvasHeight, GL_RGBA, GL_UNSIGNED_BYTE, bgDup);
+                boolean partialOk = layerOrder == 1 && lastLayerOrder == 1 && bgSeq == lastBgSeq + 1;
+                int bgTop = partialOk ? hdr.getInt(556) : 0;
+                int bgBot = partialOk ? hdr.getInt(560) : 0;
+                uploadPartialViaPbo(db.bg, bgTex, bgTop, bgBot);
             }
             lastBgSeq = bgSeq;
+            lastLayerOrder = layerOrder;
         }
         int activeAppTex = 0;
         if (appAhb) {
@@ -523,21 +527,40 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
             if (appTexReady) activeAppTex = appTex;
         }
 
-        // Layer 0: Static Sailfish ApplicationBackground (opaque RGBA).
-        glDisable(GL_BLEND);
-        glBindTexture(GL_TEXTURE_2D, bgTex);
-        glUniform1i(raster, 1);
-        glUniform4f(box, 0f, 0f, canvasWidth, canvasHeight);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-        // Layer 1: Active fullscreen Sailfish app (BGRA premultiplied alpha).
-        if (activeAppTex != 0) {
-            glEnable(GL_BLEND);
-            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            glBindTexture(GL_TEXTURE_2D, activeAppTex);
-            glUniform1i(raster, 2);
+        if (layerOrder == 1) {
+            // 2-layer stacked fullscreen app (e.g. Sailfish Browser: opaque WebView + transparent Chrome overlay).
+            if (activeAppTex != 0) {
+                glDisable(GL_BLEND);
+                glBindTexture(GL_TEXTURE_2D, activeAppTex);
+                glUniform1i(raster, 2);
+                glUniform4f(box, 0f, 0f, canvasWidth, canvasHeight);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }
+            if (bgTexReady) {
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                glBindTexture(GL_TEXTURE_2D, bgTex);
+                glUniform1i(raster, 2);
+                glUniform4f(box, 0f, 0f, canvasWidth, canvasHeight);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }
+        } else {
+            // Layer 0: Static Sailfish ApplicationBackground (opaque RGBA).
+            glDisable(GL_BLEND);
+            glBindTexture(GL_TEXTURE_2D, bgTex);
+            glUniform1i(raster, 1);
             glUniform4f(box, 0f, 0f, canvasWidth, canvasHeight);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+            // Layer 1: Active fullscreen Sailfish app (BGRA premultiplied alpha).
+            if (activeAppTex != 0) {
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                glBindTexture(GL_TEXTURE_2D, activeAppTex);
+                glUniform1i(raster, 2);
+                glUniform4f(box, 0f, 0f, canvasWidth, canvasHeight);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }
         }
 
         // Layer 2: Exact 3-digit Sailfish FramerateOverlay when Developer Mode Framerate Display is on.

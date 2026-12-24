@@ -66,6 +66,9 @@ struct DirectHeader {
     std::atomic<uint32_t> appAhbMode;  // offset 540: 0 = direct file slots, 1 = zero-copy AHardwareBuffer slots
     std::atomic<uint32_t> dirtyTop;    // offset 544: unchanged rows from top (for fallback PBO partial upload)
     std::atomic<uint32_t> dirtyBottom; // offset 548: unchanged rows from bottom (for fallback PBO partial upload)
+    std::atomic<uint32_t> layerOrder;  // offset 552: 0 = bg(RGBA) under app(BGRA); 1 = app(BGRA opaque) under bg(BGRA overlay)
+    std::atomic<uint32_t> bgDirtyTop;  // offset 556: unchanged rows from top of bg/overlay layer
+    std::atomic<uint32_t> bgDirtyBottom; // offset 560: unchanged rows from bottom of bg/overlay layer
 };
 
 static constexpr size_t kDirectHeaderSize = 4096;
