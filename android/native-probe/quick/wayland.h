@@ -20,6 +20,7 @@ public:
     static constexpr int contacts = 10;
     int tick(unsigned op, const quint32 *points);
     void goToSwitcher();
+    void restartKeyboard();
     void surfaceCreated(QWaylandSurface *surface) override;
     QImage pending;
     bool changed = false;
@@ -29,8 +30,10 @@ private:
     Child client, wizard, keyboard;
     std::map<QString, Child> applications;
     void startWizard();
+    void startKeyboard();
     void launch(QProcess &process, const QString &binary);
     bool openApplication(const QString &entry);
+    bool shuttingDown = false;
     QFile frames;
     const QSize desktopSize;
     const int frameBytes;
@@ -56,5 +59,6 @@ int runQmlApp(QGuiApplication &app, const QString &name, const QString &qmlRelPa
 int runXdgOpen(const QString &target);
 bool registerHotLocalApp(const QString &app, const QString &mode, const QString &target);
 void unregisterHotLocalApp(const QString &app);
+void restartMaliitKeyboard();
 void setMissingLibRepairHandler(std::function<void(const QString &, const QStringList &, std::function<void()>)> handler);
 #endif

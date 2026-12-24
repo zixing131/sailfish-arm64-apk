@@ -805,11 +805,14 @@ struct PoolState {
     void *(*mapBufferRange)(GLenum, GLintptr, GLsizeiptr, GLbitfield) = nullptr;
     GLboolean (*unmapBuffer)(GLenum) = nullptr;
     void (*texStorage2D)(GLenum, GLsizei, GLenum, GLsizei, GLsizei) = nullptr;
+    static constexpr int kPoolSlots = 16;
+    static constexpr int kMaxShadowSlots = 4;
     GLuint pbos[4] = {0, 0, 0, 0};
     int pboIdx = 0;
     size_t pboCap = 0;
-    TexSlot entries[4];
+    TexSlot entries[kPoolSlots];
     int activeCount = 0;
+    int shadowCount = 0;
 
     void initForCurrentContext() {
         auto *cur = QOpenGLContext::currentContext();
@@ -822,6 +825,7 @@ struct PoolState {
         pbos[0] = pbos[1] = pbos[2] = pbos[3] = 0;
         pboCap = 0;
         for (auto &s : entries) { s.tex = 0; s.w = s.h = 0; s.inUse = false; s.dirtyFull = true; s.fullStreak = 0; s.shadow.clear(); }
+        shadowCount = 0;
         const char *exts = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
         if (exts && std::strstr(exts, "GL_EXT_texture_format_BGRA8888")) bgraOk = true;
         mapBufferRange = reinterpret_cast<void *(*)(GLenum, GLintptr, GLsizeiptr, GLbitfield)>(
@@ -861,7 +865,11 @@ struct PoolState {
         if (s->tex && (s->w != w || s->h != h)) {
             glDeleteTextures(1, &s->tex);
             s->tex = 0;
-            s->shadow.clear();
+            if (!s->shadow.empty()) {
+                s->shadow.clear();
+                s->shadow.shrink_to_fit();
+                if (shadowCount > 0) --shadowCount;
+            }
         }
         if (!s->tex) {
             glGenTextures(1, &s->tex);
@@ -883,7 +891,10 @@ struct PoolState {
             s->w = w;
             s->h = h;
             s->dirtyFull = true;
-            s->shadow.assign(size_t(w) * size_t(h) * 4, 0);
+            if (shadowCount < kMaxShadowSlots) {
+                s->shadow.assign(size_t(w) * size_t(h) * 4, 0);
+                ++shadowCount;
+            }
         }
         return s;
     }
@@ -966,15 +977,15 @@ public:
     bool hasAlphaChannel() const override { return alpha; }
     bool hasMipmaps() const override { return false; }
 
-    void uploadNow() {
-        if (pending.isNull()) return;
+    bool uploadNow() {
+        if (pending.isNull()) return slot != nullptr;
         auto &p = pool();
         p.initForCurrentContext();
         if (!slot) {
             slot = p.acquire(sz.width(), sz.height());
             if (!slot) {
                 pending = QImage();
-                return;
+                return false;
             }
         }
         GLint prevTex = 0;
@@ -1038,6 +1049,7 @@ public:
         releaseShmBufferEarly(src);
         pending = QImage();
         glBindTexture(GL_TEXTURE_2D, GLuint(prevTex));
+        return true;
     }
 
     void bind() override {
@@ -1276,7 +1288,25 @@ int sfos_direct_consume_skip_swap(void) {
     return 1;
 }
 
-// --- GL draw-call no-op when Direct Scanout bypasses Lipstick's Turnip GPU frame ---
+// --- GL / EGL hooks when Direct Scanout bypasses Lipstick's frame ---
+// Interpose eglSwapBuffers here (in addition to angle-wayland.c) so Direct Scanout also
+// consumes skipped frames and publishes SFOS_DIRECT_READY on software Mesa libEGL.so devices
+// instead of leaving g_skipFrame=1 stuck and freezing apps after frame 1.
+
+EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
+    if (__builtin_expect(sfos_direct_consume_skip_swap() != 0, 0)) return EGL_TRUE;
+    static EGLBoolean (*real_fn)(EGLDisplay, EGLSurface) = nullptr;
+    if (!real_fn) real_fn = reinterpret_cast<EGLBoolean (*)(EGLDisplay, EGLSurface)>(dlsym(RTLD_NEXT, "eglSwapBuffers"));
+    return real_fn ? real_fn(dpy, surf) : EGL_FALSE;
+}
+
+EGLBoolean eglSwapBuffersWithDamageKHR(EGLDisplay dpy, EGLSurface surf, const EGLint *rects, EGLint n_rects) {
+    if (__builtin_expect(sfos_direct_consume_skip_swap() != 0, 0)) return EGL_TRUE;
+    static EGLBoolean (*real_fn)(EGLDisplay, EGLSurface, const EGLint *, EGLint) = nullptr;
+    if (!real_fn) real_fn = reinterpret_cast<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint *, EGLint)>(
+            dlsym(RTLD_NEXT, "eglSwapBuffersWithDamageKHR"));
+    return real_fn ? real_fn(dpy, surf, rects, n_rects) : EGL_FALSE;
+}
 
 void glClear(GLbitfield mask) {
     if (__builtin_expect(g_skipFrame != 0, 0)) return;
@@ -1365,7 +1395,8 @@ void _ZN16WindowPixmapItem23handleWindowSizeChangedEv(void *self) {
     const void *weakData = *reinterpret_cast<void *const *>(base + 0x20);
     if (!weakData) return;
     const int strongRef = *reinterpret_cast<const int *>(static_cast<const char *>(weakData) + 4);
-    if (strongRef <= 0) return;
+    // QObject-backed QPointer initializes ExternalRefCountData::strongref to -1 (0 means destroyed).
+    if (strongRef == 0) return;
     const void *item = *reinterpret_cast<void *const *>(base + 0x28);
     if (!item) return;
     static void *(*real_surface)(const void *) = nullptr;
@@ -1412,8 +1443,8 @@ QSGTexture *_ZNK12QQuickWindow22createTextureFromImageERK6QImage(const void *sel
                 // Upload immediately while the Wayland/GUI thread is blocked in Qt's scenegraph sync barrier
                 // so a crashing client cannot munmap its wl_shm_pool before bind() reads image.constBits().
                 auto *tex = new FastWaylandTexture(image, fmt != QImage::Format_RGB32);
-                tex->uploadNow();
-                return tex;
+                if (tex->uploadNow()) return tex;
+                delete tex;
             }
         }
     }

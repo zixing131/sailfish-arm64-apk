@@ -693,7 +693,8 @@ class DirectScanoutController final : public QObject {
         if (now >= edgeGuardUntilNs.load(std::memory_order_relaxed)) {
             QObject *root = findCompositorRoot();
             if (root && !isPropTrue(root, "deviceIsLocked") && !isPropTrue(root, "floatingScreenshotButtonActive")
-                    && !isPropTrue(root, "homeVisible")) {
+                    && !isPropTrue(root, "homeVisible")
+                    && root->property("keyboardHeight").toReal() <= 0.5) {
                 QObject *appLayer = root->property("appLayer").value<QObject *>();
                 QObject *topmost = root->property("topmostWindow").value<QObject *>();
                 QObject *appWin = appLayer ? appLayer->property("window").value<QObject *>() : nullptr;

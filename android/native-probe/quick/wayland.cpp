@@ -1692,14 +1692,33 @@ bool registerHotLocalApp(const QString &app, const QString &mode, const QString 
     return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(out) == out.size() && file.flush();
 }
 
+static Session *g_activeSession = nullptr;
+
+static void appendPreload(QProcessEnvironment &env, const QString &libPath) {
+    if (libPath.isEmpty()) return;
+    QStringList parts = env.value("LD_PRELOAD").split(':', QString::SkipEmptyParts);
+    if (!parts.contains(libPath)) parts.append(libPath);
+    env.insert("LD_PRELOAD", parts.join(':'));
+}
+
 void unregisterHotLocalApp(const QString &app) {
     localApps().remove(app);
+}
+
+void restartMaliitKeyboard() {
+    if (!g_activeSession) return;
+    QTimer::singleShot(0, QCoreApplication::instance(), [] {
+        if (g_activeSession) g_activeSession->restartKeyboard();
+    });
 }
 #endif
 
 Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags()),
     output(this, window, "Sailfish", "Native Quick"), desktopSize(window->size()),
     frameBytes(desktopSize.width() * desktopSize.height() * 4) {
+#ifdef SFOS_SESSION
+    g_activeSession = this;
+#endif
     addDefaultShell();
     const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
     const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 144000) : 120000;
@@ -1827,7 +1846,10 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
         env.insert("QT_QPA_GENERIC_PLUGINS", "sfosdata");
         env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
         if (QDir::current().exists("libsfoscomp.so")) {
-            env.insert("LD_PRELOAD", QDir::current().absoluteFilePath("libsfoscomp.so"));
+            appendPreload(env, QDir::current().absoluteFilePath("libsfoscomp.so"));
+        }
+        if (env.value("SFOS_GPU_DRIVER") == "panvk" && QDir::current().exists("libsfoskbase.so")) {
+            appendPreload(env, QDir::current().absoluteFilePath("libsfoskbase.so"));
         }
     }
     env.insert("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1");
@@ -1851,6 +1873,56 @@ void Session::startWizard() {
         [](int code, QProcess::ExitStatus) { fprintf(stderr, "SFOS_WIZARD_EXIT=%d\n", code); });
 }
 
+void Session::startKeyboard() {
+    if (shuttingDown || keyboard.state() != QProcess::NotRunning) return;
+    auto input = client.processEnvironment();
+    input.remove("LD_PRELOAD");
+    input.remove("SFOS_DIRECT_SHM");
+    input.remove("SFOS_AHB_SOCKET");
+    input.remove("SFOS_DIRECT_WAKE");
+    input.insert("WAYLAND_DISPLAY", "sfos-desktop");
+    input.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
+    const auto dir = QDir::current();
+    const auto address = "unix:path=" + dir.absoluteFilePath("text-input");
+    // Run maliit-server on Turnip hardware GPU when available (libsfoscomp.so preserves alpha
+    // on Turnip wl_shm buffers so the transparent region above the keyboard composites cleanly).
+    if (input.value("SFOS_GPU") == "1") {
+        input.insert("QSG_RENDER_LOOP", "threaded");
+    } else {
+        input.insert("QSG_RENDER_LOOP", "basic");
+    }
+    input.insert("QSG_FIXED_ANIMATION_STEP", "1");
+    input.insert("QML2_IMPORT_PATH", dir.absoluteFilePath("usr/share/maliit/plugins") + ":" + input.value("QML2_IMPORT_PATH"));
+    if (dir.exists("libsfosfs.so")) appendPreload(input, dir.absoluteFilePath("libsfosfs.so"));
+    if (input.value("SFOS_GPU_DRIVER") == "panvk" && dir.exists("libsfoskbase.so"))
+        appendPreload(input, dir.absoluteFilePath("libsfoskbase.so"));
+    QObject::disconnect(&keyboard, nullptr, nullptr, nullptr);
+    QObject::connect(&keyboard, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
+        &keyboard, [this](int code, QProcess::ExitStatus status) {
+            if (shuttingDown) return;
+            fprintf(stderr, "SFOS_MALIIT_EXIT code=%d status=%d (respawning)\n", code, int(status));
+            QTimer::singleShot(300, &keyboard, [this] { startKeyboard(); });
+        });
+    keyboard.setProcessEnvironment(input);
+    keyboard.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    keyboard.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
+                   {"--inhibit-cache", dir.absoluteFilePath("maliit-server"), "-override-address", address});
+}
+
+void Session::restartKeyboard() {
+    if (shuttingDown || !desktop) return;
+    QObject::disconnect(&keyboard, nullptr, nullptr, nullptr);
+    if (keyboard.state() != QProcess::NotRunning) {
+        keyboard.terminate();
+        if (!keyboard.waitForFinished(500)) {
+            keyboard.kill();
+            keyboard.waitForFinished(300);
+        }
+    }
+    startKeyboard();
+    fprintf(stderr, "SFOS_MALIIT=restarted\n");
+}
+
 void Session::launch(QProcess &process, const QString &binary) {
     auto env = client.processEnvironment();
     env.remove("LD_PRELOAD");
@@ -1861,23 +1933,7 @@ void Session::launch(QProcess &process, const QString &binary) {
     env.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
     const auto dir = QDir::current();
     const auto address = "unix:path=" + dir.absoluteFilePath("text-input");
-    if (keyboard.state() == QProcess::NotRunning) {
-        auto input = env;
-        // Run maliit-server on Turnip hardware GPU when available (libsfoscomp.so preserves alpha
-        // on Turnip wl_shm buffers so the transparent region above the keyboard composites cleanly).
-        if (input.value("SFOS_GPU") == "1") {
-            input.insert("QSG_RENDER_LOOP", "threaded");
-        } else {
-            input.insert("QSG_RENDER_LOOP", "basic");
-        }
-        input.insert("QSG_FIXED_ANIMATION_STEP", "1");
-        input.insert("QML2_IMPORT_PATH", dir.absoluteFilePath("usr/share/maliit/plugins") + ":" + env.value("QML2_IMPORT_PATH"));
-        if (dir.exists("libsfosfs.so")) input.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
-        keyboard.setProcessEnvironment(input);
-        keyboard.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-        keyboard.start(dir.absoluteFilePath("ld-linux-aarch64.so.1"),
-                       {"--inhibit-cache", dir.absoluteFilePath("maliit-server"), "-override-address", address});
-    }
+    if (keyboard.state() == QProcess::NotRunning) startKeyboard();
     if (usesContacts(binary)) {
         // Keep the executable in the same argv position for Lipstick's window matcher.
         env.insert("LD_PRELOAD", dir.absoluteFilePath("libsfoscontacts.so"));
@@ -1966,7 +2022,9 @@ void Session::launch(QProcess &process, const QString &binary) {
         if (!ldParts.isEmpty()) env.insert("LD_LIBRARY_PATH", ldParts.join(':'));
     }
     if (dir.exists("libsfosfs.so") && !env.contains("LD_PRELOAD"))
-        env.insert("LD_PRELOAD", dir.absoluteFilePath("libsfosfs.so"));
+        appendPreload(env, dir.absoluteFilePath("libsfosfs.so"));
+    if (env.value("SFOS_GPU_DRIVER") == "panvk" && dir.exists("libsfoskbase.so"))
+        appendPreload(env, dir.absoluteFilePath("libsfoskbase.so"));
     if (binary == "harbour-musicfox" && dir.exists("usr/libexec/musicfox-daemon"))
         env.insert("MUSICFOX_DAEMON", dir.absoluteFilePath("usr/libexec/musicfox-daemon"));
     if (binary == "organicmaps" && dir.exists("usr/share/organicmaps/data"))
@@ -2095,6 +2153,10 @@ void Session::surfaceCreated(QWaylandSurface *surface) {
 }
 
 Session::~Session() {
+    shuttingDown = true;
+#ifdef SFOS_SESSION
+    if (g_activeSession == this) g_activeSession = nullptr;
+#endif
     auto stop = [](Child &p) {
         QObject::disconnect(&p, nullptr, nullptr, nullptr);
         if (p.state() == QProcess::NotRunning) return;

@@ -1658,6 +1658,7 @@ class InstalledApps final : public QDBusVirtualObject {
                              const QString &mode, const QString &execTarget, const QString &iconName,
                              const QString &appRoot, QString &err) {
         const QString work = QDir::currentPath();
+        bool touchedKeyboard = false;
         // 1. Bind usr/share/ (relocating relative & file:///usr/ QML imports inside usr/share/<appId>/).
         const QString srcShare = appRoot + "/usr/share";
         if (QDir(srcShare).exists()) {
@@ -1666,6 +1667,7 @@ class InstalledApps final : public QDBusVirtualObject {
             while (it.hasNext()) {
                 const QString src = it.next();
                 const QString rel = QDir(appRoot).relativeFilePath(src);
+                if (rel.startsWith("usr/share/maliit/")) touchedKeyboard = true;
                 const QString dst = work + "/" + rel;
                 QDir().mkpath(QFileInfo(dst).absolutePath());
                 const QString qmlBase = rel.endsWith(".qml")
@@ -1675,6 +1677,16 @@ class InstalledApps final : public QDBusVirtualObject {
                        : rel.startsWith("usr/share/nemo-transferengine/") ? (work + "/usr/share/nemo-transferengine")
                        : QString())
                     : QString();
+                if (QFileInfo(src).isSymLink()) {
+                    char targetBuf[4096];
+                    const ssize_t targetLen = ::readlink(src.toUtf8().constData(), targetBuf, sizeof(targetBuf) - 1);
+                    if (targetLen > 0) {
+                        targetBuf[targetLen] = '\0';
+                        QFile::remove(dst);
+                        ::symlink(targetBuf, dst.toUtf8().constData());
+                        continue;
+                    }
+                }
                 if (!qmlBase.isEmpty()) {
                     QFile f(src);
                     if (!f.open(QIODevice::ReadOnly)) continue;
@@ -1804,6 +1816,7 @@ class InstalledApps final : public QDBusVirtualObject {
         installedFiles[pkgName] = QStringList{"/usr/share/applications/" + appId + ".desktop"};
         updateApplicationsTsv(appId, pkgName, ver, arch, false);
         SessionBus::syncInstalledDbusServices(true);
+        if (touchedKeyboard) restartMaliitKeyboard();
         fprintf(stderr, "SFOS_PK_INSTALLED=%s app=%s mode=%s\n", qPrintable(pkgName), qPrintable(appId), qPrintable(mode));
         return true;
     }
@@ -1965,6 +1978,7 @@ public:
                 ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
             }
         }
+        bool touchedKeyboard = false;
         const QString srcShare = sharedRoot + "/usr/share";
         if (QDir(srcShare).exists()) {
             QDirIterator it(srcShare, QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
@@ -1972,6 +1986,7 @@ public:
                 const QString src = it.next();
                 const QString rel = QDir(sharedRoot).relativeFilePath(src);
                 if (rel.startsWith("usr/share/applications/") && rel.endsWith(".desktop")) continue;
+                if (rel.startsWith("usr/share/maliit/")) touchedKeyboard = true;
                 const QString dst = work + "/" + rel;
                 const QString qmlBase = rel.endsWith(".qml")
                     ? (rel.startsWith("usr/share/maliit/plugins/") ? (work + "/usr/share/maliit/plugins")
@@ -1979,6 +1994,17 @@ public:
                        : rel.startsWith("usr/share/nemo-transferengine/") ? (work + "/usr/share/nemo-transferengine")
                        : QString())
                     : QString();
+                if (QFileInfo(src).isSymLink()) {
+                    char targetBuf[4096];
+                    const ssize_t targetLen = ::readlink(src.toUtf8().constData(), targetBuf, sizeof(targetBuf) - 1);
+                    if (targetLen > 0) {
+                        targetBuf[targetLen] = '\0';
+                        QDir().mkpath(QFileInfo(dst).absolutePath());
+                        QFile::remove(dst);
+                        ::symlink(targetBuf, dst.toUtf8().constData());
+                        continue;
+                    }
+                }
                 if (!qmlBase.isEmpty()) {
                     QDir().mkpath(QFileInfo(dst).absolutePath());
                     QFile f(src);
@@ -2001,6 +2027,7 @@ public:
             linkOptTree(srcOpt, work + "/opt");
         }
         SessionBus::syncInstalledDbusServices(true);
+        if (touchedKeyboard) restartMaliitKeyboard();
     }
 
     void repairMissingLibs(const QString &appBinary, const QStringList &missingSonames, std::function<void()> onDone) {

@@ -120,6 +120,10 @@ final class QuickRuntime {
             penv.put("VK_DRIVER_FILES", manifest.toString());
             penv.put("MESA_SHADER_CACHE_DISABLE", "true");
             penv.put("SFOS_GPU_PROBE", "1");
+            if (manifest.getFileName().toString().equals("panfrost.json")) {
+                File kbaseShim = new File(work, "libsfoskbase.so");
+                if (kbaseShim.isFile()) penv.put("LD_PRELOAD", kbaseShim.getPath());
+            }
             p = pb.start();
             var sb = new StringBuilder();
             var reader = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
@@ -186,7 +190,7 @@ final class QuickRuntime {
         try {
             updated = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
         } catch (Throwable ignored) {}
-        String cacheKey = "v2|" + updated + "|" + soc + "|" + hw + "|" + android.os.Build.FINGERPRINT;
+        String cacheKey = "v3|" + updated + "|" + soc + "|" + hw + "|" + android.os.Build.FINGERPRINT;
         var prefs = context.getSharedPreferences("sfos_gpu_probe", Context.MODE_PRIVATE);
         if (!QuickActivity.deviceChecks && cacheKey.equals(prefs.getString("key", null))) {
             boolean ok = prefs.getBoolean("ok", false);
@@ -638,6 +642,10 @@ final class QuickRuntime {
             String boardIni = "[hwrelease.device]\nginkgo=" + slug + "\n\n[ginkgo]\n"
                     + "prettyModel=" + model + "\ndeviceManufacturer=" + man + "\ndeviceDesignation=ginkgo"
                     + "\nimg-arch=aarch64\nimg-type=fs\n\n[var-ginkgo]\nvendor=" + man + "\nmaintainer=sailfish-native\n";
+            if (!"ginkgo".equals(slug)) {
+                boardIni += "\n[" + slug + "]\nprettyModel=" + model + "\ndeviceManufacturer=" + man
+                        + "\ndeviceDesignation=ginkgo\nimg-arch=aarch64\nimg-type=fs\n";
+            }
             Files.write(boardDir.resolve("99-android-host.ini"), boardIni.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             var defaultKeys = root.resolve("usr/share/libsailfishkeyprovider/storedkeys.ini");
             if (Files.isRegularFile(defaultKeys)) {
@@ -683,6 +691,7 @@ final class QuickRuntime {
                 env.put("MESA_VK_WSI_DEBUG", "sw");
                 env.put("MESA_VK_WSI_PRESENT_MODE", "mailbox");
                 if ("turnip".equals(gpuCfg.driver)) env.put("TU_DEBUG", "hiprio");
+                env.put("SFOS_GPU_DRIVER", gpuCfg.driver);
                 var shaderCache = Files.createDirectories(context.getCacheDir().toPath().resolve("mesa-shader-cache"));
                 env.put("MESA_SHADER_CACHE_DIR", shaderCache.toString());
                 env.put("MESA_SHADER_CACHE_MAX_SIZE", "256M");
@@ -728,7 +737,7 @@ final class QuickRuntime {
             env.put("QT_PLUGIN_PATH", work + ":" + work + "/usr/lib64/qt5/plugins");
             env.put("SSL_CERT_DIR", "/system/etc/security/cacerts");
             String locale = "zh_CN.UTF-8";
-            if (daily) {
+            if (!QuickActivity.deviceChecks) {
                 var localeFile = homePath.resolve(".local/share/sailfish-native/locale.conf");
                 if (Files.isRegularFile(localeFile)) {
                     String saved = new String(Files.readAllBytes(localeFile), java.nio.charset.StandardCharsets.UTF_8).trim();

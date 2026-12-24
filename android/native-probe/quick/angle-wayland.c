@@ -155,7 +155,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
         clamp_us = target_us > 2000 ? (target_us - 500) : target_us;
     }
     if (!g_real_swap_buffers || !g_real_swap_buffers(d, s)) return EGL_FALSE;
-    if (!reported && getenv("SFOS_DEVICE_TESTS")) {
+    if (!reported) {
         const GLubyte *renderer = glGetString(GL_RENDERER);
         if (renderer) {
             fprintf(stderr, "SFOS_GPU_SWAP=%s\n", renderer);

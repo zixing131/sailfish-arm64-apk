@@ -5,6 +5,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <ifaddrs.h>
 #include <limits.h>
 #include <net/if.h>
@@ -303,6 +304,20 @@ DIR *opendir(const char *path) {
     if (!real_fn) real_fn = dlsym(RTLD_NEXT, "opendir");
     char buf[PATH_MAX];
     return real_fn(map_path(path, buf, sizeof(buf)));
+}
+
+int glob(const char *pattern, int flags, int (*errfunc)(const char *, int), glob_t *pglob) {
+    static int (*real_fn)(const char *, int, int (*)(const char *, int), glob_t *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "glob");
+    char buf[PATH_MAX];
+    return real_fn(map_path(pattern, buf, sizeof(buf)), flags, errfunc, pglob);
+}
+
+int glob64(const char *pattern, int flags, int (*errfunc)(const char *, int), glob64_t *pglob) {
+    static int (*real_fn)(const char *, int, int (*)(const char *, int), glob64_t *) = NULL;
+    if (!real_fn) real_fn = dlsym(RTLD_NEXT, "glob64");
+    char buf[PATH_MAX];
+    return real_fn(map_path(pattern, buf, sizeof(buf)), flags, errfunc, pglob);
 }
 
 int stat(const char *path, struct stat *st) {

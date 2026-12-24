@@ -733,6 +733,8 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                                         || line.contains("is not a type") || line.contains("not found")
                                         || line.contains("Aborted") || line.contains("Segmentation")
                                         || line.contains("maliit") || line.contains("souniao") || line.contains("birdzhang")
+                                        || line.contains("moyu") || line.contains("rime") || line.contains("Rime")
+                                        || line.contains("MESA:") || line.contains("kbase:") || line.contains("panvk")
                                         || line.contains("musicfox") || line.contains("qrc:/") || line.contains("qml:")
                                         || line.contains("ambience") || line.contains("Ambience")
                                         || line.contains("FileManager") || line.contains("InstallManager")

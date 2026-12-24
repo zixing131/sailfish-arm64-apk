@@ -18,6 +18,7 @@ extern void *memset(void *s, int c, size_t n);
 extern size_t strlen(const char *s);
 extern int open(const char *path, int flags, ...);
 extern int close(int fd);
+extern long lseek(int fd, long offset, int whence);
 extern int unlink(const char *path);
 extern int chmod(const char *path, uint32_t mode);
 extern int ioctl(int fd, unsigned long req, ...);
@@ -54,6 +55,7 @@ extern int pthread_join(bionic_pthread_t thread, void **retval);
 #define SFOS_MAP_FAILED     ((void *)-1)
 #define SFOS_PRIO_PROCESS   0
 #define SFOS_EINTR          4
+#define SFOS_SEEK_END       2
 
 struct sfos_sockaddr_un {
     uint16_t sun_family;
@@ -279,6 +281,7 @@ Java_org_sailfishos_nativequick_QuickSurface_nativeAllocPool(
 
     uint32_t commonStride = 0;
     uint32_t commonBytes = 0;
+    int pixelFdIdx = -1;
     for (int i = 0; i < SFOS_AHB_TOTAL_SLOTS; ++i) {
         AHardwareBuffer *buf = NULL;
         if (pAlloc(&req, &buf) != 0 || !buf) {
@@ -291,7 +294,7 @@ Java_org_sailfishos_nativequick_QuickSurface_nativeAllocPool(
         memset(&out, 0, sizeof(out));
         pDesc(buf, &out);
         const NativeHandle *nh = pGetHandle(buf);
-        if (!nh || nh->numFds < 1 || nh->data[0] < 0 || out.stride < (uint32_t)width) {
+        if (!nh || nh->numFds < 1 || out.stride < (uint32_t)width) {
             free_pool_buffers(pool);
             free(pool);
             return 0;
@@ -305,33 +308,40 @@ Java_org_sailfishos_nativequick_QuickSurface_nativeAllocPool(
         if (i == 0) {
             commonStride = out.stride;
             commonBytes = (uint32_t)bytes64;
-            // Verify the dma-buf fd is directly mmap-able and supports DMA_BUF_IOCTL_SYNC.
-            void *testMap = mmap(NULL, (size_t)commonBytes, SFOS_PROT_READ | SFOS_PROT_WRITE,
-                                 SFOS_MAP_SHARED, nh->data[0], 0);
-            if (testMap == SFOS_MAP_FAILED) {
+            // Scan all handle fds: Qualcomm puts the pixel dma-buf at data[0], while MediaTek
+            // gralloc puts a non-mmapable fd at data[0] and the pixel dma-buf at data[1].
+            for (int f = 0; f < nh->numFds; ++f) {
+                int cand = nh->data[f];
+                if (cand < 0) continue;
+                long fsz = lseek(cand, 0, SFOS_SEEK_END);
+                if (fsz >= 0 && (uint64_t)fsz < bytes64) continue;
+                void *testMap = mmap(NULL, (size_t)commonBytes, SFOS_PROT_READ | SFOS_PROT_WRITE,
+                                     SFOS_MAP_SHARED, cand, 0);
+                if (testMap == SFOS_MAP_FAILED) continue;
+                struct sfos_dma_buf_sync s = { SFOS_DMA_BUF_SYNC_START | SFOS_DMA_BUF_SYNC_WRITE };
+                int syncOk = (ioctl(cand, SFOS_DMA_BUF_IOCTL_SYNC, &s) == 0);
+                if (syncOk) {
+                    memset(testMap, 0, 4096);
+                    s.flags = SFOS_DMA_BUF_SYNC_END | SFOS_DMA_BUF_SYNC_WRITE;
+                    syncOk = (ioctl(cand, SFOS_DMA_BUF_IOCTL_SYNC, &s) == 0);
+                }
+                munmap(testMap, (size_t)commonBytes);
+                if (syncOk) {
+                    pixelFdIdx = f;
+                    break;
+                }
+            }
+            if (pixelFdIdx < 0) {
                 free_pool_buffers(pool);
                 free(pool);
                 return 0;
             }
-            struct sfos_dma_buf_sync s = { SFOS_DMA_BUF_SYNC_START | SFOS_DMA_BUF_SYNC_WRITE };
-            int syncOk = (ioctl(nh->data[0], SFOS_DMA_BUF_IOCTL_SYNC, &s) == 0);
-            if (syncOk) {
-                memset(testMap, 0, 4096);
-                s.flags = SFOS_DMA_BUF_SYNC_END | SFOS_DMA_BUF_SYNC_WRITE;
-                syncOk = (ioctl(nh->data[0], SFOS_DMA_BUF_IOCTL_SYNC, &s) == 0);
-            }
-            munmap(testMap, (size_t)commonBytes);
-            if (!syncOk) {
-                free_pool_buffers(pool);
-                free(pool);
-                return 0;
-            }
-        } else if (out.stride != commonStride) {
+        } else if (out.stride != commonStride || nh->numFds <= pixelFdIdx || nh->data[pixelFdIdx] < 0) {
             free_pool_buffers(pool);
             free(pool);
             return 0;
         }
-        pool->fds[i] = nh->data[0];
+        pool->fds[i] = nh->data[pixelFdIdx];
     }
 
     pool->info.magic = SFOS_AHB_MAGIC;

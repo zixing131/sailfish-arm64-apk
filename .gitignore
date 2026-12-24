@@ -6,3 +6,4 @@ __pycache__/
 /android/.probe-build/
 /guest-work/
 /sailfish-*-arm64.zip
+.DS_Store
