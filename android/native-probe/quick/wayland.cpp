@@ -308,6 +308,37 @@ public:
         return out;
     }
 
+    static QString backupDirPath() {
+        const QString d = devStateDir() + "/backups";
+        QDir().mkpath(d);
+        return d;
+    }
+
+    static bool isSafeBackupName(const QString &name) {
+        static const QRegularExpression re("\\A[A-Za-z0-9._-]+\\.tar\\.gz\\z");
+        return !name.isEmpty() && !name.contains("..") && re.match(name).hasMatch();
+    }
+
+    static QVariantMap collectBackupsInfo() {
+        const QString dirPath = backupDirPath();
+        QDir bdir(dirPath);
+        const QFileInfoList entries = bdir.entryInfoList({"*.tar.gz"}, QDir::Files, QDir::Time);
+        QStringList items;
+        double totalBackupBytes = 0;
+        for (const auto &fi : entries) {
+            totalBackupBytes += double(fi.size());
+            items.append(fi.fileName() + "\t"
+                         + QString::number(fi.size()) + "\t"
+                         + fi.lastModified().toString("yyyy-MM-dd HH:mm"));
+        }
+        QVariantMap info;
+        info.insert("backupDir", dirPath);
+        info.insert("items", items);
+        info.insert("count", entries.size());
+        info.insert("totalBytes", totalBackupBytes);
+        return info;
+    }
+
     QString introspect(const QString &) const override {
         return QStringLiteral("<interface name=\"org.sailfishos.NativeQuick\"><method name=\"Open\">"
                               "<arg type=\"s\" direction=\"in\"/></method><method name=\"OpenUrl\">"
@@ -315,6 +346,14 @@ public:
                               "<arg type=\"i\" name=\"pid\"/></signal><signal name=\"goToSwitcher\"/>"
                               "<method name=\"SetLocale\">"
                               "<arg type=\"s\" direction=\"in\"/></method><method name=\"GetStorage\">"
+                              "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"GetBackups\">"
+                              "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"CreateBackup\">"
+                              "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"RestoreBackup\">"
+                              "<arg type=\"s\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"out\"/></method>"
+                              "<method name=\"DeleteBackup\"><arg type=\"s\" direction=\"in\"/>"
+                              "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"RestartKeyboard\">"
+                              "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"CleanCache\">"
+                              "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"ResetUserConfig\">"
                               "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"GetDevMode\">"
                               "<arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"SetDevMode\">"
                               "<arg type=\"b\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"out\"/></method>"
@@ -431,6 +470,202 @@ public:
                 }
             }).detach();
             return true;
+        } else if (method == "GetBackups" && message.arguments().isEmpty()) {
+            return bus.send(message.createReply(QVariant::fromValue(collectBackupsInfo())));
+        } else if (method == "CreateBackup" && message.arguments().isEmpty()) {
+            const QString home = QDir::homePath();
+            const QString workDir = QDir::currentPath();
+            const QString loader = QDir::current().absoluteFilePath("ld-linux-aarch64.so.1");
+            const QString busybox = QDir::current().absoluteFilePath("busybox");
+            message.setDelayedReply(true);
+            QDBusMessage pendingMsg = message;
+            QDBusConnection conn = bus;
+            QPointer<Launcher> self(this);
+            std::thread([self, home, workDir, loader, busybox, pendingMsg, conn]() mutable {
+                const QString bdir = backupDirPath();
+                const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+                const QString fileName = "sailfish-backup-" + stamp + ".tar.gz";
+                const QString tmpTar = bdir + "/.sailfish-backup-" + stamp + ".tar";
+                const QString tmpGz = tmpTar + ".gz";
+                const QString finalPath = bdir + "/" + fileName;
+                QStringList targets;
+                for (const char *rel : {".config", ".local/share", "Documents", "Pictures", "Music", "Videos", "Downloads"}) {
+                    if (QFileInfo::exists(home + "/" + rel)) targets.append(QString::fromLatin1(rel));
+                }
+                bool ok = false;
+                QString errMsg;
+                if (targets.isEmpty()) {
+                    errMsg = QStringLiteral("未找到可备份的用户数据目录");
+                } else if (!QFileInfo(busybox).isFile() || !QFileInfo(loader).isFile()) {
+                    errMsg = QStringLiteral("缺少内置打包工具");
+                } else {
+                    auto env = QProcessEnvironment::systemEnvironment();
+                    env.insert("LD_LIBRARY_PATH", workDir);
+                    QFile::remove(tmpTar);
+                    QFile::remove(tmpGz);
+                    // Busybox is glibc-dynamically linked so tar -z cannot execvp("gzip") on Android;
+                    // run tar -cf and gzip -f as two explicit ld-linux invocations.
+                    QProcess tarProc;
+                    tarProc.setWorkingDirectory(home);
+                    tarProc.setProcessChannelMode(QProcess::MergedChannels);
+                    tarProc.setProcessEnvironment(env);
+                    QStringList args{"--inhibit-cache", busybox, "tar", "-cf", tmpTar,
+                                     "--exclude=.local/share/sailfish-native/backups",
+                                     "--exclude=.local/share/sailfish-native/backups/*",
+                                     "--exclude=.local/share/Trash",
+                                     "--exclude=*.tmp"};
+                    args.append(targets);
+                    tarProc.start(loader, args);
+                    if (tarProc.waitForFinished(120000) && tarProc.exitStatus() == QProcess::NormalExit
+                            && tarProc.exitCode() == 0 && QFileInfo(tmpTar).size() > 0) {
+                        QProcess gzProc;
+                        gzProc.setWorkingDirectory(bdir);
+                        gzProc.setProcessChannelMode(QProcess::MergedChannels);
+                        gzProc.setProcessEnvironment(env);
+                        gzProc.start(loader, {"--inhibit-cache", busybox, "gzip", "-f", tmpTar});
+                        if (gzProc.waitForFinished(120000) && gzProc.exitStatus() == QProcess::NormalExit
+                                && gzProc.exitCode() == 0 && QFileInfo(tmpGz).size() > 0) {
+                            QFile::remove(finalPath);
+                            ok = QFile::rename(tmpGz, finalPath);
+                            if (!ok) errMsg = QStringLiteral("写入备份文件失败");
+                        } else {
+                            errMsg = QString::fromUtf8(gzProc.readAllStandardOutput()).trimmed().left(160);
+                            if (errMsg.isEmpty()) errMsg = QStringLiteral("压缩失败或超时");
+                        }
+                    } else {
+                        errMsg = QString::fromUtf8(tarProc.readAllStandardOutput()).trimmed().left(160);
+                        if (errMsg.isEmpty()) errMsg = QStringLiteral("打包超时或退出码异常");
+                    }
+                    QFile::remove(tmpTar);
+                    QFile::remove(tmpGz);
+                }
+                QVariantMap res = collectBackupsInfo();
+                res.insert("ok", ok);
+                res.insert("fileName", ok ? fileName : QString());
+                res.insert("error", errMsg);
+                fprintf(stderr, "SFOS_BACKUP_CREATE ok=%d file=%s\n", int(ok), qPrintable(fileName));
+                if (self) {
+                    QCoreApplication::postEvent(self.data(),
+                        new StorageReplyEvent(pendingMsg.createReply(QVariant::fromValue(res)), conn));
+                }
+            }).detach();
+            return true;
+        } else if (method == "RestoreBackup" && message.signature() == "s") {
+            const QString fileName = message.arguments().first().toString().trimmed();
+            const QString home = QDir::homePath();
+            const QString workDir = QDir::currentPath();
+            const QString loader = QDir::current().absoluteFilePath("ld-linux-aarch64.so.1");
+            const QString busybox = QDir::current().absoluteFilePath("busybox");
+            message.setDelayedReply(true);
+            QDBusMessage pendingMsg = message;
+            QDBusConnection conn = bus;
+            QPointer<Launcher> self(this);
+            std::thread([self, fileName, home, workDir, loader, busybox, pendingMsg, conn]() mutable {
+                bool ok = false;
+                QString errMsg;
+                const QString fullPath = backupDirPath() + "/" + fileName;
+                if (!isSafeBackupName(fileName) || !QFileInfo(fullPath).isFile()) {
+                    errMsg = QStringLiteral("备份文件不存在或文件名无效");
+                } else if (!QFileInfo(busybox).isFile() || !QFileInfo(loader).isFile()) {
+                    errMsg = QStringLiteral("缺少内置解压工具");
+                } else {
+                    auto env = QProcessEnvironment::systemEnvironment();
+                    env.insert("LD_LIBRARY_PATH", workDir);
+                    const QString tmpTar = backupDirPath() + "/.restore-" + QString::number(QDateTime::currentMSecsSinceEpoch()) + ".tar";
+                    QFile::remove(tmpTar);
+                    QProcess gunzipProc;
+                    gunzipProc.setWorkingDirectory(home);
+                    gunzipProc.setProcessEnvironment(env);
+                    gunzipProc.setStandardOutputFile(tmpTar);
+                    gunzipProc.start(loader, {"--inhibit-cache", busybox, "gzip", "-dc", fullPath});
+                    if (gunzipProc.waitForFinished(120000) && gunzipProc.exitStatus() == QProcess::NormalExit
+                            && gunzipProc.exitCode() == 0 && QFileInfo(tmpTar).size() > 0) {
+                        QProcess tarProc;
+                        tarProc.setWorkingDirectory(home);
+                        tarProc.setProcessChannelMode(QProcess::MergedChannels);
+                        tarProc.setProcessEnvironment(env);
+                        tarProc.start(loader, {"--inhibit-cache", busybox, "tar", "-xf", tmpTar, "-C", home});
+                        if (tarProc.waitForFinished(120000) && tarProc.exitStatus() == QProcess::NormalExit
+                                && tarProc.exitCode() == 0) {
+                            ok = true;
+                        } else {
+                            errMsg = QString::fromUtf8(tarProc.readAllStandardOutput()).trimmed().left(160);
+                            if (errMsg.isEmpty()) errMsg = QStringLiteral("解包恢复失败");
+                        }
+                    } else {
+                        errMsg = QString::fromUtf8(gunzipProc.readAllStandardError()).trimmed().left(160);
+                        if (errMsg.isEmpty()) errMsg = QStringLiteral("解压备份失败");
+                    }
+                    QFile::remove(tmpTar);
+                }
+                QVariantMap res = collectBackupsInfo();
+                res.insert("ok", ok);
+                res.insert("fileName", fileName);
+                res.insert("error", errMsg);
+                fprintf(stderr, "SFOS_BACKUP_RESTORE ok=%d file=%s\n", int(ok), qPrintable(fileName));
+                if (self) {
+                    QCoreApplication::postEvent(self.data(),
+                        new StorageReplyEvent(pendingMsg.createReply(QVariant::fromValue(res)), conn));
+                }
+            }).detach();
+            return true;
+        } else if (method == "DeleteBackup" && message.signature() == "s") {
+            const QString fileName = message.arguments().first().toString().trimmed();
+            bool ok = false;
+            if (isSafeBackupName(fileName)) ok = QFile::remove(backupDirPath() + "/" + fileName);
+            QVariantMap res = collectBackupsInfo();
+            res.insert("ok", ok);
+            return bus.send(message.createReply(QVariant::fromValue(res)));
+        } else if (method == "RestartKeyboard" && message.arguments().isEmpty()) {
+            restartMaliitKeyboard();
+            QVariantMap res;
+            res.insert("ok", true);
+            return bus.send(message.createReply(QVariant::fromValue(res)));
+        } else if (method == "CleanCache" && message.arguments().isEmpty()) {
+            const QString cachePath = QString::fromUtf8(qgetenv("XDG_CACHE_HOME"));
+            const QString curWorkName = QFileInfo(QDir::currentPath()).fileName();
+            message.setDelayedReply(true);
+            QDBusMessage pendingMsg = message;
+            QDBusConnection conn = bus;
+            QPointer<Launcher> self(this);
+            std::thread([self, cachePath, curWorkName, pendingMsg, conn]() mutable {
+                double freed = 0;
+                if (!cachePath.isEmpty()) {
+                    QDir cdir(cachePath);
+                    const QFileInfoList entries = cdir.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
+                    for (const auto &fi : entries) {
+                        const QString name = fi.fileName();
+                        if (name == curWorkName || name.startsWith("desktop-assets-") || name == "mesa-shader-cache")
+                            continue;
+                        if (fi.isDir() && !fi.isSymLink()) {
+                            freed += dirSizeBytes(fi.absoluteFilePath());
+                            QDir(fi.absoluteFilePath()).removeRecursively();
+                        } else {
+                            freed += double(fi.size());
+                            QFile::remove(fi.absoluteFilePath());
+                        }
+                    }
+                }
+                QVariantMap res;
+                res.insert("ok", true);
+                res.insert("freedBytes", freed);
+                fprintf(stderr, "SFOS_CLEAN_CACHE freed=%.0f\n", freed);
+                if (self) {
+                    QCoreApplication::postEvent(self.data(),
+                        new StorageReplyEvent(pendingMsg.createReply(QVariant::fromValue(res)), conn));
+                }
+            }).detach();
+            return true;
+        } else if (method == "ResetUserConfig" && message.arguments().isEmpty()) {
+            const QString home = QDir::homePath();
+            QDir(home + "/.config/dconf").removeRecursively();
+            QDir(home + "/.config/lipstick").removeRecursively();
+            QDir(home + "/.config/nemomobile").removeRecursively();
+            QFile::remove(home + "/.local/share/sailfish-native/locale.conf");
+            QVariantMap res;
+            res.insert("ok", true);
+            fprintf(stderr, "SFOS_RESET_USER_CONFIG=done\n");
+            return bus.send(message.createReply(QVariant::fromValue(res)));
         } else if (method == "GetDevMode" && message.arguments().isEmpty()) {
             return bus.send(message.createReply(QVariant::fromValue(devModeInfo())));
         } else if (method == "SetDevMode" && message.signature() == "b") {
@@ -713,14 +948,17 @@ void configureCommands() {
         iface: "org.sailfishos.NativeQuick"
     })qml";
     const QString bluetooth = "usr/share/jolla-settings/pages/bluetooth/bluetoothSettings.qml";
-    replace(bluetooth, "id: root", "id: root" + hostRadio);
+    replace(bluetooth, "id: root", "id: root" + hostRadio + R"qml(
+    readonly property bool _zh: Qt.locale().name.indexOf("zh") === 0)qml");
     replace(bluetooth, "id: bluetoothSwitch", R"qml(id: bluetoothSwitch
-                description: root._bluetoothManager.adapters.length ? "Managed by Android" : "Tap to allow Nearby devices in Android")qml");
+                description: root._bluetoothManager.adapters.length
+                    ? (root._zh ? "由 Android 系统管理" : "Managed by Android")
+                    : (root._zh ? "点击以授权 Android 附近设备权限" : "Tap to allow Nearby devices in Android"))qml");
     replace(bluetooth, "btTech.powered = !btTech.powered\n                    busy = true", "hostRadio.call('Bluetooth', [])");
     // Android owns discovery, pairing, visibility and profile connections. Keep the original picker read-only.
     replace(bluetooth, "            IconTextSwitch {", R"qml(            Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "Pair or manage in Android"
+                text: root._zh ? "在 Android 中配对或管理" : "Pair or manage in Android"
                 enabled: !disabledByMdmBanner.active
                 onClicked: hostRadio.call('ManageBluetooth', [])
             }
@@ -730,7 +968,7 @@ void configureCommands() {
     replace(bluetooth, "id: discoverableCombo", "id: discoverableCombo\n                visible: false\n                height: 0");
     replace(bluetooth, "            BluetoothDevicePicker {", R"qml(            Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "Show paired devices"
+                text: root._zh ? "显示已配对设备" : "Show paired devices"
                 enabled: !disabledByMdmBanner.active
                 onClicked: hostRadio.call('PairedDevices', [])
             }
@@ -749,11 +987,13 @@ void configureCommands() {
     // Android owns the SIMs. Report the real data route instead of claiming that no SIM is installed.
     const QString mobile = "usr/share/jolla-settings/pages/mobile/mainpage.qml";
     replace(mobile, "import Connman 0.2", "import Connman 0.2\nimport Nemo.DBus 2.0");
+    replace(mobile, ": undefined", ": null");
     replace(mobile, "id: root", "id: root" + hostRadio + R"qml(
     NetworkManager { id: androidNetwork }
     NetworkTechnology { id: cell; path: Connman.cellularTechnologyPath }
     readonly property bool hostModems: !modemManager.availableModems || modemManager.availableModems.length === 0
-    readonly property bool mobileDefault: !!androidNetwork.defaultRoute && androidNetwork.defaultRoute.type === 'cellular')qml");
+    readonly property bool mobileDefault: !!androidNetwork.defaultRoute && androidNetwork.defaultRoute.type === 'cellular'
+    readonly property bool _zh: Qt.locale().name.indexOf("zh") === 0)qml");
     replace(mobile, "contentHeight: content.height", "contentHeight: root.hostModems ? mobileStatus.height : content.height");
     replace(mobile, "visible: true", "visible: !root.hostModems");
     replace(mobile, "id: mainPlaceholder", "id: mainPlaceholder\n            visible: !root.hostModems");
@@ -766,14 +1006,15 @@ void configureCommands() {
             PageHeader { title: qsTrId("settings_network-he-mobile_network") }
             InfoLabel {
                 text: root.mobileDefault ? (androidNetwork.globalState === NetworkManager.OnlineState
-                    ? "Mobile data is the default Internet connection"
-                    : "Mobile data is the default route, Internet access not validated")
-                    : cell.available && cell.connected ? "Mobile data available, not the default connection"
-                    : "No validated mobile data connection reported by Android"
+                    ? (root._zh ? "当前默认通过移动数据连接互联网" : "Mobile data is the default Internet connection")
+                    : (root._zh ? "移动数据为默认路由，尚未验证互联网连通性" : "Mobile data is the default route, Internet access not validated"))
+                    : cell.available && cell.connected
+                    ? (root._zh ? "移动数据可用，当前未作为默认连接" : "Mobile data available, not the default connection")
+                    : (root._zh ? "Android 宿主未报告已连接的移动数据网络" : "No validated mobile data connection reported by Android")
             }
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "Internet settings in Android"
+                text: root._zh ? "打开 Android 网络设置" : "Internet settings in Android"
                 enabled: AccessPolicy.mobileNetworkSettingsEnabled
                 onClicked: hostRadio.call('Internet', [])
             }
@@ -1276,6 +1517,7 @@ Page {
             "property real systemFree\n"
             "    property real hostTotalGB: 0\n"
             "    property real hostFreeGB: 0\n"
+            "    readonly property bool _zh: Qt.locale().name.indexOf('zh') === 0\n"
             "    DBusInterface {\n"
             "        id: hostMemStorage\n"
             "        service: 'org.sailfishos.NativeQuick'\n"
@@ -1291,10 +1533,551 @@ Page {
             "    }\n"
             "    Component.onCompleted: refreshHostStorage()");
     replace(memInfo,
+            "        label: qsTrId(\"settings_storage-la-memory_available\")",
+            "        label: root._zh && qsTrId(\"settings_storage-la-memory_available\") === \"Memory\" ? \"内存\" : qsTrId(\"settings_storage-la-memory_available\")");
+    replace(memInfo,
+            "        value: qsTrId(\"settings_about-la-gb_total_and_free\")\n"
+            "                    .arg(kiBToGB(memSizeInfo.ramSize).toFixed(0))\n"
+            "                    .arg(kiBToGB(memSizeInfo.ramAvailable).toFixed(1))",
+            "        value: (root._zh && qsTrId(\"settings_about-la-gb_total_and_free\").indexOf(\"free\") >= 0 ? \"%1GB（可用 %2GB）\" : qsTrId(\"settings_about-la-gb_total_and_free\"))\n"
+            "                    .arg(kiBToGB(memSizeInfo.ramSize).toFixed(0))\n"
+            "                    .arg(kiBToGB(memSizeInfo.ramAvailable).toFixed(1))");
+    replace(memInfo,
+            "        value: qsTrId(\"settings_about-la-gb_total_and_free\")\n"
             "                    .arg(kiBToGB(memSizeInfo.flashSize).toFixed(0))\n"
             "                    .arg(kiBToGB(userFree + systemFree).toFixed(1))",
+            "        value: (root._zh && qsTrId(\"settings_about-la-gb_total_and_free\").indexOf(\"free\") >= 0 ? \"%1GB（可用 %2GB）\" : qsTrId(\"settings_about-la-gb_total_and_free\"))\n"
             "                    .arg((hostTotalGB > 0 ? hostTotalGB : kiBToGB(memSizeInfo.flashSize)).toFixed(0))\n"
             "                    .arg((hostTotalGB > 0 ? hostFreeGB : kiBToGB(userFree + systemFree)).toFixed(1))");
+    // Provide real local sandbox backup & restore instead of hanging forever on absent org.sailfishos.backup.
+    {
+        QFile bf("usr/share/jolla-settings/pages/backup/MainPage.qml");
+        const QByteArray backupQml = R"qml(import QtQuick 2.6
+import Sailfish.Silica 1.0
+import Nemo.DBus 2.0
+
+Page {
+    id: backupPage
+
+    property bool busy: false
+    property string statusText: ""
+    property string backupDir: ""
+    property double totalBytes: 0
+    readonly property bool _zh: Qt.locale().name.indexOf("zh") === 0
+
+    ListModel { id: backupModel }
+
+    DBusInterface {
+        id: hostBackup
+        service: "org.sailfishos.NativeQuick"
+        path: "/apps"
+        iface: "org.sailfishos.NativeQuick"
+    }
+
+    function fmt(bytes) {
+        if (bytes >= 1000000000) return (bytes / 1000000000).toFixed(2) + " GB"
+        if (bytes >= 1000000) return (bytes / 1000000).toFixed(1) + " MB"
+        if (bytes >= 1000) return (bytes / 1000).toFixed(0) + " KB"
+        return Math.round(bytes) + " B"
+    }
+
+    function applyResult(res) {
+        if (!res) return
+        backupDir = String(res.backupDir || "")
+        totalBytes = Number(res.totalBytes || 0)
+        backupModel.clear()
+        var items = res.items || []
+        for (var i = 0; i < items.length; ++i) {
+            var parts = String(items[i]).split("\t")
+            if (parts.length >= 3) {
+                backupModel.append({
+                    "fileName": parts[0],
+                    "fileSize": Number(parts[1] || 0),
+                    "fileDate": parts[2]
+                })
+            }
+        }
+    }
+
+    function refresh() {
+        hostBackup.typedCall("GetBackups", [], function(res) {
+            applyResult(res)
+        })
+    }
+
+    function createBackup() {
+        if (busy) return
+        busy = true
+        statusText = _zh ? "正在打包用户配置与数据…" : "Creating local backup…"
+        hostBackup.typedCall("CreateBackup", [], function(res) {
+            busy = false
+            applyResult(res)
+            if (res && res.ok) {
+                statusText = (_zh ? "备份完成：" : "Backup created: ") + String(res.fileName || "")
+            } else {
+                statusText = (_zh ? "备份失败：" : "Backup failed: ") + String(res && res.error ? res.error : "")
+            }
+        }, function() {
+            busy = false
+            statusText = _zh ? "备份服务调用失败" : "Backup request failed"
+        })
+    }
+
+    function restoreBackup(name) {
+        if (busy) return
+        busy = true
+        statusText = (_zh ? "正在恢复：" : "Restoring: ") + name
+        hostBackup.typedCall("RestoreBackup", [{ "type": "s", "value": name }], function(res) {
+            busy = false
+            applyResult(res)
+            if (res && res.ok) {
+                statusText = _zh ? "恢复完成，请重新启动凤尾鱼使全部配置生效。" : "Restored. Restart Sailfish to apply all settings."
+            } else {
+                statusText = (_zh ? "恢复失败：" : "Restore failed: ") + String(res && res.error ? res.error : "")
+            }
+        }, function() {
+            busy = false
+            statusText = _zh ? "恢复请求失败" : "Restore request failed"
+        })
+    }
+
+    function deleteBackup(name) {
+        if (busy) return
+        hostBackup.typedCall("DeleteBackup", [{ "type": "s", "value": name }], function(res) {
+            applyResult(res)
+            statusText = (_zh ? "已删除：" : "Deleted: ") + name
+        })
+    }
+
+    Component.onCompleted: refresh()
+    onStatusChanged: if (status === PageStatus.Active) refresh()
+
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: col.height + Theme.paddingLarge
+
+        PullDownMenu {
+            MenuItem {
+                text: backupPage._zh ? "刷新列表" : "Refresh"
+                enabled: !backupPage.busy
+                onClicked: backupPage.refresh()
+            }
+        }
+
+        Column {
+            id: col
+            width: parent.width
+            spacing: Theme.paddingMedium
+
+            PageHeader {
+                title: backupPage._zh ? "备份" : "Backup"
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                color: Theme.highlightColor
+                font.pixelSize: Theme.fontSizeSmall
+                text: backupPage._zh
+                    ? "将旗鱼个人配置、应用数据、联系人及用户文档打包为本地压缩备份（.tar.gz），随时可一键恢复。"
+                    : "Create a local archive (.tar.gz) of your Sailfish configuration, app data, and personal files."
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                enabled: !backupPage.busy
+                text: backupPage.busy
+                    ? (backupPage._zh ? "正在处理…" : "Working…")
+                    : (backupPage._zh ? "立即备份" : "Back up now")
+                onClicked: backupPage.createBackup()
+            }
+
+            BusyIndicator {
+                anchors.horizontalCenter: parent.horizontalCenter
+                size: BusyIndicatorSize.Medium
+                running: backupPage.busy
+                visible: backupPage.busy
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                visible: backupPage.statusText.length > 0
+                wrapMode: Text.Wrap
+                color: Theme.secondaryHighlightColor
+                font.pixelSize: Theme.fontSizeExtraSmall
+                text: backupPage.statusText
+            }
+
+            DetailItem {
+                label: backupPage._zh ? "备份位置" : "Backup folder"
+                value: backupPage.backupDir.length > 0 ? backupPage.backupDir : "—"
+            }
+
+            DetailItem {
+                label: backupPage._zh ? "历史备份占用" : "Backup storage"
+                value: backupModel.count > 0
+                    ? (backupModel.count + (backupPage._zh ? " 份 · " : " files · ") + backupPage.fmt(backupPage.totalBytes))
+                    : (backupPage._zh ? "暂无备份" : "None")
+            }
+
+            SectionHeader {
+                text: backupPage._zh ? "本地备份记录（长按恢复或删除）" : "Local backups (press & hold to restore/delete)"
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                visible: backupModel.count === 0
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeSmall
+                text: backupPage._zh ? "尚未创建本地备份，点击上方「立即备份」即可生成。" : "No backups yet."
+            }
+
+            Repeater {
+                model: backupModel
+                delegate: ListItem {
+                    width: parent.width
+                    contentHeight: Theme.itemSizeMedium
+                    enabled: !backupPage.busy
+                    menu: ContextMenu {
+                        MenuItem {
+                            text: backupPage._zh ? "恢复此备份" : "Restore backup"
+                            onClicked: backupPage.restoreBackup(model.fileName)
+                        }
+                        MenuItem {
+                            text: backupPage._zh ? "删除备份" : "Delete backup"
+                            onClicked: backupPage.deleteBackup(model.fileName)
+                        }
+                    }
+                    onClicked: openMenu()
+                    Column {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        anchors.verticalCenter: parent.verticalCenter
+                        Label {
+                            width: parent.width
+                            text: model.fileName
+                            color: highlighted ? Theme.highlightColor : Theme.primaryColor
+                            truncationMode: TruncationMode.Fade
+                        }
+                        Label {
+                            width: parent.width
+                            text: model.fileDate + "  ·  " + backupPage.fmt(model.fileSize)
+                            color: Theme.secondaryColor
+                            font.pixelSize: Theme.fontSizeExtraSmall
+                        }
+                    }
+                }
+            }
+        }
+        VerticalScrollDecorator {}
+    }
+}
+)qml";
+        if (bf.open(QIODevice::WriteOnly | QIODevice::Truncate)) bf.write(backupQml);
+    }
+    // Wire Settings -> Utilities to real Android-sandbox maintenance actions instead of failing systemd1 calls.
+    if (QFileInfo("usr/share/sailfish-utilities/MainPage.qml").isFile()) {
+        QFile uf("usr/share/sailfish-utilities/MainPage.qml");
+        const QByteArray utilQml = R"qml(import QtQuick 2.6
+import Sailfish.Silica 1.0
+import Nemo.DBus 2.0
+
+Page {
+    id: utilPage
+
+    property bool busy: false
+    property string hint: ""
+    readonly property bool _zh: Qt.locale().name.indexOf("zh") === 0
+
+    DBusInterface {
+        id: hostUtil
+        service: "org.sailfishos.NativeQuick"
+        path: "/apps"
+        iface: "org.sailfishos.NativeQuick"
+    }
+
+    function fmt(bytes) {
+        if (bytes >= 1000000000) return (bytes / 1000000000).toFixed(2) + " GB"
+        if (bytes >= 1000000) return (bytes / 1000000).toFixed(1) + " MB"
+        if (bytes >= 1000) return (bytes / 1000).toFixed(0) + " KB"
+        return Math.round(bytes) + " B"
+    }
+
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: col.height + Theme.paddingLarge
+
+        Column {
+            id: col
+            width: parent.width
+            spacing: Theme.paddingMedium
+
+            PageHeader {
+                title: utilPage._zh ? "实用工具" : "Utilities"
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                visible: utilPage.hint.length > 0
+                wrapMode: Text.Wrap
+                color: Theme.highlightColor
+                font.pixelSize: Theme.fontSizeSmall
+                text: utilPage.hint
+            }
+
+            SectionHeader { text: utilPage._zh ? "虚拟键盘" : "Keyboard" }
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeExtraSmall
+                text: utilPage._zh ? "若输入法（含墨羽拼音等插件）无响应、候选异常或无法弹出，可立即重启键盘服务。"
+                                   : "Restart the Maliit keyboard service if input stops responding."
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                enabled: !utilPage.busy
+                text: utilPage._zh ? "重启键盘服务" : "Restart keyboard"
+                onClicked: {
+                    utilPage.busy = true
+                    hostUtil.typedCall("RestartKeyboard", [], function() {
+                        utilPage.busy = false
+                        utilPage.hint = utilPage._zh ? "已重启虚拟键盘服务。" : "Keyboard service restarted."
+                    }, function() { utilPage.busy = false })
+                }
+            }
+
+            SectionHeader { text: utilPage._zh ? "下载与临时缓存" : "Package & temporary cache" }
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeExtraSmall
+                text: utilPage._zh ? "清理商店下载缓存与历史临时目录（保留当前会话及 GPU 着色器缓存）。"
+                                   : "Clear temporary and download caches while preserving the active session and GPU shader cache."
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                enabled: !utilPage.busy
+                text: utilPage._zh ? "清理缓存" : "Clean cache"
+                onClicked: {
+                    utilPage.busy = true
+                    hostUtil.typedCall("CleanCache", [], function(res) {
+                        utilPage.busy = false
+                        var freed = res ? Number(res.freedBytes || 0) : 0
+                        utilPage.hint = (utilPage._zh ? "缓存已清理，释放 " : "Cache cleaned, freed ") + utilPage.fmt(freed)
+                    }, function() { utilPage.busy = false })
+                }
+            }
+
+            SectionHeader { text: utilPage._zh ? "网络与无线连接" : "Connectivity" }
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeExtraSmall
+                text: utilPage._zh ? "WLAN、移动数据与蓝牙由 Android 系统统一托管，可快速跳转宿主面板排查连接。"
+                                   : "WLAN, cellular, and Bluetooth are managed by Android."
+            }
+            ButtonLayout {
+                Button {
+                    text: utilPage._zh ? "Android 网络面板" : "Android Internet"
+                    onClicked: hostUtil.call("Internet", [])
+                }
+                Button {
+                    text: utilPage._zh ? "Android 蓝牙设置" : "Android Bluetooth"
+                    onClicked: hostUtil.call("ManageBluetooth", [])
+                }
+            }
+        }
+        VerticalScrollDecorator {}
+    }
+}
+)qml";
+        if (uf.open(QIODevice::WriteOnly | QIODevice::Truncate)) uf.write(utilQml);
+    }
+    // Adapt Settings -> Reset device for Android sandbox (no com.nokia.dsme factory reset).
+    if (QFileInfo("usr/share/jolla-settings/pages/reset/reset.qml").isFile()) {
+        QFile rf("usr/share/jolla-settings/pages/reset/reset.qml");
+        const QByteArray resetQml = R"qml(import QtQuick 2.6
+import Sailfish.Silica 1.0
+import Nemo.DBus 2.0
+
+Page {
+    id: resetPage
+    property string statusText: ""
+    readonly property bool _zh: Qt.locale().name.indexOf("zh") === 0
+
+    DBusInterface {
+        id: hostReset
+        service: "org.sailfishos.NativeQuick"
+        path: "/apps"
+        iface: "org.sailfishos.NativeQuick"
+    }
+
+    RemorsePopup { id: remorse }
+
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: col.height + Theme.paddingLarge
+
+        Column {
+            id: col
+            width: parent.width
+            spacing: Theme.paddingLarge
+
+            PageHeader { title: qsTrId("settings_reset-he-reset") }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                color: Theme.highlightColor
+                font.pixelSize: Theme.fontSizeSmall
+                text: resetPage._zh
+                    ? "在 Android 沙箱中可安全重置旗鱼桌面布局、氛围、语言与界面偏好设置（不会删除照片、备份及已安装应用）。如需彻底恢复出厂，请在 Android「应用信息 → 存储」中清除应用数据。"
+                    : "Reset Sailfish UI preferences (dconf, launcher order, locale) without removing backups or photos. For a full wipe, clear app storage in Android Settings."
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: resetPage._zh ? "重置旗鱼界面与偏好设置" : "Reset Sailfish UI preferences"
+                onClicked: {
+                    remorse.execute(resetPage._zh ? "即将重置旗鱼界面偏好" : "Resetting Sailfish preferences", function() {
+                        hostReset.typedCall("ResetUserConfig", [], function() {
+                            resetPage.statusText = resetPage._zh
+                                ? "已重置旗鱼偏好设置，重新启动凤尾鱼后生效。"
+                                : "Preferences reset. Restart Sailfish to apply."
+                        })
+                    })
+                }
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                visible: resetPage.statusText.length > 0
+                wrapMode: Text.Wrap
+                color: Theme.secondaryHighlightColor
+                font.pixelSize: Theme.fontSizeSmall
+                text: resetPage.statusText
+            }
+        }
+        VerticalScrollDecorator {}
+    }
+}
+)qml";
+        if (rf.open(QIODevice::WriteOnly | QIODevice::Truncate)) rf.write(resetQml);
+    }
+    // Adapt Settings -> Users for single-user Android sandbox (no sailfish-usermanagerd).
+    if (QFileInfo("usr/share/jolla-settings/pages/users/users.qml").isFile()) {
+        QFile uf("usr/share/jolla-settings/pages/users/users.qml");
+        const QByteArray usersQml = R"qml(import QtQuick 2.6
+import Sailfish.Silica 1.0
+
+Page {
+    id: usersPage
+    readonly property bool _zh: Qt.locale().name.indexOf("zh") === 0
+
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: col.height + Theme.paddingLarge
+
+        Column {
+            id: col
+            width: parent.width
+            spacing: Theme.paddingMedium
+
+            PageHeader {
+                title: usersPage._zh ? "用户" : "Users"
+            }
+
+            SectionHeader {
+                text: usersPage._zh ? "当前账户" : "Current user"
+            }
+
+            DetailItem {
+                label: usersPage._zh ? "用户名" : "Username"
+                value: "defaultuser"
+            }
+
+            DetailItem {
+                label: usersPage._zh ? "角色" : "Role"
+                value: usersPage._zh ? "设备所有者（沙箱管理员）" : "Device owner (sandbox admin)"
+            }
+
+            DetailItem {
+                label: usersPage._zh ? "主目录" : "Home directory"
+                value: "/home/defaultuser"
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeExtraSmall
+                text: usersPage._zh
+                    ? "凤尾鱼运行在当前 Android 用户的独立应用沙箱中，默认使用单用户模式。如需多用户隔离，请在 Android 系统多用户或应用双开空间中独立运行。"
+                    : "Sailfish runs inside your Android user sandbox in single-user mode. Use Android multiple users for separate profiles."
+            }
+        }
+        VerticalScrollDecorator {}
+    }
+}
+)qml";
+        if (uf.open(QIODevice::WriteOnly | QIODevice::Truncate)) uf.write(usersQml);
+    }
+    // Add host display note in Settings -> Display and fill missing Chinese labels on Settings entries.
+    if (QFileInfo("usr/share/jolla-settings/pages/display/display.qml").isFile()) {
+        QFile df("usr/share/jolla-settings/pages/display/display.qml");
+        if (df.open(QIODevice::ReadOnly)) {
+            QByteArray b = df.readAll();
+            df.close();
+            const QByteArray anchor = "title: qsTrId(\"settings_display-he-display\")\n            }";
+            if (b.contains(anchor)) {
+                b.replace(anchor, anchor + R"qml(
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeExtraSmall
+                text: Qt.locale().name.indexOf("zh") === 0
+                    ? "屏幕亮度、息屏超时与高刷新率由 Android 系统和「凤尾鱼显示设置」统一控制。"
+                    : "Display brightness, timeout, and refresh rate are managed by Android."
+            })qml");
+                if (df.open(QIODevice::WriteOnly | QIODevice::Truncate)) df.write(b);
+            }
+        }
+    }
+    if (qgetenv("LANG").startsWith("zh")) {
+        auto patchEntryTitle = [](const QString &path, const QByteArray &fromTitle, const QByteArray &toTitle, const QByteArray &trIdLine) {
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly)) return;
+            QByteArray b = f.readAll();
+            f.close();
+            bool changed = false;
+            if (b.contains(fromTitle)) { b.replace(fromTitle, toTitle); changed = true; }
+            if (!trIdLine.isEmpty() && b.contains(trIdLine)) { b.replace(trIdLine, ""); changed = true; }
+            if (changed && f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(b);
+        };
+        patchEntryTitle("usr/share/jolla-settings/entries/emergency.json",
+                        "\"title\": \"Emergency\"", "\"title\": \"紧急警报\"",
+                        "        \"translation_id\": \"settings_system-emergency\",\n");
+        patchEntryTitle("usr/share/jolla-settings/entries/crash-reporter.json",
+                        "\"title\": \"Crash reporter\"", "\"title\": \"崩溃报告\"",
+                        "        \"translation_id\": \"settings_crash-reporter\",\n");
+    }
     // Persist system language inside the Android sandbox instead of blocking on a dsme device reboot.
     const QString langPage = "usr/share/jolla-settings/pages/language/language.qml";
     replace(langPage, "import QtQuick 2.0", "import QtQuick 2.0\nimport Nemo.DBus 2.0");

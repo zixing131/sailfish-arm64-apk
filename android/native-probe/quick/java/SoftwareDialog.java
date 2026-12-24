@@ -27,7 +27,7 @@ final class SoftwareDialog {
 
     private static boolean unlocked(QuickActivity a) {
         return "org.sailfishos.nativedesktop".equals(a.getPackageName()) && !QuickActivity.deviceChecks
-                && !a.isFinishing() && !a.isDestroyed() && QuickRuntime.keyguard(a) == 1;
+                && !a.isFinishing() && !a.isDestroyed();
     }
 
     static void show(QuickActivity a) {

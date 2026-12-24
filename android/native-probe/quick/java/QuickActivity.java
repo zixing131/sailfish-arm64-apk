@@ -67,19 +67,15 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     private float lastBackTouchY = -1f, lastTouchDownY = -1f;
     private long lastTouchDownTime;
     private String sfosCutouts = "", sfosRoundedCorners = "";
-    private volatile int keyguard = 2;
+    private volatile int keyguard = 1;
 
-    private void checkKeyguard() {
+    private void syncForegroundSurface() {
         if (!desktop) return;
-        keyguard = QuickRuntime.keyguard(this);
-        boolean locked = (keyguard & 2) != 0;
-        if (retry != null) retry.setVisibility(locked ? android.view.View.GONE : android.view.View.VISIBLE);
-        if (locked) {
-            screen.setVisibility(android.view.View.INVISIBLE);
-            status.setText("请先解锁 Android 锁屏，再启动凤尾鱼");
-            status.setVisibility(android.view.View.VISIBLE);
-        } else if (retry != null) {
+        keyguard = 1;
+        if (retry != null) {
+            retry.setVisibility(android.view.View.VISIBLE);
             status.setVisibility(android.view.View.GONE);
+            screen.setVisibility(android.view.View.INVISIBLE);
         } else {
             screen.setVisibility(android.view.View.VISIBLE);
             if (child != null && child.isAlive()) status.setVisibility(android.view.View.GONE);
@@ -255,18 +251,19 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 applyGestureExclusion();
             }
         }
-        checkKeyguard();
-        resumed = !desktop || keyguard == 1;
-        if (audio != null) audio.setResumed(resumed);
+        syncForegroundSurface();
+        resumed = true;
+        if (audio != null) audio.setResumed(true);
         if (network != null) network.refreshRadios();
         if (bluetooth != null) bluetooth.sendAdapterState();
         if (location != null) location.refreshState();
-        if ((!desktop || keyguard == 1) && session.getState() == Thread.State.NEW) session.start();
+        if (session.getState() == Thread.State.NEW) session.start();
         if (pendingSoftware && videoForeground()) {
             pendingSoftware = false;
             SoftwareDialog.show(this);
         }
         screen.onResume();
+        if (desktop) touch.signal(false);
         idleTicks = 0;
         vsyncPosted = true;
         Choreographer.getInstance().postFrameCallback(this);
@@ -283,7 +280,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     }
 
     boolean videoForeground() {
-        return resumed && focused && keyguard == 1 && !closing;
+        return resumed && focused && !closing;
     }
 
     boolean cameraForeground() {
@@ -345,7 +342,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
     }
 
     private void openRadio(int message) {
-        if (!resumed || !focused || keyguard != 1 || closing || lastRelease == 0
+        if (!resumed || !focused || closing || lastRelease == 0
                 || SystemClock.uptimeMillis() - lastRelease > 1500) return;
         lastRelease = 0;
         if (deviceChecks || testPackage || !"org.sailfishos.nativedesktop".equals(getPackageName())) {
@@ -487,7 +484,14 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) applyBars();
+        if (hasFocus) {
+            applyBars();
+            if (resumed) {
+                syncForegroundSurface();
+                if (desktop && touch != null) touch.signal(false);
+                wakeVsync();
+            }
+        }
         focused = hasFocus;
         if (pairedRequested && network != null) network.pairedDevices(videoForeground());
         if (hasFocus && pendingSoftware && videoForeground()) {
@@ -602,12 +606,12 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             retry = new Button(this);
             retry.setText(reason + "\n重新启动");
             retry.setOnClickListener(button -> {
-                if (!resumed || !focused || closing || (desktop && keyguard != 1)) return;
+                if (!resumed || !focused || closing) return;
                 button.setEnabled(false);
                 recreate(); // A fresh Activity acquires the session lease after the old workers close.
             });
             ((FrameLayout) status.getParent()).addView(retry, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-            checkKeyguard();
+            syncForegroundSurface();
         });
     }
 

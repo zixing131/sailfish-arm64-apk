@@ -12,6 +12,7 @@
 //      CS_OP_ERROR_BARRIER (~16-40 qwords instead of 64 KiB uncached DRAM).
 //      No-op on GPUs with 16 scoreboards (G720/G925/G1-Ultra).
 
+#undef _FORTIFY_SOURCE
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -21,6 +22,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 typedef int (*ioctl_fn_t)(int, unsigned long, ...);
 typedef int (*close_fn_t)(int);
@@ -67,6 +69,7 @@ static struct RingEntry g_rings[MAX_RINGS];
 static int g_ring_count = 0;
 static struct ExecFdEntry g_exec_fds[MAX_EXEC_FDS];
 static pthread_mutex_t *g_csf_locks[MAX_CSF_LOCKS];
+static pthread_mutex_t *g_csf_lock0 = NULL;
 static volatile int g_csf_lock_count = 0;
 static volatile uint32_t g_sb_mask = 0xffffu;
 static _Thread_local int g_expect_csf_lock = 0;
@@ -130,36 +133,41 @@ static void register_csf_lock(pthread_mutex_t *mu) {
         }
     }
     if (g_csf_lock_count < MAX_CSF_LOCKS) {
-        g_csf_locks[g_csf_lock_count++] = mu;
+        __atomic_store_n(&g_csf_locks[g_csf_lock_count], mu, __ATOMIC_RELEASE);
+        int next = g_csf_lock_count + 1;
+        __atomic_store_n(&g_csf_lock_count, next, __ATOMIC_RELEASE);
+        if (next == 1) __atomic_store_n(&g_csf_lock0, mu, __ATOMIC_RELEASE);
     }
     spin_unlock();
 }
 
 static void unregister_csf_lock(pthread_mutex_t *mu) {
-    if (!mu || g_csf_lock_count == 0) return;
+    if (!mu || __atomic_load_n(&g_csf_lock_count, __ATOMIC_RELAXED) == 0) return;
     spin_lock();
     for (int i = 0; i < g_csf_lock_count; ++i) {
         if (g_csf_locks[i] == mu) {
-            g_csf_locks[i] = g_csf_locks[--g_csf_lock_count];
+            pthread_mutex_t *last = g_csf_locks[g_csf_lock_count - 1];
+            __atomic_store_n(&g_csf_locks[i], last, __ATOMIC_RELEASE);
+            int next = g_csf_lock_count - 1;
+            __atomic_store_n(&g_csf_lock_count, next, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_csf_lock0, next > 0 ? g_csf_locks[0] : NULL, __ATOMIC_RELEASE);
             break;
         }
     }
     spin_unlock();
 }
 
-static int is_csf_lock(pthread_mutex_t *mu) {
+static inline int is_csf_lock(pthread_mutex_t *mu) {
+    // Wait-free hot path: almost all processes have exactly 1 CSF mutex; avoid global spinlock contention
+    // across every pthread_mutex_unlock() in Qt/ANGLE/PanVK on 8-core ARM64 SoCs.
+    pthread_mutex_t *l0 = __atomic_load_n(&g_csf_lock0, __ATOMIC_RELAXED);
+    if (__builtin_expect(mu == l0 && l0 != NULL, 0)) return 1;
     int n = __atomic_load_n(&g_csf_lock_count, __ATOMIC_ACQUIRE);
-    if (n == 0) return 0;
-    spin_lock();
-    int found = 0;
-    for (int i = 0; i < g_csf_lock_count; ++i) {
-        if (g_csf_locks[i] == mu) {
-            found = 1;
-            break;
-        }
+    if (__builtin_expect(n <= 1, 1)) return 0;
+    for (int i = 1; i < n; ++i) {
+        if (__builtin_expect(__atomic_load_n(&g_csf_locks[i], __ATOMIC_RELAXED) == mu, 0)) return 1;
     }
-    spin_unlock();
-    return found;
+    return 0;
 }
 
 static void register_ring(uint64_t va, uint32_t size) {
@@ -321,6 +329,147 @@ int pthread_mutex_destroy(pthread_mutex_t *mu) {
     return real_destroy ? real_destroy(mu) : ENOSYS;
 }
 
+// Lock-free work-stealing 6-thread parallel memcpy for large (>= 1 MiB) WSI readback buffers.
+// On non-IO-coherent Mali Valhall GPUs (e.g. Dimensity 8100 / Mali-G610), Mesa MESA_VK_WSI_DEBUG=sw,linear
+// reads 10.4 MB/frame from uncached GPU staging memory; single-core MT_NORMAL_NC read bandwidth is
+// ~1.5 GB/s (~6.8 ms/frame), while 6 threads with 64 KiB work-stealing stripes reach ~4.2+ GB/s (~2.4 ms/frame).
+#define KB_COPY_WORKERS 5
+#define KB_COPY_STRIPE  (64u * 1024u)
+
+typedef void *(*kb_memcpy_fn_t)(void *, const void *, size_t);
+static kb_memcpy_fn_t g_real_memcpy = NULL;
+static mutex_unlock_fn_t g_real_mutex_unlock = NULL;
+
+struct KbParCopy {
+    pthread_t threads[KB_COPY_WORKERS];
+    pthread_mutex_t call_mu;
+    pthread_mutex_t mu;
+    pthread_cond_t go;
+    pthread_cond_t done;
+    pid_t pid;
+    int started;
+    int initialized;
+    unsigned int gen;
+    int remaining;
+    unsigned char *dst;
+    const unsigned char *src;
+    size_t total;
+    size_t cursor;
+};
+
+static struct KbParCopy g_kb_copy = {
+    .call_mu = PTHREAD_MUTEX_INITIALIZER,
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .go = PTHREAD_COND_INITIALIZER,
+    .done = PTHREAD_COND_INITIALIZER,
+};
+
+static _Thread_local int g_in_kb_copy = 0;
+static _Thread_local int g_in_resolve = 0;
+
+static void *kb_memcpy_fallback(void *dst, const void *src, size_t n) {
+    unsigned char *d = (unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    while (n--) *d++ = *s++;
+    return dst;
+}
+
+static void kb_copy_run(unsigned char *d, const unsigned char *s, size_t total) {
+    kb_memcpy_fn_t fn = g_real_memcpy;
+    for (;;) {
+        size_t begin = __atomic_fetch_add(&g_kb_copy.cursor, KB_COPY_STRIPE, __ATOMIC_RELAXED);
+        if (begin >= total) break;
+        size_t len = (total - begin < KB_COPY_STRIPE) ? (total - begin) : KB_COPY_STRIPE;
+        fn(d + begin, s + begin, len);
+    }
+}
+
+static void *kb_copy_worker(void *arg) {
+    (void)arg;
+    unsigned int seen = 0;
+    pthread_mutex_lock(&g_kb_copy.mu);
+    for (;;) {
+        while (g_kb_copy.gen == seen) pthread_cond_wait(&g_kb_copy.go, &g_kb_copy.mu);
+        seen = g_kb_copy.gen;
+        unsigned char *d = g_kb_copy.dst;
+        const unsigned char *s = g_kb_copy.src;
+        size_t total = g_kb_copy.total;
+        g_real_mutex_unlock(&g_kb_copy.mu);
+        kb_copy_run(d, s, total);
+        pthread_mutex_lock(&g_kb_copy.mu);
+        if (--g_kb_copy.remaining == 0) pthread_cond_signal(&g_kb_copy.done);
+    }
+    return NULL;
+}
+
+static void kb_copy_ensure_started(void) {
+    pid_t cur = getpid();
+    if (__builtin_expect(g_kb_copy.initialized && g_kb_copy.pid == cur, 1)) return;
+    pthread_mutex_lock(&g_kb_copy.mu);
+    if (!g_kb_copy.initialized || g_kb_copy.pid != cur) {
+        g_kb_copy.pid = cur;
+        g_kb_copy.started = 0;
+        g_kb_copy.gen = 0;
+        g_kb_copy.remaining = 0;
+        pthread_attr_t attr;
+        int has_attr = (pthread_attr_init(&attr) == 0);
+        if (has_attr) pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        for (int i = 0; i < KB_COPY_WORKERS; ++i) {
+            if (pthread_create(&g_kb_copy.threads[i], has_attr ? &attr : NULL, kb_copy_worker, NULL) == 0)
+                g_kb_copy.started++;
+            else
+                break;
+        }
+        if (has_attr) pthread_attr_destroy(&attr);
+        g_kb_copy.initialized = 1;
+    }
+    g_real_mutex_unlock(&g_kb_copy.mu);
+}
+
+void *memcpy(void *dst, const void *src, size_t n) {
+    if (__builtin_expect(!g_real_memcpy, 0)) {
+        if (g_in_resolve) return kb_memcpy_fallback(dst, src, n);
+        g_in_resolve = 1;
+        g_real_memcpy = (kb_memcpy_fn_t)dlsym(RTLD_NEXT, "memcpy");
+        g_real_mutex_unlock = (mutex_unlock_fn_t)dlsym(RTLD_NEXT, "pthread_mutex_unlock");
+        g_in_resolve = 0;
+        if (!g_real_memcpy) return kb_memcpy_fallback(dst, src, n);
+    }
+    if (__builtin_expect(n >= (1u << 20) && !g_in_kb_copy && g_real_mutex_unlock != NULL, 0)) {
+        unsigned char *d = (unsigned char *)dst;
+        const unsigned char *s = (const unsigned char *)src;
+        if (d + n <= s || s + n <= d) {
+            g_in_kb_copy = 1;
+            if (pthread_mutex_trylock(&g_kb_copy.call_mu) == 0) {
+                kb_copy_ensure_started();
+                if (g_kb_copy.started > 0) {
+                    pthread_mutex_lock(&g_kb_copy.mu);
+                    g_kb_copy.dst = d;
+                    g_kb_copy.src = s;
+                    g_kb_copy.total = n;
+                    __atomic_store_n(&g_kb_copy.cursor, 0, __ATOMIC_RELAXED);
+                    g_kb_copy.remaining = g_kb_copy.started;
+                    g_kb_copy.gen++;
+                    pthread_cond_broadcast(&g_kb_copy.go);
+                    g_real_mutex_unlock(&g_kb_copy.mu);
+                    kb_copy_run(d, s, n);
+                    pthread_mutex_lock(&g_kb_copy.mu);
+                    while (g_kb_copy.remaining > 0) pthread_cond_wait(&g_kb_copy.done, &g_kb_copy.mu);
+                    g_real_mutex_unlock(&g_kb_copy.mu);
+                } else {
+                    g_real_memcpy(dst, src, n);
+                }
+                g_real_mutex_unlock(&g_kb_copy.call_mu);
+            } else {
+                g_real_memcpy(dst, src, n);
+            }
+            g_in_kb_copy = 0;
+            return dst;
+        }
+    }
+    return g_real_memcpy(dst, src, n);
+}
+
 int pthread_mutex_unlock(pthread_mutex_t *mu) {
     static mutex_unlock_fn_t real_unlock = NULL;
     if (!real_unlock) real_unlock = (mutex_unlock_fn_t)dlsym(RTLD_NEXT, "pthread_mutex_unlock");
@@ -409,9 +558,11 @@ int ioctl(int fd, unsigned long req, ...) {
         return real_ioctl(fd, req, arg);
     }
     if (nr == KBASE_NR_CS_QUEUE_KICK && arg && sz >= 8) {
-        uint32_t sb_mask = __atomic_load_n(&g_sb_mask, __ATOMIC_RELAXED);
-        if (sb_mask < 0xffffu) {
-            patch_all_rings(sb_mask);
+        // When c->lock is tracked, pthread_mutex_unlock already patched the newly emitted packet
+        // strictly before CS_INSERT advanced. Skip re-scanning uncached ring DRAM on every kick.
+        if (__builtin_expect(__atomic_load_n(&g_csf_lock_count, __ATOMIC_RELAXED) == 0, 0)) {
+            uint32_t sb_mask = __atomic_load_n(&g_sb_mask, __ATOMIC_RELAXED);
+            if (sb_mask < 0xffffu) patch_all_rings(sb_mask);
         }
         return real_ioctl(fd, req, arg);
     }

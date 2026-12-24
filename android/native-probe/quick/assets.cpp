@@ -1050,6 +1050,28 @@ const QMetaObject ExternalUrlHandler::staticMetaObject = {
       qt_meta_data_ExternalUrlHandler, ExternalUrlHandler::qt_static_metacall, nullptr, nullptr }
 };
 
+// Configure Qt 5.6's per-thread QUnifiedTimer for high-refresh (120/144 Hz) animations.
+// With QSG_FIXED_ANIMATION_STEP=1, QSGAnimationDriver stays in real wall-clock TimerMode on BOTH
+// the GUI thread and QSGRenderThread; QUnifiedTimer defaults to 16 ms (62.5 FPS) unless unlocked
+// once per thread (calling setTimingInterval repeatedly would restart QAnimationDriver every frame).
+static int sfosAnimIntervalMs() {
+    const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
+    const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 144000) : 120000;
+    return qBound(4, (1000000 / refreshMhz) - 2, 7);
+}
+
+static void configureThreadAnimTimer(bool create) {
+    if (auto *ut = QUnifiedTimer::instance(create)) {
+        static thread_local int appliedMs = -1;
+        const int targetMs = sfosAnimIntervalMs();
+        if (appliedMs != targetMs) {
+            ut->setTimingInterval(targetMs);
+            appliedMs = targetMs;
+        }
+        ut->setConsistentTiming(false);
+    }
+}
+
 // The platform supplies read-only desktop resources under the app's private session root.
 class Resources final : public QObject, public QAbstractFileEngineHandler {
     const PathMap paths;
@@ -1061,16 +1083,7 @@ public:
     explicit Resources(const PathMap &map) : paths(map), root(map.root) {
         // Request higher scheduling priority (best-effort) to favor big cores on big.LITTLE SoCs.
         setpriority(PRIO_PROCESS, 0, -4);
-        // Qt 5.6 defaults QUnifiedTimer to 16 ms (62.5 FPS). Unlock only for non-threaded loops;
-        // always keep real wall-clock timing (consistentTiming=false) so animations never slow down.
-        const int envRefresh = qgetenv("SFOS_REFRESH_MHZ").toInt();
-        const int refreshMhz = envRefresh >= 60000 ? qMin(envRefresh, 144000) : 120000;
-        const int animIntervalMs = qBound(4, (1000000 / refreshMhz) - 1, 8);
-        if (auto *ut = QUnifiedTimer::instance(true)) {
-            if (qgetenv("QSG_RENDER_LOOP") != "threaded")
-                ut->setTimingInterval(animIntervalMs);
-            ut->setConsistentTiming(false);
-        }
+        configureThreadAnimTimer(true);
         if (qgetenv("WAYLAND_DISPLAY") != "sfos-desktop") {
             compositorMode = true;
             qApp->installEventFilter(this);
@@ -1189,24 +1202,22 @@ public:
             new DirectScanoutController(window, fpsOverlay);
             // QSGAnimationDriver sets consistentTiming=true when QSG_FIXED_ANIMATION_STEP=1 on BOTH
             // the GUI thread and QSGRenderThread (and whenever a new window/render thread starts).
-            // Clear it on both threads so QUnifiedTimer always advances by real wall-clock time.
+            // Unlock timingInterval once per thread and keep real wall-clock timing on both threads.
             auto enforceWallClock = [window] {
-                if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
-                QTimer::singleShot(0, window, [] {
-                    if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
-                });
+                configureThreadAnimTimer(false);
+                QTimer::singleShot(0, window, [] { configureThreadAnimTimer(false); });
                 connect(window, &QQuickWindow::afterAnimating, window, [] {
-                    if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+                    configureThreadAnimTimer(false);
                 }, Qt::DirectConnection);
                 connect(window, &QQuickWindow::sceneGraphInitialized, window, [] {
-                    if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+                    configureThreadAnimTimer(true);
                 }, Qt::DirectConnection);
                 connect(window, &QQuickWindow::beforeSynchronizing, window, [] {
-                    if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+                    configureThreadAnimTimer(false);
                 }, Qt::DirectConnection);
             };
             enforceWallClock();
-            fprintf(stderr, "SFOS_COMPOSITOR_PIPELINE=threaded-120 refresh=%d\n", refreshMhz);
+            fprintf(stderr, "SFOS_COMPOSITOR_PIPELINE=threaded-120 refresh=%d anim_ms=%d\n", refreshMhz, sfosAnimIntervalMs());
             return false;
         }
         auto *iface = QGuiApplication::platformNativeInterface();
@@ -1216,18 +1227,16 @@ public:
         // Sailfish Silica apps render transparent over Lipstick's Ambience ApplicationBackground/CoverBackground.
         if (browser || window->color() == QColor(Qt::white)) window->setColor(Qt::transparent);
         new FramerateOverlay(window, false);
-        if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
-        QTimer::singleShot(0, window, [] {
-            if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
-        });
+        configureThreadAnimTimer(false);
+        QTimer::singleShot(0, window, [] { configureThreadAnimTimer(false); });
         connect(window, &QQuickWindow::afterAnimating, window, [] {
-            if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+            configureThreadAnimTimer(false);
         }, Qt::DirectConnection);
         connect(window, &QQuickWindow::sceneGraphInitialized, window, [] {
-            if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+            configureThreadAnimTimer(true);
         }, Qt::DirectConnection);
         connect(window, &QQuickWindow::beforeSynchronizing, window, [] {
-            if (auto *ut = QUnifiedTimer::instance(false)) ut->setConsistentTiming(false);
+            configureThreadAnimTimer(false);
         }, Qt::DirectConnection);
         connect(window, &QQuickWindow::frameSwapped, window, [display] {
             int n = wl_display_flush(display);

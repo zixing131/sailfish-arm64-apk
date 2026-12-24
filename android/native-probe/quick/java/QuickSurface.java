@@ -159,18 +159,18 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
         if (hz >= 60f) targetRefreshHz = hz;
     }
 
-    /** Boost immediately on touch/scroll/fling, then release back to OS dynamic VRR when idle. */
+    /** Boost immediately on touch/scroll/fling, then release back to OS dynamic VRR when truly idle. */
     void onTouchActivity(boolean active) {
         touchActive = active;
         long now = SystemClock.uptimeMillis();
         if (active) {
-            boostUntilMs = now + 2000L;
+            boostUntilMs = now + 3500L;
             removeCallbacks(releaseHighRateTask);
             if (!highRateApplied) applySurfaceFrameRate(true);
         } else {
-            boostUntilMs = Math.max(boostUntilMs, now + 2000L);
+            boostUntilMs = Math.max(boostUntilMs, now + 3500L);
             removeCallbacks(releaseHighRateTask);
-            postDelayed(releaseHighRateTask, 2050L);
+            postDelayed(releaseHighRateTask, 3550L);
         }
     }
 
@@ -212,19 +212,21 @@ final class QuickSurface extends GLSurfaceView implements GLSurfaceView.Renderer
 
     private void noteFrameBurst() {
         long now = SystemClock.uptimeMillis();
-        if (frameBurstStartMs == 0 || now - frameBurstStartMs > 250L) {
+        if (frameBurstStartMs == 0 || now - frameBurstStartMs > 300L) {
             frameBurstStartMs = now;
             frameBurstCount = 1;
         } else {
             frameBurstCount++;
-            if (frameBurstCount == 6) {
-                long targetUntil = now + 1500L;
-                post(() -> {
-                    boostUntilMs = Math.max(boostUntilMs, targetUntil);
-                    if (!highRateApplied) applySurfaceFrameRate(true);
-                    removeCallbacks(releaseHighRateTask);
-                    postDelayed(releaseHighRateTask, 1550L);
-                });
+            if (frameBurstCount == 3) {
+                long targetUntil = now + 3500L;
+                boostUntilMs = Math.max(boostUntilMs, targetUntil);
+                if (!highRateApplied) {
+                    post(() -> {
+                        if (!highRateApplied) applySurfaceFrameRate(true);
+                        removeCallbacks(releaseHighRateTask);
+                        postDelayed(releaseHighRateTask, 3550L);
+                    });
+                }
             }
         }
     }

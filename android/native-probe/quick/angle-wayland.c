@@ -148,11 +148,11 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
         if (mhz < 60000LL) mhz = 120000LL;
         if (mhz > 144000LL) mhz = 144000LL;
         // Let wl_surface_frame + Android Choreographer own exact 120/144 Hz VSync pacing;
-        // clamp runaway clients slightly above display refresh (~128 Hz at 120 Hz) with
-        // 200 us sleep-slack margin so Android timer jitter never causes 120 -> 60 FPS misses
-        // while avoiding 160+ FPS wasted GPU power on flagship SoCs.
+        // clamp runaway clients slightly above display refresh (~136 Hz at 120 Hz) with
+        // generous sleep-slack margin so timer jitter never throttles 120 FPS animations
+        // while still capping runaway 200+ FPS power draw.
         long long target_us = 1000000000LL / mhz;
-        clamp_us = target_us > 2000 ? (target_us - 500) : target_us;
+        clamp_us = target_us > 2500 ? (target_us - 1000) : target_us;
     }
     if (!g_real_swap_buffers || !g_real_swap_buffers(d, s)) return EGL_FALSE;
     if (!reported) {

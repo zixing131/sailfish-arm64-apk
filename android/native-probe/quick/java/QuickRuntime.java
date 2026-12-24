@@ -43,12 +43,8 @@ final class QuickRuntime {
     private QuickRuntime() {}
 
     static int keyguard(Context context) {
-        var manager = context.getSystemService(KeyguardManager.class);
-        var user = context.getSystemService(UserManager.class);
-        boolean locked = (manager != null && (manager.isDeviceLocked() || manager.isKeyguardLocked()))
-                || (user != null && !user.isUserUnlocked());
-        // Do not require an Android lockscreen password/PIN; allow launching whenever the device is unlocked.
-        return locked ? 2 : 1;
+        // Android itself enforces device lockscreen access; never block the foreground Sailfish UI.
+        return 1;
     }
 
     static java.nio.file.Path assetCacheDir(Context context) {
@@ -647,6 +643,27 @@ final class QuickRuntime {
                         + "\ndeviceDesignation=ginkgo\nimg-arch=aarch64\nimg-type=fs\n";
             }
             Files.write(boardDir.resolve("99-android-host.ini"), boardIni.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var csdDir = Files.createDirectories(root.resolve("usr/share/csd/settings.d"));
+            String hwFeatures = "[features]\n"
+                    + "Feature_Display=1\n"
+                    + "Feature_TouchScreen=1\n"
+                    + "Feature_Battery=1\n"
+                    + "Feature_USBCharging=1\n"
+                    + "Feature_WLAN=1\n"
+                    + "Feature_Bluetooth=1\n"
+                    + "Feature_GPS=1\n"
+                    + "Feature_BackCamera=1\n"
+                    + "Feature_FrontCamera=1\n"
+                    + "Feature_Microphone1=1\n"
+                    + "Feature_Loudspeaker=1\n"
+                    + "Feature_AudioPlayback=1\n"
+                    + "Feature_VideoPlayback=1\n"
+                    + "Feature_Vibrator=1\n"
+                    + "Feature_DisplayBacklight=0\n"
+                    + "Feature_LightSensor=0\n"
+                    + "Feature_CellularVoice=0\n"
+                    + "Feature_CellularData=0\n";
+            Files.write(csdDir.resolve("99-android-hw-settings.ini"), hwFeatures.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             var defaultKeys = root.resolve("usr/share/libsailfishkeyprovider/storedkeys.ini");
             if (Files.isRegularFile(defaultKeys)) {
                 var keysDir = Files.createDirectories(homePath.resolve(".local/share/system/privileged/Keys"));
@@ -688,7 +705,7 @@ final class QuickRuntime {
                 env.put("XDG_SESSION_TYPE", "wayland");
                 // Lipstick and the outer compositor advertise wl_shm, not linux-dmabuf.
                 // MAILBOX allocates 4 swapchain images with zero FIFO wait so apps never block on buffer release.
-                env.put("MESA_VK_WSI_DEBUG", "sw");
+                env.put("MESA_VK_WSI_DEBUG", "panvk".equals(gpuCfg.driver) ? "sw,linear" : "sw");
                 env.put("MESA_VK_WSI_PRESENT_MODE", "mailbox");
                 if ("turnip".equals(gpuCfg.driver)) env.put("TU_DEBUG", "hiprio");
                 env.put("SFOS_GPU_DRIVER", gpuCfg.driver);

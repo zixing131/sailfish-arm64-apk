@@ -50,7 +50,7 @@ if [[ -f $kit/desktop.zip ]]; then
     "${cxx[@]}" -shared -Wl,-z,defs -pthread "$source_dir/contacts-ipc.cpp" "${cxa_compat[@]}" -o "$kit/lib/libsfoscontacts.so"
     "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -fPIC -shared -pthread -Wl,-z,max-page-size=16384 \
         "$source_dir/sfosfs.c" -ldl -o "$kit/lib/libsfosfs.so"
-    "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -fPIC -shared -pthread -Wl,-z,max-page-size=16384 \
+    "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -U_FORTIFY_SOURCE -Wall -Wextra -fPIC -shared -pthread -Wl,-z,max-page-size=16384 \
         "$source_dir/kbase_compat.c" -ldl -o "$kit/lib/libsfoskbase.so"
     "${CC:-aarch64-linux-gnu-gcc}" "${@:2}" -O2 -Wall -Wextra -fPIC -shared -Wl,-z,max-page-size=16384,-soname,libhybris-common.so.1 \
         "$source_dir/sfoshybris.c" -o "$kit/lib/libhybris-common.so.1"
