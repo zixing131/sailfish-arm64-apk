@@ -2475,6 +2475,122 @@ bool registerHotLocalApp(const QString &app, const QString &mode, const QString 
     return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(out) == out.size() && file.flush();
 }
 
+// Minimal session-bus org.freedesktop.systemd1 bridge so native Sailfish apps,
+// Utilities plugins and third-party input methods can restart maliit-server.service.
+class SystemdUserManager final : public QDBusVirtualObject {
+    quint32 nextJob = 0;
+
+    static QString escapeUnit(const QString &unit) {
+        QString out;
+        out.reserve(unit.size() * 2);
+        for (const char c : unit.toUtf8()) {
+            const uchar uc = uchar(c);
+            if ((uc >= 'a' && uc <= 'z') || (uc >= 'A' && uc <= 'Z') || (uc >= '0' && uc <= '9'))
+                out.append(QLatin1Char(c));
+            else
+                out.append(QStringLiteral("_%1").arg(uc, 2, 16, QLatin1Char('0')));
+        }
+        return out;
+    }
+
+    static bool isMaliitUnit(const QString &nameOrPath) {
+        const QString lower = nameOrPath.toLower();
+        return lower.contains("maliit") && (lower.contains("server") || lower.endsWith("maliit"));
+    }
+
+    QString emitCompletedJob(const QDBusConnection &bus, const QString &unitName) {
+        const quint32 id = ++nextJob;
+        const QString jobPath = QStringLiteral("/org/freedesktop/systemd1/job/%1").arg(id);
+        QTimer::singleShot(50, this, [bus, id, jobPath, unitName]() {
+            auto sig = QDBusMessage::createSignal(
+                QStringLiteral("/org/freedesktop/systemd1"),
+                QStringLiteral("org.freedesktop.systemd1.Manager"),
+                QStringLiteral("JobRemoved"));
+            sig << id << QVariant::fromValue(QDBusObjectPath(jobPath)) << unitName << QStringLiteral("done");
+            bus.send(sig);
+        });
+        return jobPath;
+    }
+
+public:
+    explicit SystemdUserManager(QObject *parent) : QDBusVirtualObject(parent) {}
+
+    QString introspect(const QString &path) const override {
+        if (path == "/org/freedesktop/systemd1") {
+            return QStringLiteral(
+                "<interface name=\"org.freedesktop.systemd1.Manager\">"
+                "<method name=\"StartUnit\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+                "<method name=\"StopUnit\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+                "<method name=\"RestartUnit\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+                "<method name=\"ReloadUnit\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+                "<method name=\"ReloadOrRestartUnit\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+                "<method name=\"GetUnit\"><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+                "<method name=\"LoadUnit\"><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+                "<signal name=\"JobRemoved\"><arg type=\"u\"/><arg type=\"o\"/><arg type=\"s\"/><arg type=\"s\"/></signal>"
+                "</interface>");
+        }
+        return QStringLiteral(
+            "<interface name=\"org.freedesktop.systemd1.Unit\">"
+            "<method name=\"Start\"><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+            "<method name=\"Stop\"><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+            "<method name=\"Restart\"><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+            "<method name=\"Reload\"><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+            "<method name=\"ReloadOrRestart\"><arg type=\"s\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+            "</interface>");
+    }
+
+    bool handleMessage(const QDBusMessage &message, const QDBusConnection &bus) override {
+        const QString path = message.path();
+        const QString iface = message.interface();
+        const QString method = message.member();
+
+        if (iface == "org.freedesktop.DBus.Properties") {
+            if (method == "Get" && message.signature() == "ss") {
+                const QString prop = message.arguments().at(1).toString();
+                QVariant val = (prop == "ActiveState") ? QVariant(QStringLiteral("active"))
+                             : (prop == "SubState") ? QVariant(QStringLiteral("running"))
+                             : (prop == "LoadState") ? QVariant(QStringLiteral("loaded"))
+                             : QVariant(QString());
+                return bus.send(message.createReply(QVariant::fromValue(QDBusVariant(val))));
+            }
+            if (method == "GetAll" && message.signature() == "s") {
+                QVariantMap props;
+                props.insert("ActiveState", QStringLiteral("active"));
+                props.insert("SubState", QStringLiteral("running"));
+                props.insert("LoadState", QStringLiteral("loaded"));
+                return bus.send(message.createReply(QVariant::fromValue(props)));
+            }
+            return false;
+        }
+
+        if (path == "/org/freedesktop/systemd1" && iface == "org.freedesktop.systemd1.Manager") {
+            if ((method == "GetUnit" || method == "LoadUnit") && message.signature() == "s") {
+                const QString unit = message.arguments().first().toString().trimmed();
+                const QString uPath = QStringLiteral("/org/freedesktop/systemd1/unit/") + escapeUnit(unit);
+                return bus.send(message.createReply(QVariant::fromValue(QDBusObjectPath(uPath))));
+            }
+            if ((method == "RestartUnit" || method == "StartUnit" || method == "ReloadUnit"
+                    || method == "ReloadOrRestartUnit" || method == "StopUnit") && message.signature() == "ss") {
+                const QString unit = message.arguments().first().toString().trimmed();
+                if (isMaliitUnit(unit) && method != "StopUnit") restartMaliitKeyboard();
+                const QString job = emitCompletedJob(bus, unit);
+                return bus.send(message.createReply(QVariant::fromValue(QDBusObjectPath(job))));
+            }
+        }
+
+        if (path.startsWith("/org/freedesktop/systemd1/unit/") && iface == "org.freedesktop.systemd1.Unit") {
+            if ((method == "Restart" || method == "Start" || method == "Reload"
+                    || method == "ReloadOrRestart" || method == "Stop") && message.signature() == "s") {
+                const QString unit = isMaliitUnit(path) ? QStringLiteral("maliit-server.service") : path.section('/', -1);
+                if (isMaliitUnit(path) && method != "Stop") restartMaliitKeyboard();
+                const QString job = emitCompletedJob(bus, unit);
+                return bus.send(message.createReply(QVariant::fromValue(QDBusObjectPath(job))));
+            }
+        }
+        return false;
+    }
+};
+
 static Session *g_activeSession = nullptr;
 
 static void appendPreload(QProcessEnvironment &env, const QString &libPath) {
@@ -2620,6 +2736,11 @@ Session::Session(QWindow *window) : QWaylandCompositor("sfos-0", ExtensionFlags(
         };
         launcher->initDevMode();
         if (!QDBusConnection::sessionBus().registerVirtualObject("/apps", launcher)) qFatal("Could not register launcher");
+        auto *systemdUser = new SystemdUserManager(&client);
+        if (!QDBusConnection::sessionBus().registerVirtualObject("/org/freedesktop/systemd1", systemdUser, QDBusConnection::SubPath)
+                || !QDBusConnection::sessionBus().registerService("org.freedesktop.systemd1")) {
+            fprintf(stderr, "SFOS_SYSTEMD_USER=unavailable\n");
+        }
 #endif
         // Android already paces the outer compositor and dispatches Wayland callbacks on each display tick.
         env.insert("vblank_mode", "0");
@@ -2666,7 +2787,9 @@ void Session::startKeyboard() {
     input.insert("WAYLAND_DISPLAY", "sfos-desktop");
     input.insert("QT_WAYLAND_HARDWARE_INTEGRATION", "wayland-egl");
     const auto dir = QDir::current();
-    const auto address = "unix:path=" + dir.absoluteFilePath("text-input");
+    const QString sockPath = dir.absoluteFilePath("text-input");
+    QFile::remove(sockPath);
+    const auto address = "unix:path=" + sockPath;
     // Run maliit-server on Turnip hardware GPU when available (libsfoscomp.so preserves alpha
     // on Turnip wl_shm buffers so the transparent region above the keyboard composites cleanly).
     if (input.value("SFOS_GPU") == "1") {
@@ -2697,13 +2820,14 @@ void Session::restartKeyboard() {
     QObject::disconnect(&keyboard, nullptr, nullptr, nullptr);
     if (keyboard.state() != QProcess::NotRunning) {
         keyboard.terminate();
-        if (!keyboard.waitForFinished(500)) {
+        if (!keyboard.waitForFinished(800)) {
             keyboard.kill();
-            keyboard.waitForFinished(300);
+            keyboard.waitForFinished(400);
         }
     }
+    QFile::remove(QDir::current().absoluteFilePath("text-input"));
     startKeyboard();
-    fprintf(stderr, "SFOS_MALIIT=restarted\n");
+    fprintf(stderr, "SFOS_MALIIT=restarted pid=%lld\n", (long long)keyboard.processId());
 }
 
 void Session::launch(QProcess &process, const QString &binary) {

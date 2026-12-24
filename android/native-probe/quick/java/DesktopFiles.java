@@ -327,6 +327,31 @@ final class DesktopFiles {
         }
     }
 
+    static void syncMaliitHandlerLinks(Path root) {
+        if (java.io.File.separatorChar != '/') return;
+        Path jollaDir = root.resolve("usr/share/maliit/plugins/com/jolla");
+        Path layoutsDir = jollaDir.resolve("layouts");
+        Path handlersDir = jollaDir.resolve("handlers");
+        if (!Files.isDirectory(layoutsDir)) return;
+        try (var files = Files.list(layoutsDir)) {
+            for (Path conf : files.collect(java.util.stream.Collectors.toList())) {
+                if (!conf.getFileName().toString().endsWith(".conf")) continue;
+                for (String raw : Files.readAllLines(conf, StandardCharsets.UTF_8)) {
+                    String line = raw.trim();
+                    if (!line.startsWith("handler=")) continue;
+                    String h = line.substring(8).trim();
+                    if (h.isEmpty() || h.contains("/") || h.contains("..")) continue;
+                    Path hDst = handlersDir.resolve(h);
+                    if (Files.exists(hDst, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                    if (Files.exists(jollaDir.resolve(h))) {
+                        ensureRealDir(root, handlersDir);
+                        Files.createSymbolicLink(hDst, java.nio.file.Paths.get("../" + h));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     static void bindLibraryPackages(Path root, Path localAppsDir) throws IOException {
         if (!Files.isDirectory(localAppsDir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
         int libCount = 0;
@@ -413,6 +438,7 @@ final class DesktopFiles {
                 }
             }
         }
+        syncMaliitHandlerLinks(root);
         if (libCount > 0) android.util.Log.i(QuickActivity.TAG, "SFOS_SHARED_LIBS=" + libCount);
     }
 
@@ -531,6 +557,11 @@ final class DesktopFiles {
                             Files.deleteIfExists(libDst);
                             if (java.io.File.separatorChar == '/') Files.createSymbolicLink(libDst, src);
                             else Files.copy(src, libDst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                            Path top = root.resolve(fname);
+                            if (!Files.exists(top, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                    && java.io.File.separatorChar == '/') {
+                                Files.createSymbolicLink(top, src);
+                            }
                         }
                     }
                 }
@@ -619,6 +650,7 @@ final class DesktopFiles {
         if (java.io.File.separatorChar == '/') Files.createSymbolicLink(binary, executable);
         else Files.copy(executable, binary, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
 
+        syncMaliitHandlerLinks(root);
         Path tsv = root.resolve("usr/share/sailfish-native/applications.tsv");
         var lines = Files.isRegularFile(tsv) ? new java.util.ArrayList<>(Files.readAllLines(tsv, StandardCharsets.US_ASCII))
                 : new java.util.ArrayList<String>();

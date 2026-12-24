@@ -249,7 +249,7 @@ bool SessionBus::start() {
             "<allow own=\"org.nemomobile.voicecall\"/><allow own=\"com.jolla.voicecall.ui\"/><allow own=\"org.sailfishos.Messages\"/>"
             "<allow own=\"com.nokia.time\"/><allow own=\"com.nokia.voland\"/><allow own=\"com.nokia.profiled\"/><allow own=\"com.jolla.ambienced\"/>"
             "<allow own=\"org.freedesktop.Tracker3.Miner.Files\"/><allow own=\"com.jolla.contacts.ui\"/>"
-            "<allow own=\"org.maliit.server\"/><allow own=\"com.jolla.keyboard\"/>"
+            "<allow own=\"org.maliit.server\"/><allow own=\"com.jolla.keyboard\"/><allow own=\"org.freedesktop.systemd1\"/>"
             "<allow own_prefix=\"com.nokia.commhistory\"/><allow own_prefix=\"org.nemomobile.contacts.sqlite\"/>"
             "<allow own=\"com.jolla.PinQuery\"/><allow own=\"com.jolla.lipstick\"/><allow own=\"com.nokia.mce\"/>"
             "<allow own=\"org.sailfishos.lipstick\"/><allow own=\"org.nemomobile.lipstick.screenlock\"/>"

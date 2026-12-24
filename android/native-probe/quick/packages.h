@@ -603,46 +603,60 @@ class InstalledApps final : public QDBusVirtualObject {
     }
 
     // Load apps + jolla + all enabled custom repos (+ optional store) before resolving transitive RPM Requires.
+    // Never abort loading custom repos (e.g. Sailfish Club) when overseas releases.jolla.com is unreachable.
     void ensureReposLoaded(bool includeStore, bool force, std::function<void(bool, QString)> done) {
-        auto loadStore = [this, includeStore, force, done]() {
+        auto anyOk = std::make_shared<bool>(appsLoaded || jollaLoaded || !customReposLoaded.isEmpty());
+        auto lastErr = std::make_shared<QString>();
+        auto loadStore = [this, includeStore, force, anyOk, lastErr, done]() {
             if (includeStore && (force || !storeLoaded)) {
-                fetchRepo("store", storeBase, storeQuery, true, force, [done](bool, const QString &) {
-                    done(true, {});
+                fetchRepo("store", storeBase, storeQuery, true, force, [anyOk, lastErr, done](bool sOk, const QString &sErr) {
+                    if (sOk) *anyOk = true;
+                    else if (!sErr.isEmpty() && lastErr->isEmpty()) *lastErr = sErr;
+                    done(*anyOk, *anyOk ? QString() : *lastErr);
                 });
             } else {
-                done(true, {});
+                done(*anyOk, *anyOk ? QString() : *lastErr);
             }
         };
-        auto loadCustoms = [this, force, loadStore]() {
+        auto loadCustoms = [this, force, anyOk, lastErr, loadStore]() {
             const auto customs = listCustomRepos();
             QList<QPair<QString, QString>> pending;
             for (auto it = customs.cbegin(); it != customs.cend(); ++it) {
                 if (force || !customReposLoaded.contains(it.key()))
                     pending.append({it.key(), it.value()});
+                else
+                    *anyOk = true;
             }
             if (pending.isEmpty()) { loadStore(); return; }
             auto idx = std::make_shared<int>(0);
             auto nextCustom = std::make_shared<std::function<void()>>();
-            *nextCustom = [this, pending, idx, force, loadStore, nextCustom]() {
+            *nextCustom = [this, pending, idx, force, anyOk, lastErr, loadStore, nextCustom]() {
                 if (*idx >= pending.size()) { loadStore(); return; }
                 const auto entry = pending[*idx];
                 fetchRepo(entry.first, entry.second, QString(), false, force,
-                          [entry, idx, nextCustom](bool ok, const QString &err) {
-                    if (!ok) fprintf(stderr, "SFOS_PK_CUSTOM_REPO_ERR=%s %s\n", qPrintable(entry.first), qPrintable(err));
+                          [entry, idx, anyOk, lastErr, nextCustom](bool ok, const QString &err) {
+                    if (ok) *anyOk = true;
+                    else {
+                        fprintf(stderr, "SFOS_PK_CUSTOM_REPO_ERR=%s %s\n", qPrintable(entry.first), qPrintable(err));
+                        if (!err.isEmpty() && lastErr->isEmpty()) *lastErr = err;
+                    }
                     (*idx)++;
                     (*nextCustom)();
                 });
             };
             (*nextCustom)();
         };
-        auto loadJolla = [this, force, loadCustoms, done](bool appsOk, const QString &appsErr) {
-            if (!appsOk && !appsLoaded) { done(false, appsErr); return; }
+        auto loadJolla = [this, force, anyOk, lastErr, loadCustoms](bool appsOk, const QString &appsErr) {
+            if (appsOk) *anyOk = true;
+            else if (!appsErr.isEmpty() && lastErr->isEmpty()) *lastErr = appsErr;
             if (force || !jollaLoaded) {
-                fetchRepo("jolla", jollaBase, QString(), false, force, [this, loadCustoms, done](bool jOk, const QString &jErr) {
-                    if (!jOk && !jollaLoaded) { done(false, jErr); return; }
+                fetchRepo("jolla", jollaBase, QString(), false, force, [anyOk, lastErr, loadCustoms](bool jOk, const QString &jErr) {
+                    if (jOk) *anyOk = true;
+                    else if (!jErr.isEmpty() && lastErr->isEmpty()) *lastErr = jErr;
                     loadCustoms();
                 });
             } else {
+                *anyOk = true;
                 loadCustoms();
             }
         };
@@ -1394,16 +1408,24 @@ class InstalledApps final : public QDBusVirtualObject {
         if (rf.open(QIODevice::ReadOnly)) {
             while (!rf.atEnd()) {
                 const QString line = QString::fromLatin1(rf.readLine()).trimmed();
-                if (line.isEmpty() || line.startsWith(appId + "\t")) continue;
+                if (line.isEmpty()) continue;
+                const auto cols = line.split('\t');
+                if (cols.size() >= 2 && (cols[0] == appId || (!pkgName.isEmpty() && cols[1] == pkgName)))
+                    continue;
                 lines.append(line);
             }
             rf.close();
         }
         if (!removeOnly)
             lines.append(appId + "\t" + pkgName + "\t" + ver + "\t" + arch);
-        QFile wf(path);
-        if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        const QString tmpPath = path + ".tmp";
+        QFile wf(tmpPath);
+        if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             wf.write((lines.join("\n") + "\n").toLatin1());
+            wf.flush();
+            wf.close();
+            ::rename(tmpPath.toUtf8().constData(), path.toUtf8().constData());
+        }
     }
 
     static bool readRpmHeaderTags(const QByteArray &rpm, QString &pkg, QString &ver, QString &arch,
@@ -1509,14 +1531,22 @@ class InstalledApps final : public QDBusVirtualObject {
         if (mode.isEmpty() && bins.contains(mainPkg)) { mode = "elf"; execTarget = "usr/bin/" + mainPkg; }
         if (mode.isEmpty() && bins.size() == 1) { mode = "elf"; execTarget = "usr/bin/" + bins.first(); }
         if (mode.isEmpty()) {
-            const QString qml1 = "usr/share/" + appId + "/qml/" + appId + ".qml";
-            const QString qml2 = "usr/share/" + appId + "/qml/main.qml";
-            if (QFileInfo(stageRoot + "/" + qml1).isFile()) { mode = "qml"; execTarget = qml1; }
-            else if (QFileInfo(stageRoot + "/" + qml2).isFile()) { mode = "qml"; execTarget = qml2; }
-            else {
-                const QString qmlDir = stageRoot + "/usr/share/" + appId + "/qml";
+            const QStringList roots = (mainPkg == appId) ? QStringList{appId} : QStringList{appId, mainPkg};
+            for (const QString &baseId : roots) {
+                const QString qml1 = "usr/share/" + baseId + "/qml/" + baseId + ".qml";
+                const QString qml2 = "usr/share/" + baseId + "/qml/main.qml";
+                if (QFileInfo(stageRoot + "/" + qml1).isFile()) { mode = "qml"; execTarget = qml1; break; }
+                if (QFileInfo(stageRoot + "/" + qml2).isFile()) { mode = "qml"; execTarget = qml2; break; }
+                const QString qmlDir = stageRoot + "/usr/share/" + baseId + "/qml";
                 const auto qmls = QDir(qmlDir).entryList({"*.qml"}, QDir::Files);
-                if (!qmls.isEmpty()) { mode = "qml"; execTarget = "usr/share/" + appId + "/qml/" + qmls.first(); }
+                if (!qmls.isEmpty()) { mode = "qml"; execTarget = "usr/share/" + baseId + "/qml/" + qmls.first(); break; }
+            }
+        }
+        if (mode.isEmpty()) {
+            for (const QString &tok : execLine.split(QRegularExpression("\\s+"), QString::SkipEmptyParts)) {
+                if (tok.startsWith('-') || tok.startsWith('%')) continue;
+                const QString base = tok.contains('/') ? tok.mid(tok.lastIndexOf('/') + 1) : tok;
+                if (QFileInfo(stageRoot + "/usr/bin/" + base).isFile()) { mode = "elf"; execTarget = "usr/bin/" + base; break; }
             }
         }
         if (mode.isEmpty()) {
@@ -1654,6 +1684,62 @@ class InstalledApps final : public QDBusVirtualObject {
         return insertPos > 0 ? (out.left(insertPos) + header + out.mid(insertPos)) : (header + out);
     }
 
+    static void ensureRealDir(const QString &root, const QString &dir) {
+        const QString normRoot = QDir::cleanPath(root);
+        const QString normDir = QDir::cleanPath(dir);
+        if (!normDir.startsWith(normRoot + "/")) {
+            QDir().mkpath(normDir);
+            return;
+        }
+        QString cur = normRoot;
+        const QStringList parts = normDir.mid(normRoot.size() + 1).split('/', QString::SkipEmptyParts);
+        for (const QString &part : parts) {
+            cur += "/" + part;
+            struct stat st{};
+            if (::lstat(cur.toUtf8().constData(), &st) == 0) {
+                if (S_ISLNK(st.st_mode)) {
+                    const QString target = QFileInfo(cur).canonicalFilePath();
+                    ::unlink(cur.toUtf8().constData());
+                    QDir().mkdir(cur);
+                    if (!target.isEmpty() && QFileInfo(target).isDir()) {
+                        for (const auto &child : QDir(target).entryInfoList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot)) {
+                            const QString dst = cur + "/" + child.fileName();
+                            if (::lstat(dst.toUtf8().constData(), &st) != 0)
+                                ::symlink(child.absoluteFilePath().toUtf8().constData(), dst.toUtf8().constData());
+                        }
+                    }
+                }
+            } else {
+                QDir().mkdir(cur);
+            }
+        }
+    }
+
+    static void syncMaliitHandlerLinks(const QString &work) {
+        const QString jollaDir = work + "/usr/share/maliit/plugins/com/jolla";
+        const QString layoutsDir = jollaDir + "/layouts";
+        const QString handlersDir = jollaDir + "/handlers";
+        if (!QDir(layoutsDir).exists()) return;
+        for (const auto &fi : QDir(layoutsDir).entryInfoList({"*.conf"}, QDir::Files | QDir::Readable)) {
+            QFile f(fi.absoluteFilePath());
+            if (!f.open(QIODevice::ReadOnly)) continue;
+            while (!f.atEnd()) {
+                const QString line = QString::fromUtf8(f.readLine()).trimmed();
+                if (!line.startsWith("handler=")) continue;
+                const QString h = line.mid(8).trimmed();
+                if (h.isEmpty() || h.contains('/') || h.contains("..")) continue;
+                const QString hDst = handlersDir + "/" + h;
+                struct stat st{};
+                if (::lstat(hDst.toUtf8().constData(), &st) == 0) continue;
+                if (QFileInfo::exists(jollaDir + "/" + h)) {
+                    ensureRealDir(work, handlersDir);
+                    const QByteArray relTarget = ("../" + h).toUtf8();
+                    ::symlink(relTarget.constData(), hDst.toUtf8().constData());
+                }
+            }
+        }
+    }
+
     bool hotBindInstalledApp(const QString &appId, const QString &pkgName, const QString &ver, const QString &arch,
                              const QString &mode, const QString &execTarget, const QString &iconName,
                              const QString &appRoot, QString &err) {
@@ -1669,7 +1755,7 @@ class InstalledApps final : public QDBusVirtualObject {
                 const QString rel = QDir(appRoot).relativeFilePath(src);
                 if (rel.startsWith("usr/share/maliit/")) touchedKeyboard = true;
                 const QString dst = work + "/" + rel;
-                QDir().mkpath(QFileInfo(dst).absolutePath());
+                ensureRealDir(work, QFileInfo(dst).absolutePath());
                 const QString qmlBase = rel.endsWith(".qml")
                     ? (rel.startsWith("usr/share/" + appId + "/") ? qmlAppRoot
                        : rel.startsWith("usr/share/maliit/plugins/") ? (work + "/usr/share/maliit/plugins")
@@ -1707,12 +1793,17 @@ class InstalledApps final : public QDBusVirtualObject {
                     ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
                     // Harbour convention: expose private shared libs under usr/share/<app>/lib/*.so* in local-libs/<appId>.
                     if (rel.contains("/lib/") && QFileInfo(src).fileName().contains(".so")) {
+                        const QString fn = QFileInfo(src).fileName();
                         const QString appLibDir = work + "/local-libs/" + appId;
                         QDir().mkpath(appLibDir);
                         if (!QFileInfo(src).isSymLink()) ::chmod(src.toUtf8().constData(), 0755);
-                        const QString libDst = appLibDir + "/" + QFileInfo(src).fileName();
+                        const QString libDst = appLibDir + "/" + fn;
                         QFile::remove(libDst);
                         ::symlink(src.toUtf8().constData(), libDst.toUtf8().constData());
+                        if (!QFileInfo::exists(work + "/" + fn)) {
+                            QFile::remove(work + "/" + fn);
+                            ::symlink(src.toUtf8().constData(), (work + "/" + fn).toUtf8().constData());
+                        }
                     }
                 }
             }
@@ -1816,7 +1907,10 @@ class InstalledApps final : public QDBusVirtualObject {
         installedFiles[pkgName] = QStringList{"/usr/share/applications/" + appId + ".desktop"};
         updateApplicationsTsv(appId, pkgName, ver, arch, false);
         SessionBus::syncInstalledDbusServices(true);
-        if (touchedKeyboard) restartMaliitKeyboard();
+        if (touchedKeyboard) {
+            syncMaliitHandlerLinks(work);
+            restartMaliitKeyboard();
+        }
         fprintf(stderr, "SFOS_PK_INSTALLED=%s app=%s mode=%s\n", qPrintable(pkgName), qPrintable(appId), qPrintable(mode));
         return true;
     }
@@ -2006,7 +2100,7 @@ public:
                     }
                 }
                 if (!qmlBase.isEmpty()) {
-                    QDir().mkpath(QFileInfo(dst).absolutePath());
+                    ensureRealDir(work, QFileInfo(dst).absolutePath());
                     QFile f(src);
                     if (!f.open(QIODevice::ReadOnly)) continue;
                     const QString finalQml = relocateQmlText(work, dst, qmlBase, QString::fromUtf8(f.readAll()));
@@ -2015,7 +2109,7 @@ public:
                     if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) wf.write(finalQml.toUtf8());
                 } else {
                     if (QFileInfo::exists(dst)) continue;
-                    QDir().mkpath(QFileInfo(dst).absolutePath());
+                    ensureRealDir(work, QFileInfo(dst).absolutePath());
                     QFile::remove(dst);
                     ::symlink(src.toUtf8().constData(), dst.toUtf8().constData());
                 }
@@ -2027,7 +2121,10 @@ public:
             linkOptTree(srcOpt, work + "/opt");
         }
         SessionBus::syncInstalledDbusServices(true);
-        if (touchedKeyboard) restartMaliitKeyboard();
+        if (touchedKeyboard) {
+            syncMaliitHandlerLinks(work);
+            restartMaliitKeyboard();
+        }
     }
 
     void repairMissingLibs(const QString &appBinary, const QStringList &missingSonames, std::function<void()> onDone) {
@@ -2298,24 +2395,49 @@ public:
                 const QString repoId = msg.arguments().at(0).toString().trimmed();
                 const QString param = msg.arguments().at(1).toString().trimmed();
                 if (!bus.send(msg.createReply())) return false;
-                if (param == "remove" && validId(repoId))
+                if (param == "remove" && validId(repoId)) {
                     QFile::remove("etc/zypp/repos.d/" + repoId + ".repo");
+                    customReposLoaded.remove(repoId);
+                    QFile::remove(cacheDir() + "/" + repoId + "-index-v2.tsv");
+                }
                 fprintf(stderr, "SFOS_PK_REPO_DATA=%s param=%s\n", qPrintable(repoId), qPrintable(param));
-                if (param == "refresh-now" && repoId == "store") {
-                    storeLoaded = false;
-                    QFile::remove(cacheDir() + "/store-index-v2.tsv");
-                    fetchRepo("store", storeBase, storeQuery, true, true, [this, path](bool, const QString &) {
-                        finishTx(path, PK_EXIT_SUCCESS);
-                    });
-                    return true;
+                if (param == "refresh-now") {
+                    if (repoId == "store") {
+                        storeLoaded = false;
+                        QFile::remove(cacheDir() + "/store-index-v2.tsv");
+                        fetchRepo("store", storeBase, storeQuery, true, true, [this, path](bool, const QString &) {
+                            finishTx(path, PK_EXIT_SUCCESS);
+                        });
+                        return true;
+                    }
+                    const auto customs = listCustomRepos();
+                    if (customs.contains(repoId)) {
+                        customReposLoaded.remove(repoId);
+                        QFile::remove(cacheDir() + "/" + repoId + "-index-v2.tsv");
+                        fetchRepo(repoId, customs.value(repoId), QString(), false, true, [this, path](bool, const QString &) {
+                            finishTx(path, PK_EXIT_SUCCESS);
+                        });
+                        return true;
+                    }
                 }
                 finishTx(path, PK_EXIT_SUCCESS);
                 return true;
             }
             if (member == "InstallFiles" && msg.signature() == "tas") {
-                const QStringList filePaths = msg.arguments().at(1).toStringList();
+                const QStringList rawPaths = msg.arguments().at(1).toStringList();
                 if (!bus.send(msg.createReply())) return false;
-                if (filePaths.isEmpty()) { failTx(path, PK_ERR_INTERNAL, "Empty RPM file list"); return true; }
+                if (rawPaths.isEmpty()) { failTx(path, PK_ERR_INTERNAL, "Empty RPM file list"); return true; }
+                const QString workDir = QDir::currentPath();
+                const QString homeDir = QDir::homePath();
+                QStringList filePaths;
+                filePaths.reserve(rawPaths.size());
+                for (QString fp : rawPaths) {
+                    if (fp.startsWith("/home/defaultuser/")) fp = homeDir + fp.mid(17);
+                    else if (fp.startsWith("/home/nemo/")) fp = homeDir + fp.mid(10);
+                    else if ((fp.startsWith("/tmp/") || fp.startsWith("/var/")) && !QFileInfo::exists(fp))
+                        fp = workDir + fp;
+                    filePaths.append(fp);
+                }
                 QTimer::singleShot(0, this, [this, path, filePaths]() {
                     QString mainPkg, ver, arch;
                     QStringList reqs, recs;
@@ -2486,9 +2608,20 @@ public:
                     installedFiles.remove(pkg);
                     unregisterHotLocalApp(appId);
                     updateApplicationsTsv(appId, pkg, {}, {}, true);
+                    const QString appRoot = QDir::homePath() + "/local-apps/" + appId + "/root";
+                    const bool hadKeyboard = QDir(appRoot + "/usr/share/maliit").exists();
+                    if (hadKeyboard) {
+                        const QString work = QDir::currentPath();
+                        QDirIterator it(appRoot + "/usr/share/maliit", QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+                        while (it.hasNext()) {
+                            const QString rel = QDir(appRoot).relativeFilePath(it.next());
+                            QFile::remove(work + "/" + rel);
+                        }
+                    }
                     QFile::remove("usr/share/applications/" + appId + ".desktop");
                     QFile::remove(appId);
                     QDir(QDir::homePath() + "/local-apps/" + appId).removeRecursively();
+                    if (hadKeyboard) restartMaliitKeyboard();
                     fprintf(stderr, "SFOS_PK_REMOVED=%s app=%s\n", qPrintable(pkg), qPrintable(appId));
                 }
                 finishTx(path, PK_EXIT_SUCCESS);

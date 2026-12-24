@@ -769,7 +769,20 @@ int runSystemctl(const QStringList &rawArgs) {
                 if (pid) std::printf(" Main PID: %d\n", pid);
                 return pid ? 0 : 3;
             }
-            if (cmd == "start" || cmd == "stop" || cmd == "restart") {
+            if (cmd == "start" || cmd == "stop" || cmd == "restart" || cmd == "reload" || cmd == "reload-or-restart") {
+                if (uStr == "maliit-server.service" && cmd != "stop") {
+                    auto bus = sessionBus();
+                    QDBusMessage req = QDBusMessage::createMethodCall(
+                        "org.sailfishos.NativeQuick", "/apps",
+                        "org.sailfishos.NativeQuick", "RestartKeyboard");
+                    QDBusMessage rep = bus.call(req, QDBus::Block, 5000);
+                    if (rep.type() == QDBusMessage::ReplyMessage) {
+                        std::printf("Restarted %s.\n", s.unit);
+                        return 0;
+                    }
+                    std::fprintf(stderr, "Failed to restart %s: %s\n", s.unit, qPrintable(rep.errorMessage()));
+                    return 1;
+                }
                 std::printf("Service '%s' is managed by Sailfish Native session supervisor (PID %d).\n",
                             s.unit, pid);
                 return 0;
@@ -1196,7 +1209,7 @@ int main(int argc, char **argv) {
     if (prog == "ssu") return runSsu(args);
     if (prog == "pkcon" || prog == "pk") return runPkcon(args);
     if (prog == "zypper") return runZypper(args);
-    if (prog == "systemctl") return runSystemctl(args);
+    if (prog == "systemctl" || prog == "systemctl-user") return runSystemctl(args);
     if (prog == "mcetool") return runMcetool(args);
     if (prog == "timedclient-qt5" || prog == "timedclient") return runTimedClient(args);
     if (prog == "dbus-send") return runDbusSend(args);

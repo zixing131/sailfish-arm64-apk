@@ -428,7 +428,7 @@ final class QuickRuntime {
                 var bin = Files.createDirectories(root.resolve("bin"));
                 var cli = root.resolve("sfos-cli");
                 String[] cliTools = {
-                        "sfos-cli", "ssu", "pk", "pkcon", "zypper", "systemctl",
+                        "sfos-cli", "ssu", "pk", "pkcon", "zypper", "systemctl", "systemctl-user",
                         "mcetool", "timedclient-qt5", "timedclient", "dbus-send",
                         "curl", "wget", "sailfish-qml", "journalctl", "ip"
                 };

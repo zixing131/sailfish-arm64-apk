@@ -105,6 +105,7 @@ static int parse_rpm_file(const char *path, const char *fmt) {
 
 static int query_installed(const char *target_pkg, const char *fmt) {
     const char *work = getenv("XDG_RUNTIME_DIR");
+    if (!work || !work[0]) work = getenv("SFOS_RUNTIME");
     char path[1024];
     if (work && work[0]) snprintf(path, sizeof(path), "%s/usr/share/sailfish-native/applications.tsv", work);
     else snprintf(path, sizeof(path), "usr/share/sailfish-native/applications.tsv");
@@ -114,8 +115,20 @@ static int query_installed(const char *target_pkg, const char *fmt) {
         f = fopen("usr/share/sailfish-native/applications.tsv", "r");
         if (!f) return target_pkg ? 1 : 0;
     }
+
+    struct pkg_rec {
+        char app[256];
+        char pkg[256];
+        char epoch[32];
+        char ver[256];
+        char rel[256];
+        char arch[64];
+        char desktop[512];
+    };
+    struct pkg_rec *recs = NULL;
+    size_t count = 0, cap = 0;
+
     char line[1024];
-    int found = 0;
     while (fgets(line, sizeof(line), f)) {
         size_t len = strlen(line);
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
@@ -132,6 +145,15 @@ static int query_installed(const char *target_pkg, const char *fmt) {
         const char *app = line, *pkg = t1, *verrel = t2, *arch = t3;
         if (target_pkg && strcmp(pkg, target_pkg) != 0) continue;
 
+        char epoch[32] = "0";
+        const char *colon = strchr(verrel, ':');
+        if (colon && colon > verrel) {
+            size_t el = (size_t)(colon - verrel);
+            if (el >= sizeof(epoch)) el = sizeof(epoch) - 1;
+            memcpy(epoch, verrel, el);
+            epoch[el] = '\0';
+            verrel = colon + 1;
+        }
         char ver[256] = "", rel[256] = "1";
         const char *dash = strrchr(verrel, '-');
         if (dash && dash > verrel) {
@@ -143,13 +165,50 @@ static int query_installed(const char *target_pkg, const char *fmt) {
         } else {
             snprintf(ver, sizeof(ver), "%s", verrel);
         }
-        char desktop[512];
-        snprintf(desktop, sizeof(desktop), "/usr/share/applications/%s.desktop", app);
-        print_formatted(fmt, pkg, "0", ver, rel, arch, desktop);
-        found = 1;
+
+        char desktop[512] = "";
+        char disk_desktop[1024];
+        if (work && work[0])
+            snprintf(disk_desktop, sizeof(disk_desktop), "%s/usr/share/applications/%s.desktop", work, app);
+        else
+            snprintf(disk_desktop, sizeof(disk_desktop), "usr/share/applications/%s.desktop", app);
+        if (access(disk_desktop, F_OK) == 0) {
+            snprintf(desktop, sizeof(desktop), "/usr/share/applications/%s.desktop", app);
+        }
+
+        /* Deduplicate by package name, keeping the latest/desktop-bearing entry. */
+        size_t slot = count;
+        for (size_t i = 0; i < count; ++i) {
+            if (strcmp(recs[i].pkg, pkg) == 0) { slot = i; break; }
+        }
+        if (slot == count) {
+            if (count == cap) {
+                size_t ncap = cap ? cap * 2 : 64;
+                struct pkg_rec *nrecs = (struct pkg_rec *)realloc(recs, ncap * sizeof(*recs));
+                if (!nrecs) break;
+                recs = nrecs;
+                cap = ncap;
+            }
+            ++count;
+        } else if (recs[slot].desktop[0] && !desktop[0]) {
+            /* Keep existing desktop path if newer row is a library/metadata duplicate. */
+            snprintf(desktop, sizeof(desktop), "%s", recs[slot].desktop);
+        }
+        snprintf(recs[slot].app, sizeof(recs[slot].app), "%s", app);
+        snprintf(recs[slot].pkg, sizeof(recs[slot].pkg), "%s", pkg);
+        snprintf(recs[slot].epoch, sizeof(recs[slot].epoch), "%s", epoch);
+        snprintf(recs[slot].ver, sizeof(recs[slot].ver), "%s", ver);
+        snprintf(recs[slot].rel, sizeof(recs[slot].rel), "%s", rel);
+        snprintf(recs[slot].arch, sizeof(recs[slot].arch), "%s", arch);
+        snprintf(recs[slot].desktop, sizeof(recs[slot].desktop), "%s", desktop);
     }
     fclose(f);
-    return (target_pkg && !found) ? 1 : 0;
+
+    for (size_t i = 0; i < count; ++i) {
+        print_formatted(fmt, recs[i].pkg, recs[i].epoch, recs[i].ver, recs[i].rel, recs[i].arch, recs[i].desktop);
+    }
+    free(recs);
+    return (target_pkg && count == 0) ? 1 : 0;
 }
 
 static int delegate_pkcon(const char *subcmd, const char **targets, int ntargets) {
