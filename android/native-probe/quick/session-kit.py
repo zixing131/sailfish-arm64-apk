@@ -13,7 +13,7 @@ import rpmfile
 
 import rpm_apps
 from prepare import ANDROID, fetch
-from native_payload import (APPS, COMM_CATALOGS, COMM_DATA, COMM_PATHS, HISTORY_DIR, HISTORY_PLUGIN,
+from native_payload import (APPS, COMM_DATA, COMM_PATHS, HISTORY_DIR, HISTORY_PLUGIN,
                             GLIBC, MOZEMBED, NSS_CHECKED, SAILFISHAPP, SAILFISHAPP_SHA256,
                             WEB_DATA, WEB_QML, XUL, XUL_ELF, VINCE_SHA256, ROOTFS,
                             check_browser, check_communications, check_store, private_communication, private_ofonod)
@@ -132,7 +132,6 @@ def main():
         programs += tuple(XUL + name for name in XUL_ELF)
         programs += tuple('usr/lib64/' + name + '.so' for name in NSS_CHECKED) + ('usr/lib64/libnssckbi.so',)
     app_dirs = tuple('usr/share/' + ('voicecall-ui-jolla' if app == 'voicecall-ui' else app) + '/' for app in APPS)
-    comm_zh = {f'usr/share/translations/{name}-zh_CN.qm' for name in COMM_CATALOGS}
     app_inputs = {path for app in APPS for path in rpm_apps.paths(app)} | {rpm_apps.DB}
     originals = {}
     plugins = {}
@@ -207,9 +206,6 @@ def main():
                     if '..' in PurePosixPath(path).parts or '\\' in path:
                         raise ValueError(path)
                     if path.startswith(('usr/lib64/qt5/qml/Sailfish/Web', 'usr/lib64/qt5/qml/QtQuick.2/')) and not path.startswith(WEB_QML):
-                        continue
-                    if (path.startswith('usr/share/translations/') and path not in comm_zh
-                            and not path.endswith(('_zh_CN.qm', '_en.qm', '_en_US.qm', '_en_GB.qm'))):
                         continue
                     plugin = bool(re.search(r'\.so(?:\.[0-9]+)*$', path))
                     if not plugin:

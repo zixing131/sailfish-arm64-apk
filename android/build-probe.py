@@ -237,7 +237,7 @@ def main():
 </manifest>''', encoding='utf-8')
     elif desktop:
         package = 'org.sailfishos.nativechecks' if test_profile else 'org.sailfishos.nativedesktop'
-        label = 'Sailfish Native Test' if test_profile else '凤尾鱼'
+        label = 'Sailfish Native Test' if test_profile else '@string/app_name'
         rename = ['--rename-manifest-package', package]
         xml = manifest.read_text(encoding='utf-8').replace('android:label="Sailfish Native Graphics"',
                                                           f'android:label="{label}" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"')

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="shortcut_settings">设置</string>
-    <string name="shortcut_software">本地软件</string>
+    <string name="app_name">Sailfish Native</string>
+    <string name="shortcut_settings">Display settings</string>
+    <string name="shortcut_software">Local software</string>
 </resources>

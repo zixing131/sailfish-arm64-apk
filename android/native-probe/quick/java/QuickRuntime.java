@@ -242,6 +242,23 @@ final class QuickRuntime {
         return null;
     }
 
+    /** The language chosen in Sailfish's settings, or the phone's until one is chosen. */
+    private static String locale(Context context, java.nio.file.Path work) throws IOException {
+        if (QuickActivity.deviceChecks) return Tr.FALLBACK;
+        String locale = Tr.systemLocale(work.resolve("usr/share/jolla-supported-languages"));
+        var localeFile = context.getFilesDir().toPath().resolve(".local/share/sailfish-native/locale.conf");
+        if (Files.isRegularFile(localeFile)) {
+            String saved = new String(Files.readAllBytes(localeFile), java.nio.charset.StandardCharsets.UTF_8).trim();
+            for (String l : saved.split("\\R")) {
+                if (l.startsWith("LANG=")) {
+                    String loc = l.substring(5).replace("\"", "").trim();
+                    if (loc.matches("[A-Za-z0-9_@.-]+")) locale = loc;
+                }
+            }
+        }
+        return locale;
+    }
+
     static ProcessBuilder prepare(Context context, File work, boolean desktop) throws IOException, ErrnoException {
         // Keep XDG_RUNTIME_DIR strictly 0700 so daemons enforcing 0700 runtime sockets (e.g. Quick Share) accept it.
         Os.chmod(work.getPath(), 0700);
@@ -255,6 +272,7 @@ final class QuickRuntime {
             try (var accounts = context.getAssets().open("accounts.zip")) {
                 DesktopFiles.unpackAccounts(accounts, work.toPath());
             } catch (java.io.FileNotFoundException ignored) { }
+            DesktopFiles.linkTranslations(assetCache, work.toPath(), locale(context, work.toPath()).split("[_.@]", 2)[0]);
             Files.createDirectory(work.toPath().resolve("tmp"));
             Files.createSymbolicLink(work.toPath().resolve("etc/profiled"), work.toPath().resolve("usr/share/profiled"));
             var ofono = work.toPath().resolve("etc/ofono");
@@ -753,21 +771,7 @@ final class QuickRuntime {
             env.put("QML2_IMPORT_PATH", work + "/usr/lib64/qt5/qml:" + work);
             env.put("QT_PLUGIN_PATH", work + ":" + work + "/usr/lib64/qt5/plugins");
             env.put("SSL_CERT_DIR", "/system/etc/security/cacerts");
-            String locale = "zh_CN.UTF-8";
-            if (!QuickActivity.deviceChecks) {
-                var localeFile = homePath.resolve(".local/share/sailfish-native/locale.conf");
-                if (Files.isRegularFile(localeFile)) {
-                    String saved = new String(Files.readAllBytes(localeFile), java.nio.charset.StandardCharsets.UTF_8).trim();
-                    for (String l : saved.split("\\R")) {
-                        if (l.startsWith("LANG=")) {
-                            String loc = l.substring(5).replace("\"", "").trim();
-                            if (loc.matches("[A-Za-z0-9_@.-]+")) locale = loc;
-                        }
-                    }
-                }
-            } else {
-                locale = "en_GB.UTF-8";
-            }
+            String locale = locale(context, work.toPath());
             Files.write(work.toPath().resolve("etc/locale.conf"),
                     ("LANG=" + locale + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             String langBase = locale.contains(".") ? locale.substring(0, locale.indexOf('.')) : locale;

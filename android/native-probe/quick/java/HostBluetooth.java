@@ -154,11 +154,11 @@ final class HostBluetooth implements AutoCloseable {
                 missing.add(android.Manifest.permission.BLUETOOTH_ADVERTISE);
             if (!missing.isEmpty()) {
                 activity.requestBluetoothPermissions();
-                return "缺少 Android 附近设备权限，请在弹窗中允许后重试";
+                return Tr.s("缺少 Android 附近设备权限，请在弹窗中允许后重试", "Android has not allowed Nearby devices. Allow it and try again");
             }
         } else if (needScan && !hasPerm(android.Manifest.permission.ACCESS_FINE_LOCATION)) {
             activity.requestBluetoothPermissions();
-            return "缺少位置权限（Android 9–11 BLE 扫描所需），请允许后重试";
+            return Tr.s("缺少位置权限（Android 9–11 BLE 扫描所需），请允许后重试", "Location permission is missing (Android 9–11 needs it for Bluetooth scanning). Allow it and try again");
         }
         return null;
     }

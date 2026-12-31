@@ -755,6 +755,7 @@ final class DesktopFiles {
         if (name.endsWith(".so")) return false;
         return name.startsWith("usr/share/ambience/")
                 || name.startsWith("usr/share/fonts/")
+                || name.startsWith("usr/share/translations/")
                 || name.startsWith("usr/share/sailfish-tutorial/")
                 || name.startsWith("usr/share/zoneinfo/")
                 || name.startsWith("usr/share/sounds/")
@@ -775,6 +776,24 @@ final class DesktopFiles {
                 Path target = dstDir.resolve(child.getFileName());
                 if (Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                 Files.createSymbolicLink(target, child);
+            }
+        }
+    }
+
+    private static final Pattern CATALOG = Pattern.compile(".*-([a-z]{2,3})(?:_[A-Z]{2})?\\.qm");
+
+    /** Link the cached catalogs of one language, plus English and the engineering ones. All of them would be thousands of links. */
+    static void linkTranslations(Path assetCache, Path work, String language) throws IOException {
+        Path source = assetCache.resolve("static/usr/share/translations");
+        Path target = work.resolve("usr/share/translations");
+        Files.createDirectories(target);
+        if (!Files.isDirectory(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        try (var files = Files.newDirectoryStream(source)) {
+            for (Path file : files) {
+                var name = CATALOG.matcher(file.getFileName().toString());
+                if (name.matches() && !name.group(1).equals(language) && !name.group(1).equals("en")) continue;
+                Path link = target.resolve(file.getFileName());
+                if (!Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.createSymbolicLink(link, file);
             }
         }
     }

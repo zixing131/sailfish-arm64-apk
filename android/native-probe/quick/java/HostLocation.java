@@ -245,7 +245,7 @@ final class HostLocation implements AutoCloseable {
             if (now - lastDisabledHintMs > 15_000L) {
                 lastDisabledHintMs = now;
                 activity.runOnUiThread(() -> android.widget.Toast.makeText(
-                        activity, "请先在 Android 系统中开启位置信息开关", android.widget.Toast.LENGTH_SHORT).show());
+                        activity, Tr.s("请先在 Android 系统中开启位置信息开关", "Turn on Location in Android first"), android.widget.Toast.LENGTH_SHORT).show());
             }
         }
         locHandler.post(this::resubscribeOnHandler);

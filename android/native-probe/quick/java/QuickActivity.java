@@ -157,7 +157,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         status.setGravity(Gravity.CENTER);
         status.setTextColor(Color.WHITE);
         status.setTextSize(16);
-        status.setText("正在启动凤尾鱼…");
+        status.setText(Tr.s("正在启动凤尾鱼…", "Starting Sailfish Native…"));
         var title = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         title.topMargin = Math.round(24 * getResources().getDisplayMetrics().density);
         layout.addView(status, title);
@@ -398,7 +398,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 if (network != null) network.pairedDevices(true);
             } else startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
         } catch (android.content.ActivityNotFoundException | SecurityException e) {
-            android.widget.Toast.makeText(this, "请在 Android 系统设置中管理该项", android.widget.Toast.LENGTH_SHORT).show();
+            android.widget.Toast.makeText(this, Tr.s("请在 Android 系统设置中管理该项", "Manage this in Android settings"), android.widget.Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -409,7 +409,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             if (r != android.content.pm.PackageManager.PERMISSION_GRANTED) { allowed = false; break; }
         }
         if (request == 3) {
-            android.widget.Toast.makeText(this, allowed ? "已授权麦克风，请重新按下录像键" : "未授权麦克风，没有开始录像",
+            android.widget.Toast.makeText(this, allowed ? Tr.s("已授权麦克风，请重新按下录像键", "Microphone allowed. Press record again") : Tr.s("未授权麦克风，没有开始录像", "Microphone not allowed, so recording did not start"),
                     android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
@@ -419,18 +419,18 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     || checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
                     == android.content.pm.PackageManager.PERMISSION_GRANTED;
             if (location != null) location.onPermissionResult(anyLoc);
-            if (!anyLoc) android.widget.Toast.makeText(this, "未授权位置信息，GPS 定位不可用", android.widget.Toast.LENGTH_SHORT).show();
+            if (!anyLoc) android.widget.Toast.makeText(this, Tr.s("未授权位置信息，GPS 定位不可用", "Location not allowed, so GPS is unavailable"), android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
         if (request == 2 || request == 4) {
             if (network != null) network.refreshRadios();
             if (bluetooth != null) bluetooth.sendAdapterState();
-            if (!allowed) android.widget.Toast.makeText(this, "未授权附近设备，蓝牙和 BLE 桥接不可用", android.widget.Toast.LENGTH_SHORT).show();
-            else if (request == 4) android.widget.Toast.makeText(this, "已授权附近设备，请重新开启蓝牙或 Quick Share", android.widget.Toast.LENGTH_SHORT).show();
+            if (!allowed) android.widget.Toast.makeText(this, Tr.s("未授权附近设备，蓝牙和 BLE 桥接不可用", "Nearby devices not allowed, so Bluetooth is unavailable"), android.widget.Toast.LENGTH_SHORT).show();
+            else if (request == 4) android.widget.Toast.makeText(this, Tr.s("已授权附近设备，请重新开启蓝牙或 Quick Share", "Nearby devices allowed. Turn Bluetooth or Quick Share on again"), android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
         if (request != 1) return;
-        android.widget.Toast.makeText(this, allowed ? "已授权相机权限，请重试" : "未授权相机，可在 Android 应用设置中开启",
+        android.widget.Toast.makeText(this, allowed ? Tr.s("已授权相机权限，请重试", "Camera allowed. Try again") : Tr.s("未授权相机，可在 Android 应用设置中开启", "Camera not allowed. You can allow it in Android app settings"),
                 android.widget.Toast.LENGTH_SHORT).show();
     }
 
@@ -469,10 +469,10 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         if (desktop && !deviceChecks && !testPackage) {
             if (exitDialog != null && exitDialog.isShowing()) return;
             exitDialog = new android.app.AlertDialog.Builder(this)
-                    .setTitle("离开凤尾鱼")
-                    .setMessage("确定要离开凤尾鱼吗？")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("确定", (d, w) -> finish())
+                    .setTitle(Tr.s("离开凤尾鱼", "Leave Sailfish Native"))
+                    .setMessage(Tr.s("确定要离开凤尾鱼吗？", "Close Sailfish OS and leave the app?"))
+                    .setNegativeButton(Tr.s("取消", "Cancel"), null)
+                    .setPositiveButton(Tr.s("确定", "Leave"), (d, w) -> finish())
                     .create();
             exitDialog.show();
             return;
@@ -633,6 +633,19 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         return true;
     }
 
+    /** Sailfish reads its language only at session start, so a language change needs a new session. */
+    private void restartForLocale() {
+        runOnUiThread(() -> {
+            if (closing || isFinishing() || isDestroyed()) return;
+            android.widget.Toast.makeText(this, Tr.s("语言已更改，正在重新启动…", "Language changed. Restarting…"),
+                    android.widget.Toast.LENGTH_SHORT).show();
+            // The log line can arrive just before locale.conf is closed, so leave it time to reach the disk.
+            status.postDelayed(() -> {
+                if (!closing && !isFinishing() && !isDestroyed()) recreate();
+            }, 800);
+        });
+    }
+
     private void showRetry(String reason) {
         runOnUiThread(() -> {
             if (closing || isFinishing() || isDestroyed()) return;
@@ -640,7 +653,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             screen.setVisibility(android.view.View.INVISIBLE);
             status.setVisibility(android.view.View.GONE);
             retry = new Button(this);
-            retry.setText(reason + "\n重新启动");
+            retry.setText(reason + Tr.s("\n重新启动", "\nRestart"));
             retry.setOnClickListener(button -> {
                 if (!resumed || !focused || closing) return;
                 button.setEnabled(false);
@@ -655,7 +668,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
         try {
             if (!sessionLease.tryAcquire(8, TimeUnit.SECONDS)) {
-                showRetry("上次会话还未退出，请稍后重试");
+                showRetry(Tr.s("上次会话还未退出，请稍后重试", "The last session is still closing. Try again shortly"));
                 return;
             }
         } catch (InterruptedException e) { return; }
@@ -676,7 +689,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
             var env = pb.environment();
             ByteBuffer[] buffers = null;
             if (desktop) {
-                runOnUiThread(() -> status.setText("正在启动 Sailfish Lipstick…"));
+                runOnUiThread(() -> status.setText(Tr.s("正在启动 Sailfish Lipstick…", "Starting Sailfish Lipstick…")));
                 float width = screen.bounds.width();
                 // Native-resolution clients already have a pixel-calibrated Qt drag threshold.
                 if (width > 0 && width != screen.canvasWidth) {
@@ -769,6 +782,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                             }
                             continue;
                         }
+                        if (line.startsWith("SFOS_SET_LOCALE=") && !deviceChecks) restartForLocale();
                         if (deviceChecks && line.startsWith("SFOS_TOUCH_MASK="))
                             checkTouches.append(line.substring("SFOS_TOUCH_MASK=".length())).append(',');
                         if (testPackage && (line.equals("SFOS_CURSOR_TICK") || line.equals("SFOS_CLOCK_TICK") || line.equals("SFOS_STATUS_TICK")))
@@ -841,7 +855,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                     if (!started) {
                         started = true;
                         Log.i(TAG, "SFOS_QUICK_FRAME items=" + frame.size / 6);
-                        runOnUiThread(() -> status.setText("Sailfish Qt Quick  ·  ARM64\n拖动青色圆环测试触摸"));
+                        runOnUiThread(() -> status.setText(Tr.s("Sailfish Qt Quick  ·  ARM64\n拖动青色圆环测试触摸", "Sailfish Qt Quick  ·  ARM64\nDrag the cyan ring to test touch")));
                     }
                 }
             }
@@ -850,7 +864,7 @@ public final class QuickActivity extends Activity implements Choreographer.Frame
                 if (child != null) try { child.waitFor(300, TimeUnit.MILLISECONDS); }
                 catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
                 Log.e(TAG, "原生窗口退出" + (child != null && !child.isAlive() ? " exit=" + child.exitValue() : ""), e);
-                showRetry(child == null ? "原生会话启动失败" : "原生会话已中断");
+                showRetry(child == null ? Tr.s("原生会话启动失败", "The Sailfish session failed to start") : Tr.s("原生会话已中断", "The Sailfish session stopped"));
             }
         } finally {
             if (child != null) {

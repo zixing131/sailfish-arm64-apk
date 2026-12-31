@@ -149,13 +149,13 @@ public final class DisplaySettingsActivity extends Activity {
                 canvas.drawRect(left + pw - band, yStart, left + pw, yEnd, interceptPaint);
 
                 int sideEach = (100 - percent) / 2;
-                canvas.drawText("左右中间 " + percent + "%", phoneRect.centerX(), phoneRect.centerY() - 8f * d, labelPaint);
-                canvas.drawText("拦截侧滑返回手势", phoneRect.centerX(), phoneRect.centerY() + 12f * d, subLabelPaint);
-                canvas.drawText(sideEach > 0 ? ("上下各留 " + sideEach + "%") : "左右全高拦截",
+                canvas.drawText(Tr.s("左右中间 ", "Middle ") + percent + "%", phoneRect.centerX(), phoneRect.centerY() - 8f * d, labelPaint);
+                canvas.drawText(Tr.s("拦截侧滑返回手势", "Back gesture blocked"), phoneRect.centerX(), phoneRect.centerY() + 12f * d, subLabelPaint);
+                canvas.drawText(sideEach > 0 ? (Tr.s("上下各留 ", "Top and bottom keep ") + sideEach + "%") : Tr.s("左右全高拦截", "Full height blocked"),
                         phoneRect.centerX(), phoneRect.centerY() + 30f * d, subLabelPaint);
             } else {
-                canvas.drawText("已关闭侧滑拦截", phoneRect.centerX(), phoneRect.centerY(), labelPaint);
-                canvas.drawText("左右边缘均使用系统返回", phoneRect.centerX(), phoneRect.centerY() + 20f * d, subLabelPaint);
+                canvas.drawText(Tr.s("已关闭侧滑拦截", "Blocking is off"), phoneRect.centerX(), phoneRect.centerY(), labelPaint);
+                canvas.drawText(Tr.s("左右边缘均使用系统返回", "Both edges use Android back"), phoneRect.centerX(), phoneRect.centerY() + 20f * d, subLabelPaint);
             }
             canvas.drawRoundRect(phoneRect, corner, corner, frameStroke);
         }
@@ -165,7 +165,7 @@ public final class DisplaySettingsActivity extends Activity {
         setTheme(android.R.style.Theme_DeviceDefault_DayNight);
         super.onCreate(state);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
-        setTitle("凤尾鱼显示设置");
+        setTitle(Tr.s("凤尾鱼显示设置", "Sailfish Native display settings"));
         if (Build.VERSION.SDK_INT < 35) getWindow().setDecorFitsSystemWindows(false);
         var attrs = getWindow().getAttributes();
         attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
@@ -199,10 +199,10 @@ public final class DisplaySettingsActivity extends Activity {
                 state.getInt("gestureInterceptPercent", 80));
         gesturePercent = initial.gestureInterceptPercent;
 
-        fullscreen = addSwitch(content, "全屏显示", initial.fullscreen);
-        avoidTop = addSwitch(content, "避开顶部状态栏和摄像头挖孔", initial.avoidTop);
-        avoidBottom = addSwitch(content, "避开底部手势导航区", initial.avoidBottom);
-        blockBackGesture = addSwitch(content, "拦截左右边缘中间区域系统返回手势", initial.blockBackGesture);
+        fullscreen = addSwitch(content, Tr.s("全屏显示", "Full screen"), initial.fullscreen);
+        avoidTop = addSwitch(content, Tr.s("避开顶部状态栏和摄像头挖孔", "Avoid the status bar and camera cutout"), initial.avoidTop);
+        avoidBottom = addSwitch(content, Tr.s("避开底部手势导航区", "Avoid the bottom navigation area"), initial.avoidBottom);
+        blockBackGesture = addSwitch(content, Tr.s("拦截左右边缘中间区域系统返回手势", "Block Android back in the middle of the side edges"), initial.blockBackGesture);
 
         gestureLabel = new TextView(this);
         gestureLabel.setTextSize(15);
@@ -236,7 +236,7 @@ public final class DisplaySettingsActivity extends Activity {
         content.addView(gesturePreview, previewParams);
 
         var legend = new TextView(this);
-        legend.setText("■ 青色：旗鱼侧滑手势拦截区（可拖动滑块或上下拖动图示调节）   ■ 琥珀色：安卓系统手势区\n注：顶部下拉通知栏与底部导航条属于安卓系统强制保留手势（mandatorySystemGestures），非 Root 应用无法彻底拦截。\n关闭「避开顶部状态栏和摄像头挖孔」时，将自动启用旗鱼原生刘海与圆角适配。");
+        legend.setText(Tr.s("■ 青色：旗鱼侧滑手势拦截区（可拖动滑块或上下拖动图示调节）   ■ 琥珀色：安卓系统手势区\n注：顶部下拉通知栏与底部导航条属于安卓系统强制保留手势（mandatorySystemGestures），非 Root 应用无法彻底拦截。\n关闭「避开顶部状态栏和摄像头挖孔」时，将自动启用旗鱼原生刘海与圆角适配。", "■ Cyan: side swipes go to Sailfish (drag the slider or the picture to adjust)   ■ Amber: Android gestures\nNote: Android always keeps the notification pull-down and the bottom navigation bar. An app without root cannot block them.\nWhen the cutout option is off, Sailfish adapts to the cutout and rounded corners itself."));
         legend.setTextSize(13);
         legend.setPadding(0, dp(4), 0, dp(12));
         content.addView(legend);
@@ -248,7 +248,7 @@ public final class DisplaySettingsActivity extends Activity {
         content.addView(preview);
 
         var save = new Button(this);
-        save.setText("保存设置");
+        save.setText(Tr.s("保存设置", "Save"));
         save.setMinHeight(dp(48));
         save.setOnClickListener(v -> confirmSave());
         content.addView(save);
@@ -294,14 +294,14 @@ public final class DisplaySettingsActivity extends Activity {
         gestureBar.setEnabled(policy.blockBackGesture);
         int side = (100 - policy.gestureInterceptPercent) / 2;
         String labelText = policy.blockBackGesture
-                ? ("左右拦截比例：中间 " + policy.gestureInterceptPercent + "%（上下两端各留 " + side + "% 系统返回）")
-                : "左右拦截比例：已关闭（左右边缘均使用安卓系统返回）";
+                ? (Tr.s("左右拦截比例：中间 ", "Side edges blocked: middle ") + policy.gestureInterceptPercent + Tr.s("%（上下两端各留 ", "% (top and bottom keep ") + side + Tr.s("% 系统返回）", "% for Android back)"))
+                : Tr.s("左右拦截比例：已关闭（左右边缘均使用安卓系统返回）", "Side edges blocked: off (both edges use Android back)");
         if (!labelText.contentEquals(gestureLabel.getText())) gestureLabel.setText(labelText);
         Rect area = policy.viewport(getWindowManager().getCurrentWindowMetrics());
         var bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
         gesturePreview.setAspect(bounds.width(), bounds.height());
         gesturePreview.setState(policy.blockBackGesture, policy.gestureInterceptPercent);
-        String size = "渲染尺寸预览：" + area.width() + " × " + area.height() + " 像素";
+        String size = Tr.s("渲染尺寸预览：", "Render size: ") + area.width() + " × " + area.height() + Tr.s(" 像素", " pixels");
         if (!size.contentEquals(preview.getText())) preview.setText(size);
     }
 
@@ -310,18 +310,18 @@ public final class DisplaySettingsActivity extends Activity {
         DisplayPolicy next = selection();
         if (next.fullscreen == current.fullscreen && next.visibleBars() == current.visibleBars()) {
             boolean saved = next.save(this);
-            Toast.makeText(this, saved ? "手势设置已保存，返回旗鱼即刻生效。" : "保存失败，请重试。",
+            Toast.makeText(this, saved ? Tr.s("手势设置已保存，返回旗鱼即刻生效。", "Gesture settings saved. They apply when you return to Sailfish.") : Tr.s("保存失败，请重试。", "Could not save. Try again."),
                     Toast.LENGTH_SHORT).show();
             if (saved) finish();
             return;
         }
         confirmation = new AlertDialog.Builder(this)
-                .setTitle("保存显示设置？")
-                .setMessage("保存设置后，下次进入旗鱼时将重新启动旗鱼会话。请先保存工作。当前会话不会立即关闭。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("确认保存", (dialog, which) -> {
+                .setTitle(Tr.s("保存显示设置？", "Save display settings?"))
+                .setMessage(Tr.s("保存设置后，下次进入旗鱼时将重新启动旗鱼会话。请先保存工作。当前会话不会立即关闭。", "Sailfish will restart the next time you open it, so save your work first. The current session is not closed right away."))
+                .setNegativeButton(Tr.s("取消", "Cancel"), null)
+                .setPositiveButton(Tr.s("确认保存", "Save"), (dialog, which) -> {
                     boolean saved = next.save(this);
-                    Toast.makeText(this, saved ? "设置已保存，下次进入旗鱼时生效。" : "保存失败，请重试。",
+                    Toast.makeText(this, saved ? Tr.s("设置已保存，下次进入旗鱼时生效。", "Settings saved. They apply the next time you open Sailfish.") : Tr.s("保存失败，请重试。", "Could not save. Try again."),
                             Toast.LENGTH_LONG).show();
                     if (saved) finish();
                 }).show();

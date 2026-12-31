@@ -120,7 +120,7 @@ final class VideoClip implements AutoCloseable {
             var config = recorder.getActiveRecordingConfiguration();
             if ((config != null && config.isClientSilenced()) || activity.getSystemService(AudioManager.class).isMicrophoneMute()) {
                 warnedMuted = true;
-                notifyUser("系统已将麦克风静音，本段录像可能部分或全部无声");
+                notifyUser(Tr.s("系统已将麦克风静音，本段录像可能部分或全部无声", "Android muted the microphone, so this recording may be partly or fully silent"));
             }
         } catch (RuntimeException ignored) { } // Optional status may be unavailable on this device.
     }
@@ -177,7 +177,7 @@ final class VideoClip implements AutoCloseable {
             throw new IOException("Recording could not be finalized", e);
         }
         Path file = HostCamera.publish(temp, ".mp4", LocalDateTime.now());
-        if (warn) notifyUser("视频已保存，未检测到音轨，可能无声");
+        if (warn) notifyUser(Tr.s("视频已保存，未检测到音轨，可能无声", "Video saved, but no audio track was found, so it may be silent"));
         return file;
     }
 
